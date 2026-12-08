@@ -46,12 +46,14 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - patrimonio neto y financiero en pesos y US$ MEP;
   - control cruzado contra el ahorro del mes (diferencia de cambio, cuotas y cobros de fin de mes);
   - fondo de emergencia medido con la liquidez neta (meta en `Config.metas`).
-- **Inversiones (Etapa 2, fases 1, 2 y 4):**
+- **Inversiones (Etapa 2, fases 1, 2, 4 y 5):**
   - cuentas por operaciones (pestaña Operaciones) o por saldos de fin de mes (pestaña Saldos);
   - las tenencias se calculan, y el efectivo son los activos ARS y USD;
   - precios diarios en la pestaña Precios: BYMA (data912), cripto (Coinbase) y FCI (ArgentinaDatos), los trae `actualizarPrecios`, que corre con la cotización de las 19 h;
   - resultado del mes en US$; rendimiento del mes, del año y desde el inicio, con TWR (Modified Dietz encadenado) y TIR, la descomposición de la ganancia y los pesos reales (IPC en `Config.ipc`, lo trae `actualizarIPC_`);
   - costo promedio ponderado (PPP) con resultado realizado y no realizado en las cuentas por operaciones;
+  - metas (`Config.metas.lista`): emergencia, gastos previsibles, largo plazo y otras, respaldadas con porcentajes de renglones del balance (sin pasar del 100%), con aporte mensual necesario y el escenario de la venta del lote;
+  - alertas de concentración y liquidez con umbrales editables (dicen el dato y el umbral, no qué hacer) y diagnóstico con Claude (`iaDiagnosticoInv`), sin recomendaciones;
   - las cuentas conectadas reemplazan su renglón del balance y suman "Resultado de inversiones" al control cruzado.
 - **Revisión de mitad de mes:** desde el día 16, la primera app que abre pide `analisisQuincena` y el texto queda en `Config.analisisAuto`.
 - **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas, fin de mes (sueldos y débitos de ciertos comercios cobrados desde el día 25 cuentan para el mes siguiente, en `Config.mesSiguiente`), modelo de Claude por tarea y exportación a CSV.
