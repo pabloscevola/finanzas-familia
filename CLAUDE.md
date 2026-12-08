@@ -57,8 +57,9 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - las cuentas conectadas reemplazan su renglón del balance y suman "Resultado de inversiones" al control cruzado.
 - **Análisis (Etapa 2b, fases A1 y A2):**
   - lista de seguimiento (pestaña Seguimiento) más los activos de la cartera;
-  - historial de 4 años con `serieActivo`: data912 y Coinbase, con CoinGecko de respaldo;
-  - gráfico con medias de 20, 50 y 200 ruedas, bandas de Bollinger, volumen, RSI y MACD;
+  - historial de 10 años con `serieActivo(id, anios)`: data912 (BYMA), Yahoo para la acción en EE. UU. (data912 de respaldo, solo cierre) y Coinbase, con CoinGecko de respaldo; la caché va en pedazos;
+  - velas o línea en diario, semanal y mensual (las semanales y mensuales se arman en la app);
+  - medias simples o exponenciales, Bollinger, Ichimoku, SAR, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci y pivotes sobre el precio; abajo, RSI, MACD, estocástico, CCI, Williams %R, ADX, ATR u OBV (fórmulas de TradingView);
   - indicadores y una lectura descriptiva, sin señales de compra o venta;
   - en los cedears, la acción en EE. UU. en US$ y la brecha contra el MEP (Activos.ratio y Activos.subyacente).
 - **Bonos (Etapa 2b, fase A2):**
