@@ -20,6 +20,9 @@ const FUND_DUR = { ventas: ['Revenues', 'RevenueFromContractWithCustomerExcludin
 const FUND_INST = { activos: ['Assets'], patrimonio: ['StockholdersEquity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest'],
   caja: ['CashAndCashEquivalentsAtCarryingValue', 'CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents'], invCP: ['ShortTermInvestments', 'MarketableSecuritiesCurrent', 'AvailableForSaleSecuritiesDebtSecuritiesCurrent'],
   deudaTotalLP: ['LongTermDebt'], deudaNoCorr: ['LongTermDebtNoncurrent', 'LongTermDebtAndCapitalLeaseObligations'], deudaCorr: ['LongTermDebtCurrent', 'DebtCurrent'], cortoPlazo: ['ShortTermBorrowings'], papeles: ['CommercialPaper'] };
+/** Versión del resumen: si cambia, la próxima corrida rehace todas las empresas aunque no tengan informes nuevos. */
+const VERSION_RESUMEN = 2;
+const red = v => v == null || !isFinite(v) ? null : Number(Number(v).toPrecision(9));
 const diasF = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 864e5);
 
 /** Hechos de 10-K y 10-Q de varios conceptos equivalentes: por período gana el primer concepto de la lista, y dentro de él lo último presentado. */
@@ -58,9 +61,11 @@ function resumirSec(J, tk, cik) {
   const fines = [...new Set(base.filter(h => h.d >= 350).map(h => h.e))].sort().slice(-10);
   r.anual.fin = fines;
   const anualDe = (L, e) => { const x = L.filter(h => h.d >= 350 && Math.abs(diasF(h.e, e)) <= 7)[0]; return x ? x.v : null; };
-  // Los doce meses de cada concepto tienen que terminar en la misma fecha que los de las ventas: si no, no se mezclan períodos.
-  const ref = ttmSec(base); if (ref) { r.ttm.fin = ref.fin; r.ttm.soloAnual = !!ref.soloAnual; }
-  for (const k in FUND_DUR) { r.anual[k] = fines.map(e => anualDe(H[k], e)); const t = ttmSec(H[k]); r.ttm[k] = t && ref && t.fin === ref.fin ? t.v : null; }
+  // Los doce meses de cada concepto tienen que terminar en la misma fecha: la más reciente entre ventas y ganancia
+  // (los bancos informan las ventas solo una vez por año). Lo que termina en otra fecha no se usa, para no mezclar períodos.
+  const cand = [ttmSec(H.ventas), ttmSec(H.neto)].filter(Boolean).sort((a, b) => (a.fin < b.fin) - (a.fin > b.fin) || (a.soloAnual ? 1 : 0) - (b.soloAnual ? 1 : 0)), ref = cand[0];
+  if (ref) { r.ttm.fin = ref.fin; r.ttm.soloAnual = !!ref.soloAnual; }
+  for (const k in FUND_DUR) { r.anual[k] = fines.map(e => red(anualDe(H[k], e))); const t = ttmSec(H[k]); r.ttm[k] = t && ref && t.fin === ref.fin ? red(t.v) : null; }
   const I = {};
   for (const k in FUND_INST) { I[k] = {}; hechosSec(G, FUND_INST[k], 'USD', true).forEach(h => { I[k][h.e] = h.v; }); }
   r.anual.patrimonio = fines.map(e => I.patrimonio[e] != null ? I.patrimonio[e] : null);
@@ -75,6 +80,11 @@ function resumirSec(J, tk, cik) {
   if (SO.length) {
     const ult = SO.reduce((m, h) => h.filed > m.filed || (h.filed === m.filed && h.end > m.end) ? h : m, SO[0]), mismas = SO.filter(h => h.accn === ult.accn && h.end === ult.end);
     r.acciones = { fecha: ult.end, cantidad: mismas.reduce((t, h) => t + Number(h.val), 0), clases: mismas.length };
+  }
+  if (!r.acciones) {
+    // Empresas que informan las acciones por clase (Alphabet): la SEC no publica ese desglose; se usa el promedio diluido del último período.
+    const W = hechosSec(G, ['WeightedAverageNumberOfDilutedSharesOutstanding'], 'shares', false).filter(h => h.d > 0 && h.v > 0).sort((a, b) => (a.e < b.e) - (a.e > b.e) || a.d - b.d)[0];
+    if (W) r.acciones = { fecha: W.e, cantidad: W.v, clases: 1, promedio: true };
   }
   return r;
 }
@@ -125,11 +135,11 @@ async function main(o = {}) {
       const R = (sub && sub.filings && sub.filings.recent) || {}, i = (R.form || []).findIndex(x => /^10-[KQ](\/A)?$/.test(x)), accn = i >= 0 ? R.accessionNumber[i] : '';
       hechos++;
       if (!accn) { idx[tk] = { cik, sin: 'no presenta 10-K ni 10-Q' }; if (fs.existsSync(f)) fs.unlinkSync(f); continue; }
-      if (idx[tk] && idx[tk].accn === accn && (idx[tk].sin || fs.existsSync(f))) continue;
+      if (idx[tk] && idx[tk].accn === accn && idx[tk].v === VERSION_RESUMEN && (idx[tk].sin || fs.existsSync(f))) continue;
       const J = await pedirJ('https://data.sec.gov/api/xbrl/companyfacts/CIK' + c10 + '.json', ua); await espera(pausa);
       const r = J ? resumirSec(J, tk, cik) : null;
-      if (r && r.anual.fin.length) { Object.assign(r, { accn, actualizado: hoy, fuente: 'SEC EDGAR' }); fs.writeFileSync(f, JSON.stringify(r) + '\n'); idx[tk] = { cik, accn }; nuevos++; }
-      else { idx[tk] = { cik, accn, sin: r ? 'sin balances en dólares con normas de EE. UU.' : 'sin datos XBRL' }; if (fs.existsSync(f)) fs.unlinkSync(f); }
+      if (r && r.anual.fin.length) { Object.assign(r, { accn, actualizado: hoy, fuente: 'SEC EDGAR' }); fs.writeFileSync(f, JSON.stringify(r) + '\n'); idx[tk] = { cik, accn, v: VERSION_RESUMEN }; nuevos++; }
+      else { idx[tk] = { cik, accn, v: VERSION_RESUMEN, sin: r ? 'sin balances en dólares con normas de EE. UU.' : 'sin datos XBRL' }; if (fs.existsSync(f)) fs.unlinkSync(f); }
     } catch (e) {
       err++; console.error(tk + ': ' + e.message);
       if (!hechos && /: 403$/.test(e.message)) throw new Error('La SEC rechazó los pedidos (403): ' + e.message);

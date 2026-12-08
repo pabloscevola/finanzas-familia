@@ -24,11 +24,11 @@ privado/         NO está en git (.gitignore). Servidor, datos y notas personale
 
 1. **En el repositorio no van datos personales.** Nada de montos, nombres, IDs de planillas, URL del servidor, token ni claves. El repositorio es público porque GitHub Pages lo necesita.
 2. **Nunca escribir ni mostrar** el token de la app ni la clave de Anthropic. Si hace falta, se le pide a la persona que la pegue.
-3. Cada vez que cambies `docs/`, subí la versión de `VERSION` en app.js y el nombre del caché en sw.js, para que los celulares se actualicen.
+3. Cada vez que cambies `docs/`, subí la versión de `VERSION` en app.js y el nombre del caché en sw.js, para que los celulares se actualicen. La excepción es `docs/fund/`: los datos que actualiza el proceso semanal, que el service worker pide primero a la red. Ese proceso hace commits en main, así que antes de trabajar corré `git pull --rebase`.
 4. El servidor se publica con clasp: primero `clasp push` y después `clasp deploy -i <ID de implementación>`. Hay que usar **siempre el mismo ID de implementación** (está en privado/NOTAS.md) para que la URL no cambie.
 5. Los cambios en el formato de las pestañas tienen que mantener compatibilidad con los datos que ya existen. Fechas y cuotas se guardan como texto (`escribir_` les pone formato `@`).
 6. La app tiene una CSP estricta en `docs/index.html`: solo archivos propios, sin scripts ni hojas de estilo en línea (se permiten los atributos `style`), y conexiones solo con Apps Script. La tipografía Inter está en `docs/fonts/`. Si hace falta otro dominio, hay que sumarlo a la CSP a propósito; no se cargan recursos de terceros.
-7. Antes de publicar, probá: `node --check` en app.js y Code.gs, la vista previa con datos reales y la prueba del servidor (ver privado/herramientas).
+7. Antes de publicar, probá: `node --check` en app.js y Code.gs, la vista previa con datos reales, la prueba del servidor y la de la app, y, si tocaste `tools/sec-balances.js`, `probar-sec.js` (ver privado/herramientas).
 
 ## Diseño
 
@@ -66,9 +66,10 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - TIR, duration modificada, paridad, valor técnico y flujo de pagos (30/360, precio limpio);
   - aviso en Inversiones de los pagos de la cartera en los próximos 15 días.
 - **Balances (Etapa 2b, fase A3):**
-  - en los cedears, `fundamentales` trae de la SEC (EDGAR, XBRL) los 10-K y 10-Q de la empresa de EE. UU.: últimos doce meses, último balance y diez ejercicios;
-  - la app calcula los múltiplos con el precio del día, sin decir si está caro o barato;
-  - la SEC se consulta con el mail de la cuenta de Google en el User-Agent, tomado en el momento y nunca escrito en un archivo.
+  - la SEC rechaza los pedidos desde Apps Script, así que los baja un proceso de GitHub Actions (`.github/workflows/balances-sec.yml` con `tools/sec-balances.js`, los lunes);
+  - toma los 10-K y 10-Q de las empresas con cedear en BYMA y deja un resumen por empresa en `docs/fund/TICKER.json` (últimos doce meses, último balance y diez ejercicios);
+  - el mail de contacto que pide la SEC es el secreto del repositorio `SEC_CONTACT`;
+  - la app lee esos archivos y calcula los múltiplos con el precio del día, sin decir si está caro o barato.
 - **Alertas y diario (Etapa 2b, fase A4):**
   - alertas con reglas que define la persona (`Config.reglasInv`): precio, variación, caída desde el máximo, RSI, medias y TIR; se evalúan en la app;
   - diario de posiciones (pestaña Diario): tesis, stop, objetivo y revisión;

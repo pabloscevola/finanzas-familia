@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.20.1';
+const VERSION = '1.20.2';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2619,6 +2619,9 @@ const cagr = (L, n) => { if (!L || L.length < n + 1) return null; const a = L[L.
 function multiplos(F, precio) {
   const T = F.ttm || {}, B = F.balance || {}, acc = F.acciones?.cantidad, M = {};
   M.cap = precio > 0 && acc > 0 ? precio * acc : null;
+  // Control: si la capitalización no cierra con las ventas (más de 300 veces o menos de 1/100), las acciones no son de la misma
+  // clase que el precio (Berkshire informa por acción clase A): no se calculan los múltiplos que dependen de ella.
+  if (M.cap && T.ventas > 0 && (M.cap / T.ventas > 300 || M.cap / T.ventas < 0.01)) { M.cap = null; M.capDudosa = true; }
   M.pe = T.bpa > 0 && precio > 0 ? precio / T.bpa : null; M.peNeg = T.bpa != null && T.bpa <= 0;
   M.ps = M.cap && T.ventas > 0 ? M.cap / T.ventas : null;
   M.pb = M.cap && B.patrimonio > 0 ? M.cap / B.patrimonio : null;
@@ -2657,6 +2660,8 @@ function fundCard(id, a, D) {
     ${fila('Crecimiento anual de las ventas (5 años)', M.cVentas == null ? '—' : pct1(M.cVentas))}
     ${fila('Crecimiento anual de la ganancia por acción (5 años)', M.cBpa == null ? '—' : pct1(M.cBpa))}</table>
     <p class="small mut" style="margin:8px 0 0">${T.fin ? (T.soloAnual ? 'Resultados del último ejercicio, al ' : 'Últimos doce meses al ') + fechaNum(T.fin) + '. ' : ''}${F.balance ? 'Balance al ' + fechaNum(F.balance.fecha) + '. ' : ''}${F.acciones ? cant(F.acciones.cantidad) + ' acciones al ' + fechaNum(F.acciones.fecha) + '.' : 'Sin la cantidad de acciones: faltan la capitalización y los múltiplos que dependen de ella.'}</p>
+    ${M.capDudosa ? `<p class="small" style="margin:6px 0 0">La cantidad de acciones informada no corresponde a la clase que cotiza (por ejemplo, Berkshire informa por acción clase A): no se calculan la capitalización ni los múltiplos que dependen de ella.</p>` : ''}
+    ${F.acciones?.promedio ? `<p class="small mut" style="margin:6px 0 0">Acciones: promedio diluido del último período (la empresa las informa por clase).</p>` : ''}
     ${F.acciones?.clases > 1 ? `<p class="small" style="margin:6px 0 0">La empresa tiene ${F.acciones.clases} clases de acciones: si valen distinto (como Berkshire), la capitalización y los múltiplos que dependen de ella no son exactos.</p>` : ''}`;
   const n = F.anual.fin.length, idx = [...Array(Math.min(6, n)).keys()].map(i => n - 1 - i), A = F.anual;
   const big = Math.max(...A.ventas.filter(x => x != null).map(Math.abs), 0) >= 1e10, u = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + (big ? nc((Math.abs(x) / 1e9).toFixed(1)) : NF.format(Math.round(Math.abs(x) / 1e6)));
