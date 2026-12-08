@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.10.0';
+const VERSION = '1.11.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -325,7 +325,7 @@ function cierreCard(ym) {
   const M = mes(ym), ck = M.checklist || {};
   const pend = fijosPendientes(ym).length;
   const pnOk = !!(S.d.pnv[ym] && Object.keys(S.d.pnv[ym]).length);
-  const items = cfg().tarjetas.map(t => ['tj:' + t, 'Resumen ' + t, 'Cargado desde Resúmenes']).concat([
+  const items = cfg().tarjetas.map(t => ['tj:' + t, 'Resumen ' + t, 'Completo con el resumen que cierra en ' + ymNom(ymAdd(ym, 1)).split(' ')[0]]).concat([
     ['mp', 'Mercado Pago revisado', 'Extracto importado o movimientos cargados'],
     ['efvo', 'Efectivo cargado', 'Verdulería, kiosco, changas…'],
     ['fijos', 'Fijos confirmados', pend ? pend + ' pendiente(s) abajo' : 'Todos confirmados', !pend],
@@ -732,10 +732,12 @@ function armarItems(g) {
     const tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto';
     const ars = Math.round((x.moneda === 'USD' ? x.monto * g.usd : x.monto) * 100) / 100;
     const cuota = /^\d+\/\d+$/.test(String(x.cuota || '').replace(/\s/g, '')) ? String(x.cuota).replace(/\s/g, '') : '';
-    let fecha = /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) ? x.fecha : ymC + '-01', real = '';
-    // Resumen de tarjeta: todo cuenta para el mes del resumen (decisión del 08/12/2026). La fecha de compra queda en fechaReal.
-    if (esTj && fecha.slice(0, 7) !== ymC) { real = fecha; fecha = ymC + '-01'; }
-    else if (!esTj && cuota && Number(cuota.split('/')[0]) > 1) fecha = ymC + '-01';
+    // Criterio: mes calendario por fecha de compra (lo devengado). Cada cuota cuenta en su mes: la cuota k de una compra
+    // de octubre cuenta en octubre + (k − 1), con la fecha de compra en fechaReal. Sin fecha de compra, el mes del resumen.
+    const valida = /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) && x.fecha.slice(0, 7) <= ymC;
+    let fecha = valida ? x.fecha : ymC + '-01', real = '';
+    const k = cuota ? Number(cuota.split('/')[0]) : 1;
+    if (k > 1) { if (valida) { real = x.fecha; fecha = ymAdd(x.fecha.slice(0, 7), k - 1) + '-01'; if (fecha.slice(0, 7) > ymC) fecha = ymC + '-01'; } else fecha = ymC + '-01'; }
     let cat = x.categoria, sub = x.subcategoria;
     if (x.clase === 'impuesto') { cat = rol('catImpuestos'); sub = rol('subImpuestos'); }
     const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
@@ -782,6 +784,14 @@ function detectarRepetidos() {
     const dup = cands.find(m => m.quien === it.quien);
     if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + ddmm(fr(dup)); it.ok = false; }
     else if (cands.length) it.flag = 'hay uno igual de ' + (cands[0].quien || 'otra persona') + ' el ' + ddmm(fr(cands[0])) + ': ¿es el mismo?';
+  }
+  // 1a) Cuotas ya cargadas (o proyectadas): misma cuota k/n, mismo importe y persona, en ese mes o uno al lado.
+  //     Las cargadas antes de 1.11 usaban el mes del resumen y pueden estar corridas un mes.
+  const difMes = (a, b) => Math.abs((Number(a.slice(0, 4)) * 12 + Number(a.slice(5, 7))) - (Number(b.slice(0, 4)) * 12 + Number(b.slice(5, 7))));
+  for (const it of todos) {
+    if (it.flag || !it.cuota || !importable(it)) continue;
+    const dup = S.d.movs.find(m => !usados.has(m.id) && m.cuota === it.cuota && m.tipo === it.tipo && m.quien === it.quien && difMes(m.fecha, it.fecha) <= 1 && mismoImporte(m, it));
+    if (dup) { usados.add(dup.id); it.flag = 'ya cargado (cuota ' + it.cuota + ' de ' + ymNom(dup.fecha.slice(0, 7)) + ')'; it.ok = false; }
   }
   // 1b) Ingresos ya cargados en el mismo mes con la misma subcategoría y un monto parecido (±15%)
   for (const it of todos) {
@@ -862,9 +872,16 @@ async function impGuardar() {
   if (!ok) { render(); impPersistir(); setTimeout(() => toast('No se guardó nada. La revisión sigue acá: probá de nuevo.'), 2700); return; }
   S.imp = null; impPersistir(); render();
   if (aprendidas) { const poner = {}; for (const k in reglas) if (JSON.stringify(reglas[k]) !== JSON.stringify((cfg().reglas || {})[k])) poner[k] = reglas[k]; await encolar('aprenderReglas', [{ poner }]); }
-  // marcar cada resumen como cargado en el cierre de su mes
+  // Lista de cierre: con mes calendario, una tarjeta completa el mes anterior al de su cierre (el resumen que cierra el
+  // 26/12 trae lo que faltaba de noviembre). Si cierra el último día del mes, ya completa ese mismo mes.
   const porMes = {};
-  for (const g of grupos) { const k = cfg().tarjetas.includes(g.tarjeta) ? 'tj:' + g.tarjeta : /mercado/i.test(g.tarjeta) ? 'mp' : ''; if (k) (porMes[g.ymUsado] = porMes[g.ymUsado] || []).push(k); }
+  for (const g of grupos) {
+    const esTj = cfg().tarjetas.includes(g.tarjeta), k = esTj ? 'tj:' + g.tarjeta : /mercado/i.test(g.tarjeta) ? 'mp' : '';
+    if (!k) continue;
+    const c = g.meta.cierre || '', fin = /^\d{4}-\d{2}-\d{2}$/.test(c) && new Date(c + 'T12:00:00').getMonth() !== new Date(new Date(c + 'T12:00:00').getTime() + 864e5).getMonth();
+    const ym = esTj && !fin ? ymAdd(g.ymUsado, -1) : g.ymUsado;
+    (porMes[ym] = porMes[ym] || []).push(k);
+  }
   for (const ym in porMes) { const M = Object.assign({ checklist: {} }, mes(ym)); M.checklist = Object.assign({}, M.checklist); porMes[ym].forEach(k => M.checklist[k] = true); await guardarMes(ym, M); }
 }
 
