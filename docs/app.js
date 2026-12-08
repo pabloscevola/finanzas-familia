@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.14.0';
+const VERSION = '1.15.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1318,6 +1318,106 @@ function carteraDe(ym) {
     res: conR.reduce((s, x) => s + x.r.res, 0), ap: conR.reduce((s, x) => s + x.r.ap, 0), base: conR.reduce((s, x) => s + x.r.base, 0) };
 }
 
+/* ───────── Rendimiento (Etapa 2, F4) ───────── */
+const diasEntre = (a, b) => Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 864e5);
+const montoUSD = (x, mo, fe) => mo === 'USD' ? x : x / mepEn(fe);
+const gastosOp = o => ['comision', 'derechos', 'iva', 'otrosImp'].reduce((s, k) => s + (Number(o[k]) || 0), 0);
+/**
+ * Un mes de la cartera, con las cuentas que tienen valor al cierre anterior y al final del mes (o hoy, si no terminó).
+ * Rendimiento de Modified Dietz: ganancia / (valor inicial + aportes ponderados por los días que estuvieron invertidos),
+ * en US$ (aportes al MEP de su día) y en pesos (aportes en pesos por su valor).
+ */
+function rendMes(ym, memo) {
+  if (memo && memo[ym]) return memo[ym];
+  const K = carteraDe(ym), ini = finMes(ymAdd(ym, -1)), fin = K.fecha;
+  const m = { ym, ini, fin, esHoy: K.esHoy, A: 0, B: 0, Aars: 0, Bars: 0, F: [], ing: 0, cost: 0, n: 0, faltan: [] };
+  for (const x of K.filas) {
+    if (!x.A || !x.v) { if (x.A) m.faltan.push(x.c.nombre); continue; }
+    m.n++; m.A += x.A.totUSD; m.B += x.v.totUSD; m.Aars += x.A.totARS; m.Bars += x.v.totARS;
+    for (const [fe, val, mo] of flujos(x.c, ini, fin)) m.F.push({ fe, usd: montoUSD(val, mo, fe), ars: mo === 'USD' ? val * mepEn(fe) : val });
+    for (const o of INV().ops) {
+      if (o.cuenta !== x.c.id || o.fecha <= ini || o.fecha > fin) continue;
+      const mo = o.moneda === 'USD' ? 'USD' : 'ARS';
+      if (o.tipo === 'dividendo' || o.tipo === 'renta') m.ing += montoUSD(Number(o.neto) || 0, mo, o.fecha);
+      else if (o.tipo === 'gasto') m.cost += montoUSD(Number(o.neto) || 0, mo, o.fecha);
+      else if (o.tipo === 'compra' || o.tipo === 'venta') m.cost += montoUSD(gastosOp(o), mo, o.fecha);
+    }
+  }
+  const T = Math.max(1, diasEntre(ini, fin)), suma = k => m.F.reduce((s, f) => s + f[k], 0);
+  const pond = k => m.F.reduce((s, f) => s + f[k] * Math.max(0, T - diasEntre(ini, f.fe)) / T, 0);
+  m.ap = suma('usd'); m.gan = m.B - m.A - m.ap; m.ganArs = m.Bars - m.Aars - suma('ars');
+  const dU = m.A + pond('usd'), dA = m.Aars + pond('ars');
+  m.r = m.n && dU > 0 ? m.gan / dU : null; m.rArs = m.n && dA > 0 ? m.ganArs / dA : null;
+  m.precio = m.gan - m.ing + m.cost;
+  if (memo) memo[ym] = m;
+  return m;
+}
+/** TIR (XIRR) de flujos [[fecha, monto]] con signo del lado del inversor: tasa anual efectiva, o null si no hay solución. */
+function tir(cf) {
+  if (cf.length < 2 || !cf.some(c => c[1] > 0) || !cf.some(c => c[1] < 0)) return null;
+  const f0 = cf[0][0], t = cf.map(c => diasEntre(f0, c[0]) / 365), vpn = x => cf.reduce((s, c, i) => s + c[1] / Math.pow(1 + x, t[i]), 0);
+  let lo = -0.9999, hi = 1, vlo = vpn(lo), vhi = vpn(hi);
+  while (vlo * vhi > 0 && hi < 1e6) { hi *= 4; vhi = vpn(hi); }
+  if (!isFinite(vlo) || !isFinite(vhi) || vlo * vhi > 0) return null;
+  for (let k = 0; k < 200; k++) { const mid = (lo + hi) / 2, v = vpn(mid); if (Math.abs(v) < 1e-9 || hi - lo < 1e-12) return mid; if (v * vlo > 0) { lo = mid; vlo = v; } else hi = mid; }
+  return (lo + hi) / 2;
+}
+/**
+ * Rendimiento de la cartera de los meses d a h (inclusive): ganancia y su descomposición, TWR encadenado en US$ y en pesos,
+ * TIR (no se anualiza en menos de un año), pesos reales con el IPC y la variación del MEP como referencia.
+ * Si entre un mes y el siguiente cambia el conjunto de cuentas medidas (una cuenta nueva, saldos que faltan), la diferencia
+ * entre el valor final de uno y el inicial del otro se toma como un aporte al comienzo del mes: no es ganancia.
+ */
+function rendPeriodo(d, h, memo) {
+  const meses = [];
+  for (let k = d; k <= h; k = ymAdd(k, 1)) { const m = rendMes(k, memo); if (m.n) meses.push(m); }
+  if (!meses.length) return null;
+  const p = meses[0], u = meses[meses.length - 1], sum = k => meses.reduce((s, m) => s + m[k], 0);
+  const enc = k => meses.reduce((x, m) => x * (1 + (m[k] || 0)), 1) - 1;
+  const cf = [[p.ini, -p.A]];
+  let entradas = 0;
+  meses.forEach((m, i) => {
+    if (i) { const dif = m.A - meses[i - 1].B; if (Math.abs(dif) > 0.5) { entradas += dif; cf.push([m.ini, -dif]); } }
+    for (const f of m.F) cf.push([f.fe, -f.usd]);
+  });
+  cf.push([u.fin, u.B]); cf.sort((a, b) => a[0].localeCompare(b[0]));
+  const dias = diasEntre(p.ini, u.fin), x = tir(cf);
+  const ipc = cfg().ipc || {}, conIPC = [];
+  for (const m of meses) { if (ipc[m.ym] == null) break; conIPC.push(m); }
+  const infl = conIPC.reduce((s, m) => s * (1 + ipc[m.ym] / 100), 1) - 1, nomIPC = conIPC.reduce((s, m) => s * (1 + (m.rArs || 0)), 1) - 1;
+  const mepI = mepDe(ymAdd(p.ym, -1)), mepF = u.esHoy ? tcMep() : mepDe(u.ym);
+  return { d: p.ym, h: u.ym, meses, A: p.A, B: u.B, ap: sum('ap'), entradas, gan: sum('gan'), ing: sum('ing'), cost: sum('cost'), precio: sum('precio'),
+    twr: enc('r'), twrArs: enc('rArs'), dias, anual: dias >= 365, tir: x == null ? null : dias >= 365 ? x : Math.pow(1 + x, dias / 365) - 1,
+    real: conIPC.length ? (1 + nomIPC) / (1 + infl) - 1 : null, infl: conIPC.length ? infl : null, ipcHasta: conIPC.length ? conIPC[conIPC.length - 1].ym : '',
+    ipcCompleto: conIPC.length === meses.length, mep: mepF / mepI - 1, faltan: [...new Set(meses.flatMap(m => m.faltan))] };
+}
+/**
+ * Costo promedio ponderado (PPP) por activo de una cuenta por operaciones, hasta una fecha: en la moneda del activo y en US$
+ * (cada compra al MEP de su día). El saldo inicial entra a valor de mercado de ese día. Una venta saca costo a precio promedio
+ * y deja el resultado realizado en US$. Es informativo: para impuestos puede corresponder otro método.
+ */
+function costosCuenta(c, fecha) {
+  const R = {};
+  if (c.modo === 'saldos') return R;
+  const L = opsCuenta(c.id, fecha).slice().sort((a, b) => a.fecha.localeCompare(b.fecha) || String(a.creado || '').localeCompare(String(b.creado || '')));
+  for (const o of L) {
+    const id = o.activo, q = Number(o.cantidad) || 0;
+    if (!id || EFECTIVO[id] || !q || !['inicial', 'compra', 'venta'].includes(o.tipo)) continue;
+    const a = activoDe(id) || { moneda: 'USD', base: 1 }, mA = a.moneda === 'USD' ? 'USD' : 'ARS', mo = o.moneda === 'USD' ? 'USD' : 'ARS', mep = mepEn(o.fecha);
+    const r = R[id] || (R[id] = { q: 0, orig: 0, usd: 0, realUSD: 0, sinCosto: false });
+    if (o.tipo === 'venta') {
+      if (r.q > 0) { const v = Math.min(q, r.q), k = v / r.q, cU = r.usd * k; r.realUSD += montoUSD(Number(o.neto) || 0, mo, o.fecha) * v / q - cU; r.usd -= cU; r.orig -= r.orig * k; }
+      r.q = Math.max(0, r.q - q);
+      continue;
+    }
+    let orig;
+    if (o.tipo === 'inicial') { const pr = Number(o.precio) || (precioEn(id, o.fecha) || [])[1]; if (!pr) { r.sinCosto = true; r.q += q; continue; } orig = q * pr / (Number(a.base) || 1); }
+    else { const n = Number(o.neto) || 0; orig = mo === mA ? n : mA === 'USD' ? n / mep : n * mep; }
+    r.q += q; r.orig += orig; r.usd += mA === 'USD' ? orig : orig / mep;
+  }
+  return R;
+}
+
 /* ───────── Vista: Inversiones ───────── */
 function vInversiones() {
   const ym = S.ym, d = invDesde(), el = $('#v-inversiones');
@@ -1342,20 +1442,58 @@ function vInversiones() {
   if (viejos.length) h += `<div class="alert" style="margin-top:16px"><div><b>Precios de hace más de 4 días:</b> ${esc(viejos.join(', '))}. Probá "Actualizar ahora" o revisá la fuente.</div></div>`;
   if (faltan.length && (!K.esHoy || Number(hoy().slice(8)) >= 25)) h += `<div class="alert" style="margin-top:16px"><div><b>Faltan los saldos de ${esc(ymNom(ym))}:</b> ${esc(faltan.join(', '))}. Si una cuenta está vacía, guardala en cero.</div></div>`;
   h += `<p class="small mut" style="margin:12px 2px 0">${K.hayR ? 'Resultado = valor al cierre − valor al cierre anterior − aportes netos, en US$ (cada aporte al MEP de su día). Incluye precios, rentas, dividendos, comisiones y el efecto del dólar en lo que está en pesos.' : 'El resultado del mes se calcula desde el segundo cierre: hace falta el valor al cierre anterior.'} Es una medición: no es una recomendación.</p>`;
-  h += precioCard(K) + cuentasInvCard() + `</div><div>`;
+  h += rendCard(ym) + precioCard(K) + cuentasInvCard() + `</div><div>`;
   for (const x of K.filas) h += cuentaInvCard(x, K);
   el.innerHTML = h + '</div></div>';
+}
+const ymAbrev = ym => ymCorto(ym) + ' ' + ym.slice(2, 4);
+const clSigno = x => x == null || !isFinite(x) ? '' : x >= 0 ? 'c-pos' : 'c-neg';
+/** Tarjeta de rendimiento: mes, año y desde el inicio (TWR y TIR), de dónde viene la ganancia, pesos reales y el detalle por mes. */
+function rendCard(ym) {
+  const d = invDesde(), ini = d ? ymAdd(d, 1) : ''; if (!d || ym < ini) return '';
+  const memo = {}, anio = ym.slice(0, 4) + '-01';
+  const P = [['Mes', rendPeriodo(ym, ym, memo)], ['En el año', rendPeriodo(anio > ini ? anio : ini, ym, memo)], ['Desde el inicio', rendPeriodo(ini, ym, memo)]].filter(x => x[1]);
+  if (!P.length) return '';
+  const [nY, Y] = P.find(x => x[0] === 'En el año') || P[P.length - 1], u = Y.meses[Y.meses.length - 1], todo = P[P.length - 1][1];
+  let h = `<div class="card" style="margin-top:16px"><h2>Rendimiento<small>en US$</small></h2>
+    <table class="tbl inv"><tr><th>Período</th><th class="r">Resultado</th><th class="r">TWR</th><th class="r">TIR</th></tr>
+    ${P.map(([n, R]) => `<tr><td>${n}<div class="small mut">${R.d === R.h ? esc(ymAbrev(R.d)) : esc(ymAbrev(R.d) + ' a ' + ymAbrev(R.h))}</div></td>
+      <td class="r num ${clSigno(R.gan)}">${usd(R.gan)}</td><td class="r num ${clSigno(R.twr)}">${pct1(R.twr)}</td>
+      <td class="r num">${R.tir == null ? '—' : `<span class="${clSigno(R.tir)}">${pct1(R.tir)}</span>` + (R.anual ? '<div class="small mut">anual</div>' : '')}</td></tr>`).join('')}</table>
+    <h3 style="margin:16px 0 4px">${nY === 'En el año' ? 'El año' : 'Desde el inicio'}: de dónde viene</h3>
+    <table class="tbl inv"><tr><td>Valor al ${fechaNum(Y.meses[0].ini)}</td><td class="r num">${usd(Y.A)}</td></tr>
+    <tr><td>Aportes netos<div class="small mut">Cada uno al MEP de su día.</div></td><td class="r num">${usd(Y.ap)}</td></tr>
+    ${Math.abs(Y.entradas) > 0.5 ? `<tr><td>Cuentas que se sumaron o que no tienen datos<div class="small mut">No es ganancia: cambia lo que se mide.</div></td><td class="r num">${usd(Y.entradas)}</td></tr>` : ''}
+    <tr><td>Rentas y dividendos</td><td class="r num">${usd(Y.ing)}</td></tr>
+    <tr><td>Comisiones e impuestos</td><td class="r num">${usd(Y.cost >= 0.5 ? -Y.cost : 0)}</td></tr>
+    <tr><td>Precio y tipo de cambio<div class="small mut">En las cuentas por saldos incluye los intereses.</div></td><td class="r num ${clSigno(Y.precio)}">${usd(Y.precio)}</td></tr>
+    <tr><td><b>Valor ${u.esHoy ? 'hoy' : 'al ' + fechaNum(u.fin)}</b></td><td class="r num"><b>${usd(Y.B)}</b></td></tr></table>`;
+  const L = ['En pesos: <b class="' + clSigno(Y.twrArs) + '">' + pct1(Y.twrArs) + '</b>'];
+  if (Y.infl != null) L.push('inflación' + (Y.ipcCompleto ? '' : ' hasta ' + esc(ymNom(Y.ipcHasta).toLowerCase())) + ': ' + pct1(Y.infl), 'en pesos reales' + (Y.ipcCompleto ? '' : ' (hasta ese mes)') + ': <b class="' + clSigno(Y.real) + '">' + pct1(Y.real) + '</b>');
+  else L.push('todavía no está el IPC del período (el INDEC lo publica a mediados del mes siguiente)');
+  L.push('dólar MEP: ' + pct1(Y.mep));
+  h += `<p class="small" style="margin:10px 0 0">${L.join(' · ')}</p>`;
+  if (Y.faltan.length) h += `<div class="alert" style="margin-top:10px"><div>Sin datos al cierre de algún mes: ${esc(Y.faltan.join(', '))}. Ese mes la cuenta no entra en el rendimiento: cargá sus saldos.</div></div>`;
+  if (todo.meses.length > 1) h += `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">Por mes (${todo.meses.length})</summary><table class="tbl inv" style="margin-top:6px">
+    <tr><th>Mes</th><th class="r">Aportes</th><th class="r">Resultado</th><th class="r">TWR</th></tr>
+    ${todo.meses.slice().reverse().map(m => `<tr><td>${esc(ymAbrev(m.ym))}<div class="small mut">${usd(m.B)}</div></td><td class="r num">${usd(m.ap)}</td><td class="r num ${clSigno(m.gan)}">${usd(m.gan)}</td><td class="r num">${pct1(m.r)}</td></tr>`).join('')}</table></details>`;
+  return h + `<p class="small mut" style="margin:10px 0 0"><b>TWR:</b> rendimiento de la cartera, sin el efecto de cuándo se aportó (Modified Dietz por mes, encadenado); sirve para comparar. <b>TIR:</b> rendimiento de la plata de la familia, con el efecto de cuándo y cuánto se aportó; en menos de un año no se anualiza. Es una medición: no es una recomendación.</p></div>`;
 }
 function cuentaInvCard(x, K) {
   const { c, v, r } = x, saldos = c.modo === 'saldos', ops = INV().ops.filter(o => o.cuenta === c.id).sort((a, b) => b.fecha.localeCompare(a.fecha) || String(b.creado || '').localeCompare(String(a.creado || '')));
   let h = `<div class="card"><h2>${esc(c.nombre)}<small>${saldos ? 'por saldos' : 'por operaciones'}${v ? ' · ' + usd(v.totUSD) : ''}</small></h2>`;
+  const C = !saldos && v ? costosCuenta(c, v.fecha) : {};
+  const cc = i => { const r = C[i.id]; return r && r.q > 0 && !r.sinCosto && r.usd > 0 ? r : null; };
+  const costoDe = i => cc(i).usd * i.q / cc(i).q;
   if (!v) h += `<p class="small mut" style="margin-top:6px">${saldos ? 'Todavía no hay saldos cargados.' : 'Todavía no hay operaciones. Empezá con el saldo inicial al ' + fechaNum(finMes(invDesde())) + '.'}</p>`;
   else {
     h += `${v.ym && v.ym !== K.ym ? `<p class="small mut" style="margin:4px 0 0">Saldos de ${esc(ymNom(v.ym))}.</p>` : ''}<table class="tbl inv" style="margin-top:8px"><tr><th>Activo</th><th class="r">Cantidad</th><th class="r">Precio</th><th class="r">US$</th></tr>
-      ${v.items.map(i => `<tr><td><b>${esc(i.id)}</b><div class="small mut">${esc(i.a.nombre || '')}</div></td><td class="r num">${cant(i.q)}</td>
+      ${v.items.map(i => `<tr><td><b>${esc(i.id)}</b><div class="small mut">${esc(i.a.nombre || '')}${cc(i) ? ' · PPP ' + precioTxt(cc(i).orig / cc(i).q * (Number(i.a.base) || 1), i.a.moneda) : ''}</div></td><td class="r num">${cant(i.q)}</td>
         <td class="r num">${EFECTIVO[i.id] ? '—' : i.pr ? precioTxt(i.pr[1], i.a.moneda) + `<div class="small mut">${ddmm(i.pr[0])}${Number(i.a.base) > 1 ? ' · c/' + i.a.base : ''}</div>` : '<span class="c-neg">sin precio</span>'}</td>
-        <td class="r num">${i.usd == null ? '—' : usd(i.usd)}</td></tr>`).join('')}
+        <td class="r num">${i.usd == null ? '—' : usd(i.usd)}${cc(i) && i.usd != null ? `<div class="small ${clSigno(i.usd - costoDe(i))}">${pct1(i.usd / costoDe(i) - 1)}</div>` : ''}</td></tr>`).join('')}
       <tr><td><b>Total</b></td><td></td><td></td><td class="r num"><b>${usd(v.totUSD)}</b></td></tr></table>`;
+    const conC = v.items.filter(i => cc(i) && i.usd != null), cT = conC.reduce((s2, i) => s2 + costoDe(i), 0), vT = conC.reduce((s2, i) => s2 + i.usd, 0), real = Object.values(C).reduce((s2, x) => s2 + x.realUSD, 0);
+    if (conC.length || Math.abs(real) > 0.5) h += `<p class="small mut" style="margin:6px 0 0">${conC.length ? `Costo (PPP) ${usd(cT)} · no realizado <span class="${clSigno(vT - cT)}">${usd(vT - cT)} (${pct1(vT / cT - 1)})</span>` : ''}${Math.abs(real) > 0.5 ? (conC.length ? ' · ' : '') + `realizado <span class="${clSigno(real)}">${usd(real)}</span>` : ''}. En US$, cada compra al MEP de su día; el saldo inicial, a valor de mercado.</p>`;
     if (r) h += `<p class="small mut" style="margin:6px 0 0">En el mes: aportes ${usd(r.ap)} · resultado <span class="${r.res >= 0 ? 'c-pos' : 'c-neg'}">${usd(r.res)}${r.base > 0 ? ' (' + pct1(r.res / r.base) + ')' : ''}</span></p>`;
   }
   h += `<div class="row" style="margin-top:12px">${saldos ? `<button class="btn sec" data-act="inv-saldos" data-c="${esc(c.id)}">Saldos de ${esc(ymNom(K.ym).split(' ')[0])}</button><button class="btn sec" data-act="inv-op" data-c="${esc(c.id)}" data-t="aporte">Aporte o retiro</button>`
@@ -2043,5 +2181,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
 }
