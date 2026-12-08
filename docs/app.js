@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.13.0';
+const VERSION = '1.13.2';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -742,10 +742,11 @@ function personaEnTexto(txt) {
  * Tarjeta del resumen: primero por los últimos 4 números, después por la que se eligió la última vez para ese emisor y
  * titular, y si no, por banco, marca y titular. Si dos tarjetas empatan, se marca como dudosa para que la revisen.
  */
+const MP_EXTRACTO = 'Mercado Pago (extracto)';
 function adivinarTarjeta(meta, nombre) {
   meta.tjDudosa = false;
   if (meta.tipoDocumento === 'cuenta') return 'Cuenta bancaria (extracto)';
-  if (meta.tipoDocumento === 'mercadopago') return 'Mercado Pago (extracto)';
+  if (meta.tipoDocumento === 'mercadopago') return MP_EXTRACTO;
   const fin = String(meta.tarjetaFinal || '').replace(/\D/g, '').slice(-4);
   if (fin.length === 4) { const t = cfg().tarjetas.find(t => t.replace(/\D/g, ' ').split(/\s+/).includes(fin)); if (t) return t; }
   const rec = store.get('tjDoc', {})[claveDoc(meta)];
@@ -760,10 +761,16 @@ function adivinarTarjeta(meta, nombre) {
     if (sc > score) { score = sc; best = t; empate = false; } else if (sc && sc === score) empate = true;
   }
   if (score >= 3) { meta.tjDudosa = empate; return best; }
-  if (/mercado ?pago/.test(txt) && !/visa|master/.test(txt)) return 'Mercado Pago (extracto)';
+  if (/mercado ?pago/.test(txt) && !/visa|master/.test(txt)) return MP_EXTRACTO;
   meta.tjDudosa = true;
   return best || fuentes()[0];
 }
+/**
+ * Renglones de la cuenta de Mercado Pago (no de la tarjeta). Si el extracto de la cuenta se lee junto con el resumen de la
+ * tarjeta de MP, o queda asignado a esa tarjeta, estos van igual con el método de la billetera y como extracto de MP.
+ */
+const MOV_CUENTA_MP = /^(rendimientos?|transferencia (recibida|enviada)|ingreso de dinero|dinero (recibido|retirado|ingresado|disponible)|retiro de dinero|recarga|pago de servicios? con dinero|liberacion de dinero)/;
+const esMovCuentaMP = x => MOV_CUENTA_MP.test(normTxt(x.descripcion).trim()) || x.clase === 'ingreso';
 function armarItems(g) {
   const I = S.imp, r = g.meta;
   const ymC = I.ymCuotas || (/^\d{4}-\d{2}/.test(r.cierre || '') ? r.cierre.slice(0, 7) : S.ym);
@@ -774,6 +781,7 @@ function armarItems(g) {
   // Dólar: el que pusieron para todo el lote, o el MEP del día del cierre (se puede cambiar por resumen).
   if (!(g.usd > 0)) { const f = /^\d{4}-\d{2}-\d{2}$/.test(r.cierre || '') ? r.cierre : hoy(); g.usd = I.usd || mepEn(f); g.usdFuente = I.usd ? '' : 'MEP del ' + ddmm(f); }
   const metodo = esTj ? rol('tarjeta') : /mercado/i.test(g.tarjeta) ? rol('billetera') : rol('transferencia');
+  const tjMP = esTj && /mercado ?pago|\bmp\b/.test(normTxt(g.tarjeta));
   g.items = (r.items || []).filter(x => x && x.monto > 0).map(x => {
     const tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto';
     const ars = Math.round((x.moneda === 'USD' ? x.monto * g.usd : x.monto) * 100) / 100;
@@ -797,9 +805,9 @@ function armarItems(g) {
       const f = S.d.fijos.filter(f => f.tipo === 'ingreso' && f.subcategoria === rol('subSueldo')).sort((a, b) => Math.abs(a.monto - ars) - Math.abs(b.monto - ars))[0];
       if (f && Math.abs(f.monto - ars) <= f.monto * 0.3) { quienIt = f.quien; quienFijo = true; }
     }
-    const clase = x.clase || 'consumo';
+    const clase = x.clase || 'consumo', cuentaMP = tjMP && esMovCuentaMP(x);
     const sentido = x.sentido === 'credito' || x.sentido === 'cargo' ? x.sentido : clase === 'pago' || clase === 'reintegro' ? 'credito' : 'cargo';
-    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, quien: quienIt, quienFijo, metodo, cobrado, fechaReal: real || cobrado, ok: !NO_IMPORTA[clase] };
+    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, quien: quienIt, quienFijo, metodo: cuentaMP ? rol('billetera') : metodo, cuentaMP, cobrado, fechaReal: real || cobrado, ok: !NO_IMPORTA[clase] };
   });
 }
 /** Tipos de cambio con los que la planilla vieja pasaba a pesos los consumos en dólares. */
@@ -891,7 +899,7 @@ async function impGuardar() {
   const lista = [], reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
   const cuotasFut = [];
   for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && importable(x))) {
-    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.cobrado ? ' (' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '', fechaReal: x.fechaReal || '' };
+    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.cobrado ? ' (' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + (x.cuentaMP ? MP_EXTRACTO : g.tarjeta), revisar: '', fechaReal: x.fechaReal || '' };
     // El id queda fijo en el renglón: si hay que reintentar, se actualiza la misma fila en vez de duplicarla.
     m.id = x.id || (x.id = nuevoId());
     lista.push(m);
@@ -931,6 +939,7 @@ async function impGuardar() {
     const c = g.meta.cierre || '', fin = /^\d{4}-\d{2}-\d{2}$/.test(c) && new Date(c + 'T12:00:00').getMonth() !== new Date(new Date(c + 'T12:00:00').getTime() + 864e5).getMonth();
     const ym = esTj && !fin ? ymAdd(g.ymUsado, -1) : g.ymUsado;
     (porMes[ym] = porMes[ym] || []).push(k);
+    if (esTj && g.items.some(x => x.cuentaMP && x.ok)) (porMes[g.ymUsado] = porMes[g.ymUsado] || []).push('mp');
   }
   for (const ym in porMes) { const M = Object.assign({ checklist: {} }, mes(ym)); M.checklist = Object.assign({}, M.checklist); porMes[ym].forEach(k => M.checklist[k] = true); await guardarMes(ym, M); }
 }

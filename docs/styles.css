@@ -5,6 +5,9 @@ PICTURE el resumen del mes: cifra grande, variación en pastilla, barra de flujo
 COLOUR  gris azulado neutro + índigo; verde/rojo solo para positivo/negativo; noche azul profunda
 TYPE    Inter con cifras tabulares; 4 tamaños; títulos 600, nada en 800
 */
+/* Inter (SIL Open Font License 1.1, ver fonts/Inter-OFL.txt), variable 400–700, caracteres latinos. */
+@font-face{font-family:"Inter";font-style:normal;font-weight:400 700;font-display:swap;src:url(fonts/inter-latin.woff2) format("woff2");
+ unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 :root{color-scheme:light dark;
  --bg:light-dark(#f6f8fb,#0a0c16);--surface:light-dark(#ffffff,#11142a);--raise:light-dark(#ffffff,#161a35);
  --ink:light-dark(#1a1f36,#e7e9f5);--ink2:light-dark(#3c4257,#c3c7dc);--mut:light-dark(#697386,#8a90ad);

@@ -27,7 +27,8 @@ privado/         NO está en git (.gitignore). Servidor, datos y notas personale
 3. Cada vez que cambies `docs/`, subí la versión de `VERSION` en app.js y el nombre del caché en sw.js, para que los celulares se actualicen.
 4. El servidor se publica con clasp: primero `clasp push` y después `clasp deploy -i <ID de implementación>`. Hay que usar **siempre el mismo ID de implementación** (está en privado/NOTAS.md) para que la URL no cambie.
 5. Los cambios en el formato de las pestañas tienen que mantener compatibilidad con los datos que ya existen. Fechas y cuotas se guardan como texto (`escribir_` les pone formato `@`).
-6. Antes de publicar, probá: `node --check` en app.js y Code.gs, la vista previa con datos reales y la prueba del servidor (ver privado/herramientas).
+6. La app tiene una CSP estricta en `docs/index.html`: solo archivos propios, sin scripts ni hojas de estilo en línea (se permiten los atributos `style`), y conexiones solo con Apps Script. La tipografía Inter está en `docs/fonts/`. Si hace falta otro dominio, hay que sumarlo a la CSP a propósito; no se cargan recursos de terceros.
+7. Antes de publicar, probá: `node --check` en app.js y Code.gs, la vista previa con datos reales y la prueba del servidor (ver privado/herramientas).
 
 ## Diseño
 
