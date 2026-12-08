@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -121,7 +121,7 @@ function comparables(antes, n = 3) {
   return out;
 }
 function promedio(fn, yms) { return yms.length ? yms.reduce((a, y) => a + fn(y), 0) / yms.length : null; }
-function fijosPendientes(ym) { return S.d.fijos.filter(f => !movs(ym).some(m => m.origen === 'fijo:' + f.id)); }
+function fijosPendientes(ym) { return S.d.fijos.filter(f => !movs(ym).some(m => m.origen === 'fijo:' + f.id || (m.tipo === f.tipo && m.subcategoria === f.subcategoria && m.quien === f.quien && !/^(proyectada|cuotas)$/.test(m.origen)))); }
 
 /* ───────── Render general ───────── */
 function render() {
@@ -419,8 +419,10 @@ async function interpretar() {
 
 /* ───────── Vista: Resúmenes (importar, varios archivos) ───────── */
 const AUTO = 'Detectar automáticamente';
-const NO_IMPORTA = { pago: 'Pago del resumen anterior: no se importa', ajuste: 'Movimiento interno de la tarjeta: no se importa' };
+const NO_IMPORTA = { pago: 'Pago de la tarjeta: no se importa', ajuste: 'Movimiento interno: no se importa' };
 const importable = x => !NO_IMPORTA[x.clase];
+const SUELDO = 'Sueldo Neto';
+const ddmm = f => f.slice(8, 10) + '/' + f.slice(5, 7);
 const usd2 = n => (n < 0 ? '−' : '') + 'US$ ' + Math.abs(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** Control del resumen, en cada moneda por separado: saldo anterior + cargos − créditos = total a pagar. */
 function controlResumen(g) {
@@ -470,7 +472,7 @@ function vImportar() {
       ${nDup ? `<div class="alert info"><div><b>${nDup} renglones ya estaban cargados</b> (iguales o desglosados en varios movimientos). Quedan sin tildar para no contarlos dos veces; revisalos igual.</div></div>` : ''}
       <div class="chk"><input type="checkbox" id="imp-fut" data-on="imp-fut" ${I.futuras ? 'checked' : ''}><label for="imp-fut">Crear las cuotas futuras de las compras en cuotas<span class="hint">Se proyectan el 1° de cada mes; si después vienen en el resumen se detectan como ya cargadas</span></label></div></div>`;
     I.grupos.forEach((g, gi) => {
-      const consumos = g.items.filter(importable).reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
+      const consumos = g.items.filter(x => importable(x) && x.tipo === 'gasto').reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
       const ctl = controlResumen(g), acl = String((g.meta.control && g.meta.control.aclaracion) || '').trim();
       const totTxt = ctl ? (g.meta.totalARS < 0 ? '−' : '') + corto(Math.abs(g.meta.totalARS || 0)) + (g.meta.totalUSD ? ' · ' + usd2(g.meta.totalUSD) : '') : '';
       h += `<div class="card"><h2 style="flex-wrap:wrap">${esc(g.nombre)}<small>${g.meta.cierre ? 'cierre ' + esc(g.meta.cierre) : ''}</small></h2>
@@ -479,8 +481,8 @@ function vImportar() {
         ${ctl ? `<div><b class="num">${totTxt}</b><span>total a pagar</span></div><div><b class="${ctl.ok ? 'ok' : 'ko'}">${ctl.ok ? '✓ cierra' : esc(ctl.txt)}</b><span>${ctl.ok ? 'control del resumen' : 'no cierra: revisar'}</span></div>` : ''}</div>
         ${acl ? `<div class="alert ${ctl && !ctl.ok ? '' : 'info'}" style="margin:0 0 12px"><div>${esc(acl)}</div></div>` : ctl && !ctl.ok ? '<div class="alert" style="margin:0 0 12px"><div>Lo leído no coincide con el total a pagar. Compará con el PDF: puede faltar o sobrar un renglón.</div></div>' : ''}
         <div>${g.items.map((x, i) => `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-g="${gi}" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
-          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}</div>${x.flag ? `<span class="tag ${/^ya cargado/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
-          <div class="r num"><b>${x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
+          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · cobrado el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${x.flag ? `<span class="tag ${/^ya cargado/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
+          <div class="r num"><b>${x.tipo === 'ingreso' ? '+' : x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
           ${NO_IMPORTA[x.clase] ? `<div class="sel mut small">${NO_IMPORTA[x.clase]}</div>` : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
             <select data-on="imp-sub" data-g="${gi}" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>`).join('')}</div></div>`;
     });
@@ -499,6 +501,8 @@ function leerArchivo(file) {
 }
 const normTxt = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 function adivinarTarjeta(meta, nombre) {
+  if (meta.tipoDocumento === 'cuenta') return 'Cuenta bancaria (extracto)';
+  if (meta.tipoDocumento === 'mercadopago') return 'Mercado Pago (extracto)';
   const txt = normTxt([meta.emisor, meta.titular, nombre].join(' '));
   let best = '', score = 0;
   for (const t of cfg().tarjetas) {
@@ -530,9 +534,17 @@ function armarItems(g) {
     const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
     if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? 'Otros Ingresos' : 'Servicios e Impuestos'; sub = ''; }
     if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
+    // Los sueldos que se cobran desde el día 25 cuentan para el mes siguiente (son la plata con la que se vive ese mes).
+    let cobrado = '', quienIt = quien;
+    if (tipo === 'ingreso' && sub === SUELDO && Number(fecha.slice(8, 10)) >= 25) { cobrado = fecha; fecha = ymAdd(fecha.slice(0, 7), 1) + '-01'; }
+    if (tipo === 'ingreso' && sub === SUELDO) {
+      // En una misma cuenta pueden entrar los sueldos de los dos: la persona sale del fijo con el monto más parecido.
+      const f = S.d.fijos.filter(f => f.tipo === 'ingreso' && f.subcategoria === SUELDO).sort((a, b) => Math.abs(a.monto - ars) - Math.abs(b.monto - ars))[0];
+      if (f && Math.abs(f.monto - ars) <= f.monto * 0.3) quienIt = f.quien;
+    }
     const clase = x.clase || 'consumo';
     const sentido = x.sentido === 'credito' || x.sentido === 'cargo' ? x.sentido : clase === 'pago' || clase === 'reintegro' ? 'credito' : 'cargo';
-    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, quien, metodo, ok: !NO_IMPORTA[clase] };
+    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, quien: quienIt, metodo, cobrado, ok: !NO_IMPORTA[clase] };
   });
 }
 function detectarRepetidos() {
@@ -543,6 +555,13 @@ function detectarRepetidos() {
   for (const it of todos) {
     const dup = S.d.movs.find(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && Math.abs(m.monto - it.ars) < 1 && dias(m.fecha, it.fecha) <= 4);
     if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + dup.fecha.slice(8) + '/' + dup.fecha.slice(5, 7); it.ok = false; }
+  }
+  // 1b) Ingresos ya cargados en el mismo mes con la misma subcategoría y un monto parecido (±15%)
+  for (const it of todos) {
+    if (it.flag || it.tipo !== 'ingreso' || !importable(it)) continue;
+    const dup = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === 'ingreso' && m.subcategoria === it.subcategoria && m.fecha.slice(0, 7) === it.fecha.slice(0, 7) && Math.abs(m.monto - it.ars) <= it.ars * 0.15)
+      .sort((a, b) => Math.abs(a.monto - it.ars) - Math.abs(b.monto - it.ars))[0];
+    if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + ddmm(dup.fecha) + ' por ' + ars(dup.monto); it.ok = false; }
   }
   // 2) Ya cargados desglosados: 2 a 4 filas del mismo día y persona que suman exacto
   for (const it of todos) {
@@ -589,7 +608,7 @@ async function impGuardar() {
   const lista = [], reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
   const cuotasFut = [];
   for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && importable(x))) {
-    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '' };
+    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.cobrado ? ' (cobrado el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '' };
     lista.push(m);
     if (I.futuras && x.cuota) cuotasFut.push(m);
     const key = normTxt(x.descripcion).replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
