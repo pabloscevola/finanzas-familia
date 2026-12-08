@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.22.0';
+const VERSION = '1.23.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -94,9 +94,11 @@ async function cargar(silencioso) {
     const d = await api('getData');
     // Lo que se guardó en el celular y todavía no estaba en el servidor cuando armó esta respuesta, se vuelve a aplicar.
     for (const op of S.recientes.filter(r => r.t >= t0).map(r => r.op).concat(S.cola)) aplicarOp(d, op);
+    const primera = !S.d;
     S.d = d; S.cargadoEn = Date.now(); reindex(); store.set('data', d);
     // Al refrescar solo, no se redibujan pantallas con campos que la persona puede estar escribiendo.
-    if (!silencioso || ['mes', 'movs', 'anio'].includes(S.view)) render(); else pintarCola();
+    // La primera carga (sin datos guardados en el celular) dibuja siempre, aunque la app haya abierto en otra vista.
+    if (!silencioso || primera || ['mes', 'movs', 'anio'].includes(S.view)) render(); else pintarCola();
     if (!silencioso) toast('Datos actualizados');
     quincenaAuto();
   } catch (e) {
@@ -3156,6 +3158,7 @@ function vAjustes() {
   <div class="card"><h2>Este celular</h2><label class="f">¿Quién usa este celular?</label><div class="chips">${c.personas.map(p => `<button class="chip ${S.conf?.persona === p ? 'on' : ''}" data-act="soy" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>
     <p class="small mut">Se usa como “quién” por defecto al cargar.</p><button class="btn sec" data-act="setup">Cambiar conexión</button>
     ${S.d.dbUrl ? ` <a class="btn sec" href="${esc(S.d.dbUrl)}" target="_blank" rel="noopener" style="text-decoration:none">Abrir la base de datos</a>` : ''}</div>
+  ${pushCard()}
   <div class="card"><h2>Dólar</h2>${tc ? `<table class="tbl">${[['MEP', tc.mep], ['Oficial', tc.oficial], ['Tarjeta', tc.tarjeta], ['Blue', tc.blue], ['CCL', tc.ccl]].map(([n, v]) => `<tr><td>${n}</td><td class="r num">${ars(v)}</td></tr>`).join('')}</table><p class="small mut">Fuente: ${esc(tc.fuente)} · se actualiza solo. Cada mes guarda el MEP de su último día.</p>` : '<p class="mut">Sin cotización disponible ahora.</p>'}</div>
   ${presuCard()}
   </div><div>
@@ -3175,6 +3178,55 @@ function vAjustes() {
   </div></div>`;
   $('#v-ajustes').innerHTML = h;
 }
+
+/* ───────── Notificaciones (Firebase Cloud Messaging) ───────── */
+const FB_VER = '13.4.0';
+const AVISOS_PUSH = [['alertas', 'Alertas de tus reglas', 'Precio, variación, RSI, medias y demás. Llegan en la próxima versión.'], ['bonos', 'Pagos de bonos de la cartera', 'Unos días antes de cada pago. Llegan en la próxima versión.'],
+  ['diario', 'Revisión de una posición del diario', 'El día que pusiste para revisarla, a las 19 h.'], ['cierre', 'Mes sin cerrar', 'Los días 5, 10 y 15, si el mes anterior sigue abierto.'], ['quincena', 'Revisión de mitad de mes', 'Cuando el otro celular la genera.']];
+const pushSoportado = () => 'serviceWorker' in navigator && typeof window.PushManager !== 'undefined' && typeof window.Notification !== 'undefined';
+const pushSel = () => S.pushSel || store.get('push', null)?.avisos || AVISOS_PUSH.map(x => x[0]);
+function pushCard() {
+  const P = store.get('push', null), perm = pushSoportado() ? Notification.permission : 'no';
+  let h = `<div class="card"><h2>Notificaciones${P ? '<small>activas en este celular</small>' : ''}</h2>`;
+  if (perm === 'no') return h + '<p class="small mut" style="margin-top:0">Este navegador no permite notificaciones. En Android funcionan con la app instalada desde Chrome.</p></div>';
+  if (perm === 'denied') h += '<p class="small" style="margin-top:0">Las notificaciones de esta app están bloqueadas. Habilitalas en los ajustes de Android (Apps → Finanzas o Chrome → Notificaciones) y volvé a esta pantalla.</p>';
+  const sel = pushSel();
+  h += '<p class="small mut" style="margin-top:0">Cada celular elige sus avisos. Dicen lo justo: el detalle queda en la app.</p>' +
+    AVISOS_PUSH.map(([k, n, d]) => `<div class="chk"><input type="checkbox" id="pu-${k}" data-on="push-av" data-k="${k}" ${sel.includes(k) ? 'checked' : ''}><label for="pu-${k}">${esc(n)}<span class="hint">${esc(d)}</span></label></div>`).join('');
+  h += P ? '<div class="row" style="margin-top:12px"><button class="btn" data-act="push-guardar">Guardar avisos</button><button class="btn sec" data-act="push-probar">Mandar una de prueba</button><button class="btn sec" data-act="push-quitar">Desactivar</button></div>'
+    : `<button class="btn full" style="margin-top:12px" data-act="push-activar" ${perm === 'denied' ? 'disabled' : ''}>Activar en este celular</button>`;
+  return h + '</div>';
+}
+/** La librería de Firebase (copia propia en docs/vendor) se carga solo al activar o renovar las notificaciones. */
+async function fcm() {
+  if (fcm.x) return fcm.x;
+  const C = await api('pushConfig');
+  const A = await import(`./vendor/firebase-${FB_VER}/firebase-app.js`), M = await import(`./vendor/firebase-${FB_VER}/firebase-messaging.js`);
+  if (!(await M.isSupported())) throw new Error('este navegador no permite notificaciones');
+  const app = A.getApps()[0] || A.initializeApp(C.config);
+  return (fcm.x = { M, msg: M.getMessaging(app), vapid: C.vapid });
+}
+async function tokenPush() { const F = await fcm(), reg = await navigator.serviceWorker.ready; return F.M.getToken(F.msg, { vapidKey: F.vapid, serviceWorkerRegistration: reg }); }
+const nombreDisp = () => { const u = navigator.userAgent || ''; return (/Android/.test(u) ? 'Android' : /iPhone|iPad/.test(u) ? 'iPhone' : /Windows/.test(u) ? 'Windows' : /Mac/.test(u) ? 'Mac' : 'Otro') + (window.matchMedia?.('(display-mode: standalone)').matches ? ' · app instalada' : ' · navegador'); };
+async function guardarPush(tk, avisos) {
+  const P = store.get('push', null), r = await api('savePush', { token: tk, anterior: P?.token || '', avisos, dispositivo: nombreDisp() });
+  store.set('push', { token: tk, avisos: r.avisos, fecha: hoy() }); S.pushSel = null;
+}
+async function activarPush(avisos) {
+  if (!S.conf?.url) throw new Error('falta conectar la app');
+  if (await Notification.requestPermission() !== 'granted') throw new Error('no se dio permiso para las notificaciones');
+  await guardarPush(await tokenPush(), avisos);
+}
+/** Una vez por semana: Firebase puede cambiar el token y el servidor tiene que saberlo. Si quitaron el permiso, se da de baja. */
+async function refrescarPush() {
+  const P = store.get('push', null); if (!P || !pushSoportado() || !S.conf?.url || window.FF_MOCK) return;
+  if (Notification.permission !== 'granted') { store.set('push', null); api('quitarPush', P.token).catch(() => {}); return; }
+  if (diasEntre(P.fecha || '2000-01-01', hoy()) < 7) return;
+  try { await guardarPush(await tokenPush(), P.avisos); } catch (e) { /* se intenta la próxima vez */ }
+}
+/* Vista que pide una notificación (#analisis, #mes…), al abrir la app o con la app ya abierta. */
+const VISTAS = ['mes', 'movs', 'importar', 'anio', 'patrimonio', 'inversiones', 'analisis', 'ajustes'];
+const irHash = h => { const v = String(h || '').replace(/^[^#]*#?/, ''); if (!VISTAS.includes(v)) return false; S.view = v; return true; };
 
 function respaldoCard() {
   const rs = cfg().respaldos || [], u = rs[rs.length - 1];
@@ -3404,6 +3456,28 @@ const ACT = {
       store.set('data', S.d); render();
     } catch (e) { toast('No se pudo: ' + e.message); b.disabled = false; b.textContent = 'Armar la ficha'; }
   },
+  'push-activar': async b => {
+    b.disabled = true; b.textContent = 'Activando…';
+    try { await activarPush(pushSel()); toast('Notificaciones activadas en este celular'); } catch (e) { toast('No se pudo: ' + e.message); }
+    vAjustes();
+  },
+  'push-guardar': async b => {
+    const P = store.get('push', null); if (!P) return; b.disabled = true;
+    try { await guardarPush(P.token, pushSel()); toast('Avisos guardados'); } catch (e) { toast('No se pudo: ' + e.message); }
+    vAjustes();
+  },
+  'push-probar': async b => {
+    const P = store.get('push', null); if (!P) return; b.disabled = true;
+    try { const r = await api('probarPush', P.token); toast(r.enviados ? 'Enviada: tiene que llegar en unos segundos' : 'No salió: ' + (r.fallas[0] || 'el celular ya no está suscripto; activalas de nuevo')); if (r.sinSuscripcion) store.set('push', null); }
+    catch (e) { toast('No se pudo: ' + e.message); }
+    vAjustes();
+  },
+  'push-quitar': async b => {
+    const P = store.get('push', null); if (!P) return; b.disabled = true;
+    try { await api('quitarPush', P.token); try { const F = await fcm(); await F.M.deleteToken(F.msg); } catch (e) { /* el servidor ya no le manda */ } store.set('push', null); toast('Notificaciones desactivadas en este celular'); }
+    catch (e) { toast('No se pudo: ' + e.message); }
+    vAjustes();
+  },
   'inv-diag': async b => {
     const ym = b.dataset.ym, r0 = resumenInv(ym); if (!r0) { toast('Todavía no hay datos de inversiones'); return; }
     b.disabled = true; b.textContent = 'Claude está mirando la cartera…';
@@ -3604,6 +3678,7 @@ const ON = {
   'fi-activo': () => { leerFi(); fiRender(); setTimeout(() => $('#fi-q')?.focus(), 50); },
   'rg-tipo': () => { leerFi(); fiRender(); },
   'an-panel': el => { S.an.panel = el.value; vAnalisis(); },
+  'push-av': () => { S.pushSel = $$('[data-on="push-av"]').filter(x => x.checked).map(x => x.dataset.k); },
   'fi-clase': () => { leerFi(); const n = S.fi.k === 'activo' ? S.fi : S.fi.nuevo; if (n) Object.assign(n, activoSugerido(n.id, n.clase), { nombre: n.nombre }); fiRender(); },
   'check': el => { const M = Object.assign({}, mes(S.ym)); M.checklist = Object.assign({}, M.checklist, { [el.dataset.k]: el.checked }); guardarMes(S.ym, M); },
   'nota-mes': el => { const M = Object.assign({}, mes(S.ym)); if ((M.nota || '') === el.value) return; M.nota = el.value; guardarMes(S.ym, M); },
@@ -3634,7 +3709,7 @@ const ON = {
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
   'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'rg-tipo', 'an-panel', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && (S.f || S.fi)) cerrarSheet(); });
 document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.preventDefault(); $('#drop').classList.add('over'); } });
@@ -3644,6 +3719,8 @@ document.addEventListener('drop', e => { if (e.target.closest('#drop')) { e.prev
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   const habia = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Tocar una notificación con la app abierta: el service worker pide ir a la vista del aviso.
+  navigator.serviceWorker.addEventListener('message', e => { if (e.data?.ir && irHash(e.data.ir) && S.d) { render(); scrollTo(0, 0); } });
   // La app abre desde el caché: cuando se instala una versión nueva, se avisa para recargar.
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!habia || S.versionNueva) return; S.versionNueva = true; if (S.view === 'mes') render(); toast('Hay una versión nueva de la app', { txt: 'Actualizar', fn: () => location.reload() }); });
 }
@@ -3665,8 +3742,9 @@ async function revisarCambios() {
 if (!window.FF_PRUEBAS) setInterval(revisarCambios, 20000);
 const cache = store.get('data', null);
 if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 'Demo' }; }
+if (irHash(location.hash)) try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* file:// no deja cambiar la dirección */ }
 if (!S.conf) vSetup();
-else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
+else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) setTimeout(refrescarPush, 8000); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush });
 }
