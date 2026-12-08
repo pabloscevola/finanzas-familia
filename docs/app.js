@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -452,6 +452,7 @@ function vImportar() {
     h += `<div class="card"><h2>${esc(I.meta.emisor || I.tarjeta)}<small>${I.meta.cierre ? 'cierre ' + esc(I.meta.cierre) : ''}</small></h2>
       <div class="stat"><div><b>${it.length}</b><span>líneas leídas</span></div><div><b class="num">${corto(consumos)}</b><span>suma de consumos e impuestos</span></div>
       ${totRes ? `<div><b class="num">${corto(totRes)}</b><span>total del resumen</span></div><div><b class="${Math.abs(dif) < totRes * 0.01 + 100 ? 'ok' : 'ko'}">${Math.abs(dif) < totRes * 0.01 + 100 ? '✓ coincide' : corto(dif)}</b><span>${Math.abs(dif) < totRes * 0.01 + 100 ? 'control del total' : 'diferencia: revisar'}</span></div>` : ''}</div>
+      ${it.some(x => /^ya cargado/.test(x.flag || '')) ? `<div class="alert info" style="margin-top:4px"><div><b>${it.filter(x => /^ya cargado/.test(x.flag || '')).length} renglones ya estaban cargados</b> (iguales o desglosados en varios movimientos). Quedan sin tildar para no contarlos dos veces; revisalos igual.</div></div>` : ''}
       <div class="chk"><input type="checkbox" id="imp-fut" data-on="imp-fut" ${I.futuras ? 'checked' : ''}><label for="imp-fut">Crear las cuotas futuras de las compras en cuotas<span class="hint">Se proyectan el 1° de cada mes; si después vienen en el resumen se detectan como duplicadas</span></label></div>
       <div>${it.map((x, i) => `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
         <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}</div>${x.flag ? `<span class="tag">${esc(x.flag)}</span>` : ''}</div>
@@ -488,6 +489,7 @@ async function impLeer() {
     const quien = tjPersona(I.tarjeta);
     const esTj = cfg().tarjetas.includes(I.tarjeta);
     const metodo = esTj ? 'Tarjeta de Crédito' : /mercado/i.test(I.tarjeta) ? 'Transferencia MP' : 'Transferencia Bancaria';
+    const usados = new Set();
     I.items = (r.items || []).filter(x => x && x.monto > 0).map(x => {
       const tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto';
       const ars = Math.round((x.moneda === 'USD' ? x.monto * I.usd : x.monto) * 100) / 100;
@@ -500,11 +502,32 @@ async function impLeer() {
       if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? 'Otros Ingresos' : 'Servicios e Impuestos'; sub = ''; }
       if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
       const it = { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase: x.clase || 'consumo', tipo, categoria: cat, subcategoria: sub, catIA: cat, quien, metodo, ok: x.clase !== 'pago' };
-      const dup = S.d.movs.find(m => m.tipo === tipo && Math.abs(m.monto - ars) < 1 && Math.abs((new Date(m.fecha) - new Date(fecha)) / 864e5) <= 4);
-      if (dup) { it.flag = 'posible duplicado: ya cargado el ' + dup.fecha.slice(8) + '/' + dup.fecha.slice(5, 7); it.ok = false; }
-      else if (cerrado(fecha.slice(0, 7))) it.flag = 'cae en un mes cerrado';
       return it;
     });
+    const dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+    // 1) Renglones idénticos a un movimiento ya cargado (mismo monto, ±4 días)
+    for (const it of I.items) {
+      const dup = S.d.movs.find(m => !usados.has(m.id) && m.tipo === it.tipo && Math.abs(m.monto - it.ars) < 1 && dias(m.fecha, it.fecha) <= 4);
+      if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + dup.fecha.slice(8) + '/' + dup.fecha.slice(5, 7); it.ok = false; }
+    }
+    // 2) Renglones que ya están cargados desglosados: varias filas del mismo día y persona que suman exacto
+    for (const it of I.items) {
+      if (it.flag || it.clase === 'pago') continue;
+      const cand = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.quien === it.quien && m.monto < it.ars && dias(m.fecha, it.fecha) <= 1).slice(0, 16);
+      let hallado = null;
+      const buscar = (desde, suma, sel) => {
+        if (hallado || sel.length > 4) return;
+        if (sel.length >= 2 && Math.abs(suma - it.ars) <= 2) { hallado = sel.slice(); return; }
+        for (let j = desde; j < cand.length && !hallado; j++) if (suma + cand[j].monto <= it.ars + 2) { sel.push(cand[j]); buscar(j + 1, suma + cand[j].monto, sel); sel.pop(); }
+      };
+      buscar(0, 0, []);
+      if (hallado) {
+        hallado.forEach(m => usados.add(m.id));
+        it.flag = 'ya cargado desglosado en ' + hallado.length + ': ' + hallado.map(m => (m.nota || m.subcategoria) + ' ' + corto(m.monto)).join(' + ');
+        it.ok = false;
+      }
+    }
+    for (const it of I.items) if (!it.flag && cerrado(it.fecha.slice(0, 7))) it.flag = 'cae en un mes cerrado';
     I.estado = 'revisar';
   } catch (e) { I.estado = 'error'; I.error = e.message; }
   clearInterval(tick); render();
