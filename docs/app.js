@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.19.0';
+const VERSION = '1.20.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1837,6 +1837,7 @@ function guardarFi() {
   }
   if (f.k === 'activo') {
     if (S.series) delete S.series[idAct(f.id)];
+    if (S.fund) delete S.fund[idAct(f.id)];
     if (f.fuente === 'fci' && !/\|/.test(f.idFuente)) { toast('Para un FCI, el código es "tipo|nombre del fondo"'); return; }
     encolar('saveActivos', [[activoLimpio(f)]], { msg: 'Activo guardado' }); cerrarSheet(); return;
   }
@@ -2014,7 +2015,7 @@ function analisisDetalle(el, A) {
   const serie = usaSub ? D.sub.serie.map(([f, c]) => [f, c, c, c, c, 0]) : D.serie || [];
   const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
   const esBono = ['bono', 'on', 'letra'].includes(a.clase) || !!familiaSob(A.id);
-  if (serie.length < 2) { el.innerHTML = h + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p></div>${esBono ? bonoCard(A.id, a) : ''}</div><div>${alertasActivoHtml(A.id)}${segHtml(A.id, seg)}</div></div>`; return; }
+  if (serie.length < 2) { el.innerHTML = h + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p></div>${esBono ? bonoCard(A.id, a) : ''}${a.clase === 'cedear' ? fundCard(A.id, a, D) : ''}</div><div>${alertasActivoHtml(A.id)}${segHtml(A.id, seg)}</div></div>`; return; }
   const R = indicadores(serie), B = a.clase === 'cedear' ? brechaCedear(D.serie || [], D.sub, Number(a.ratio)) : null;
   h += `<div class="grid2"><div><div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><div><div class="big num" style="font-size:26px">${mon} ${fmtP(R.ultimo.c)}</div>
     <div class="small mut">${fechaNum(R.ultimo.fecha)} · día <span class="${clSigno(R.var.d)}">${pct1(R.var.d)}</span> · mes <span class="${clSigno(R.var.m)}">${pct1(R.var.m)}</span> · año <span class="${clSigno(R.var.a)}">${pct1(R.var.a)}</span></div></div></div>
@@ -2045,6 +2046,7 @@ function analisisDetalle(el, A) {
     <p class="small mut" style="margin:8px 0 0">Al ${fechaNum(B.f)}. Positiva: el cedear cuesta más que comprar la acción con dólares MEP; negativa, menos.</p>`
     : `<p class="small mut" style="margin-top:0">${Number(a.ratio) > 0 ? 'Falta el historial de la acción en EE. UU.' + (D.nota ? ' (' + esc(D.nota) + ')' : '') : 'Cargá el ratio del cedear (cuántos cedears equivalen a una acción; lo publica BYMA) para ver la brecha.'}</p>`}
     <button class="btn sec full" style="margin-top:8px" data-act="inv-activo" data-id="${esc(A.id)}">Editar ratio y subyacente</button></div>`;
+  if (a.clase === 'cedear') h += fundCard(A.id, a, D);
   h += alertasActivoHtml(A.id) + segHtml(A.id, seg) + '</div></div>';
   el.innerHTML = h;
   dibujarAnalisis(R, A);
@@ -2580,6 +2582,81 @@ function guardarDiario(borrar) {
   encolar('saveDiario', [[x]], { msg: f.id ? 'Diario actualizado' : 'Posición anotada en el diario' }); cerrarSheet();
 }
 
+/* ───────── Balances de empresas de EE. UU. (Etapa 2b, A3): SEC EDGAR y múltiplos con el precio del día ───────── */
+async function cargarFund(id) {
+  S.fund = S.fund || {};
+  if (S.fund[id] || cargarFund.en === id) return;
+  cargarFund.en = id;
+  try { S.fund[id] = await api('fundamentales', id); } catch (e) { S.fund[id] = { nota: 'No se pudieron traer los balances: ' + e.message, error: true }; }
+  cargarFund.en = '';
+  if (S.view === 'analisis' && S.an?.id === id) vAnalisis();
+}
+/** Precio de la acción en EE. UU. en US$: el último cierre del subyacente; si no hay, el del cedear × ratio al MEP. */
+function precioSub(id, a, D) {
+  const L = D?.sub?.serie; if (L?.length) return { p: L[L.length - 1][1], f: L[L.length - 1][0], de: 'sub' };
+  const pr = precioEn(id, hoy()); if (pr && Number(a?.ratio) > 0) return { p: pr[1] * Number(a.ratio) / mepEn(pr[0]), f: pr[0], de: 'cedear' };
+  return null;
+}
+/** Crecimiento anual compuesto de los últimos n ejercicios (null si falta un extremo o no son positivos). */
+const cagr = (L, n) => { if (!L || L.length < n + 1) return null; const a = L[L.length - 1 - n], b = L[L.length - 1]; return a > 0 && b > 0 ? Math.pow(b / a, 1 / n) - 1 : null; };
+/** Múltiplos y ratios con los últimos doce meses, el último balance y el precio en US$. Miden; no dicen si es caro o barato. */
+function multiplos(F, precio) {
+  const T = F.ttm || {}, B = F.balance || {}, acc = F.acciones?.cantidad, M = {};
+  M.cap = precio > 0 && acc > 0 ? precio * acc : null;
+  M.pe = T.bpa > 0 && precio > 0 ? precio / T.bpa : null; M.peNeg = T.bpa != null && T.bpa <= 0;
+  M.ps = M.cap && T.ventas > 0 ? M.cap / T.ventas : null;
+  M.pb = M.cap && B.patrimonio > 0 ? M.cap / B.patrimonio : null;
+  M.deudaNeta = B.deuda != null ? B.deuda - (B.caja || 0) - (B.invCP || 0) : null;
+  M.conDA = T.da != null; M.ebitda = T.operativo != null ? T.operativo + (T.da || 0) : null;
+  M.ev = M.cap != null && M.deudaNeta != null ? M.cap + M.deudaNeta : null;
+  M.evEbitda = M.ev != null && M.ebitda > 0 ? M.ev / M.ebitda : null;
+  M.fcf = T.fco != null ? T.fco - (T.capex || 0) : null; M.fcfY = M.fcf != null && M.cap ? M.fcf / M.cap : null;
+  M.divY = M.cap && T.dividendos != null ? T.dividendos / M.cap : null;
+  M.mb = T.ventas > 0 && T.bruta != null ? T.bruta / T.ventas : null; M.mo = T.ventas > 0 && T.operativo != null ? T.operativo / T.ventas : null; M.mn = T.ventas > 0 && T.neto != null ? T.neto / T.ventas : null;
+  M.roe = B.patrimonio > 0 && T.neto != null ? T.neto / B.patrimonio : null;
+  M.dnEbitda = M.deudaNeta != null && M.ebitda > 0 ? M.deudaNeta / M.ebitda : null;
+  M.cVentas = cagr(F.anual?.ventas, 5); M.cBpa = cagr(F.anual?.bpa, 5);
+  return M;
+}
+const usdM = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + 'US$ ' + (Math.abs(x) >= 1e9 ? nc((Math.abs(x) / 1e9).toFixed(1)) + ' mil M' : NF.format(Math.round(Math.abs(x) / 1e6)) + ' M');
+const veces = x => x == null || !isFinite(x) ? '—' : nc(x.toFixed(1)) + ' ×';
+function fundCard(id, a, D) {
+  const F = S.fund?.[id];
+  let h = `<div class="card" style="margin-top:16px"><h2>Balances de la empresa${F?.nombre ? `<small>${esc(F.nombre)}</small>` : ''}</h2>`;
+  if (!F) { cargarFund(id); return h + '<p class="small mut" style="margin-top:0"><span class="spin"></span> Buscando los balances en la SEC…</p></div>'; }
+  if (!F.anual?.fin?.length) return h + `<p class="small mut" style="margin-top:0">${esc(F.nota || 'Sin balances.')}</p>${F.error ? `<button class="btn sec full" data-act="fund-reintentar" data-id="${esc(id)}">Reintentar</button>` : ''}</div>`;
+  const P = precioSub(id, a, D), M = multiplos(F, P?.p), T = F.ttm || {}, fila = (n, v) => `<tr><td>${n}</td><td class="r num">${v}</td></tr>`;
+  h += `<table class="tbl inv">
+    ${fila('Precio de la acción', P ? 'US$ ' + fmtP(P.p) + `<div class="small mut">${fechaNum(P.f)} · ${P.de === 'sub' ? 'en EE. UU.' : 'implícito por el cedear al MEP'}</div>` : '—')}
+    ${fila('Capitalización', usdM(M.cap))}
+    ${fila('Precio / ganancias', M.pe != null ? veces(M.pe) : M.peNeg ? 'ganancias negativas' : '—')}
+    ${fila('Precio / ventas', veces(M.ps))}
+    ${fila('Precio / valor libro', veces(M.pb))}
+    ${fila(M.conDA ? 'Valor empresa / EBITDA' : 'Valor empresa / resultado operativo', veces(M.evEbitda))}
+    ${fila('Rendimiento del flujo libre', M.fcfY == null ? '—' : pct1(M.fcfY).replace('+', ''))}
+    ${fila('Rendimiento por dividendos', M.divY == null ? '—' : pct1(M.divY).replace('+', ''))}
+    ${fila('Margen bruto / operativo / neto', [M.mb, M.mo, M.mn].map(x => x == null ? '—' : pct(x)).join(' / '))}
+    ${fila('Rentabilidad sobre el patrimonio', M.roe == null ? '—' : pct(M.roe))}
+    ${fila('Deuda neta / EBITDA', M.deudaNeta != null && M.deudaNeta < 0 ? 'caja neta ' + usdM(-M.deudaNeta) : veces(M.dnEbitda))}
+    ${fila('Crecimiento anual de las ventas (5 años)', M.cVentas == null ? '—' : pct1(M.cVentas))}
+    ${fila('Crecimiento anual de la ganancia por acción (5 años)', M.cBpa == null ? '—' : pct1(M.cBpa))}</table>
+    <p class="small mut" style="margin:8px 0 0">${T.fin ? (T.soloAnual ? 'Resultados del último ejercicio, al ' : 'Últimos doce meses al ') + fechaNum(T.fin) + '. ' : ''}${F.balance ? 'Balance al ' + fechaNum(F.balance.fecha) + '. ' : ''}${F.acciones ? cant(F.acciones.cantidad) + ' acciones al ' + fechaNum(F.acciones.fecha) + '.' : 'Sin la cantidad de acciones: faltan la capitalización y los múltiplos que dependen de ella.'}</p>
+    ${F.acciones?.clases > 1 ? `<p class="small" style="margin:6px 0 0">La empresa tiene ${F.acciones.clases} clases de acciones: si valen distinto (como Berkshire), la capitalización y los múltiplos que dependen de ella no son exactos.</p>` : ''}`;
+  const n = F.anual.fin.length, idx = [...Array(Math.min(6, n)).keys()].map(i => n - 1 - i), A = F.anual;
+  const big = Math.max(...A.ventas.filter(x => x != null).map(Math.abs), 0) >= 1e10, u = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + (big ? nc((Math.abs(x) / 1e9).toFixed(1)) : NF.format(Math.round(Math.abs(x) / 1e6)));
+  h += `<div style="overflow-x:auto;margin-top:12px"><table class="tbl inv compacta"><tr><th>Cierre</th><th class="r">Ventas</th><th class="r">Margen<br>operat.</th><th class="r">Ganan-<br>cia</th><th class="r">Por<br>acción</th><th class="r">Flujo<br>libre</th></tr>
+    ${idx.map(i => { const fcf = A.fco[i] != null ? A.fco[i] - (A.capex[i] || 0) : null; return `<tr><td>${A.fin[i].slice(5, 7)}/${A.fin[i].slice(2, 4)}</td><td class="r num">${u(A.ventas[i])}</td><td class="r num">${A.ventas[i] > 0 && A.operativo[i] != null ? pct(A.operativo[i] / A.ventas[i]) : '—'}</td><td class="r num ${clSigno(A.neto[i])}">${u(A.neto[i])}</td><td class="r num">${A.bpa[i] == null ? '—' : nc(A.bpa[i].toFixed(2))}</td><td class="r num">${u(fcf)}</td></tr>`; }).join('')}</table></div>
+    <p class="small mut" style="margin:4px 0 0">Ventas, ganancia y flujo libre en ${big ? 'miles de millones' : 'millones'} de US$; por acción, en US$ (diluida).</p>
+    <details style="margin-top:10px"><summary class="small" style="cursor:pointer">Qué significa cada número</summary><p class="small mut">
+    <b>Precio / ganancias:</b> cuántos años de la ganancia de los últimos doce meses paga el precio (con la ganancia por acción diluida).<br>
+    <b>Valor empresa:</b> capitalización más deuda financiera menos caja e inversiones de corto plazo. <b>EBITDA:</b> resultado operativo más amortizaciones.<br>
+    <b>Flujo libre:</b> flujo de las operaciones menos inversiones en bienes de uso. Su rendimiento es el flujo libre sobre la capitalización.<br>
+    <b>Deuda financiera:</b> la que informa la empresa como deuda y papeles de corto plazo; puede no incluir arrendamientos.<br>
+    Los múltiplos dependen del sector: conviene compararlos con empresas parecidas y con la historia de la misma empresa.</p></details>
+    <p class="small mut" style="margin:8px 0 0">Fuente: informes 10-K y 10-Q presentados ante la SEC (EE. UU.). La app calcula y describe; no dice si está caro o barato.</p>`;
+  return h + '</div>';
+}
+
 /* ───────── Vista: Ajustes ───────── */
 const TAREAS_IA = [['carga', 'Carga rápida (voz o texto)'], ['resumenes', 'Lectura de resúmenes'], ['analisis', 'Análisis del mes'], ['inversiones', 'Diagnóstico de inversiones']];
 const MODELOS_IA = [['claude-haiku-5-5', 'Haiku 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-opus-5-5', 'Opus 5.5']];
@@ -2853,6 +2930,7 @@ const ACT = {
   'an-seg': b => abrirSeg(b.dataset.id),
   'bono-ed': b => abrirBono(b.dataset.id),
   'rg-ed': b => abrirRegla(b.dataset.id, b.dataset.a),
+  'fund-reintentar': b => { if (S.fund) delete S.fund[b.dataset.id]; vAnalisis(); },
   'rg-guardar': () => guardarRegla(false),
   'rg-borrar': b => { if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Sí, borrar'; b.classList.add('dan'); return; } guardarRegla(true); },
   'di-nuevo': b => abrirDiario('', b.dataset.a),
@@ -3147,5 +3225,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
 }
