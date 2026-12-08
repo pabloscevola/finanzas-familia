@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.11.0';
+const VERSION = '1.12.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -120,6 +120,13 @@ function aplicarOp(d, op) {
     const M = d.meses[a0] = Object.assign({ estado: 'abierto', checklist: {}, nota: '' }, d.meses[a0]);
     M.checklist = Object.assign({}, M.checklist, a1.checklist);
     for (const k of ['estado', 'excluir', 'mep', 'nota', 'cerradoPor', 'cerradoEl']) if (a1[k] !== undefined) M[k] = a1[k];
+  } else if (op.accion === 'savePatrimonioValores') {
+    const V = d.pnv[a0] = Object.assign({}, d.pnv[a0]);
+    for (const k in a1) { if (a1[k] === null) delete V[k]; else V[k] = a1[k]; }
+  } else if (op.accion === 'savePatrimonio') {
+    for (const p of a0) { const i = d.pn.findIndex(x => x.id === p.id); if (p.activo === false) { if (i >= 0) d.pn.splice(i, 1); } else if (i >= 0) Object.assign(d.pn[i], p); else d.pn.push(Object.assign({}, p)); }
+  } else if (op.accion === 'saveResumenes') {
+    d.resumenes = (d.resumenes || []).filter(r => !a0.some(n => n.tarjeta === r.tarjeta && n.cierre === r.cierre)).concat(a0.map(r => Object.assign({ id: r.tarjeta + '|' + r.cierre }, r)));
   } else if (op.accion === 'aprenderReglas') {
     const r = d.cfg.reglas = Object.assign({}, d.cfg.reglas);
     Object.assign(r, a0.poner || {}); (a0.quitar || []).forEach(k => delete r[k]);
@@ -324,13 +331,12 @@ function presupuesto(ym, comp, ritmo) {
 function cierreCard(ym) {
   const M = mes(ym), ck = M.checklist || {};
   const pend = fijosPendientes(ym).length;
-  const pnOk = !!(S.d.pnv[ym] && Object.keys(S.d.pnv[ym]).length);
+  const conPN = !pnDesde() || ym >= pnDesde(), bPN = conPN ? balance(ym) : null, pnOk = !!(bPN && bPN.hay && !bPN.faltan.length);
   const items = cfg().tarjetas.map(t => ['tj:' + t, 'Resumen ' + t, 'Completo con el resumen que cierra en ' + ymNom(ymAdd(ym, 1)).split(' ')[0]]).concat([
     ['mp', 'Mercado Pago revisado', 'Extracto importado o movimientos cargados'],
     ['efvo', 'Efectivo cargado', 'Verdulería, kiosco, changas…'],
     ['fijos', 'Fijos confirmados', pend ? pend + ' pendiente(s) abajo' : 'Todos confirmados', !pend],
-    ['pn', 'Saldos de patrimonio', pnOk ? 'Actualizados este mes' : 'Cargar en Patrimonio', pnOk]
-  ]);
+  ].concat(conPN ? [['pn', 'Balance del mes', pnOk ? 'Saldos completos' : bPN.hay ? 'Faltan ' + bPN.faltan.length + ' saldos en Patrimonio' : 'Cargar los saldos en Patrimonio', pnOk]] : []));
   const hechos = items.filter(i => i[3] || ck[i[0]]).length;
   const c = cerrado(ym);
   return `<div class="card"><h2>Cierre del mes<small>${hechos}/${items.length}</small></h2>
@@ -872,6 +878,10 @@ async function impGuardar() {
   if (!ok) { render(); impPersistir(); setTimeout(() => toast('No se guardó nada. La revisión sigue acá: probá de nuevo.'), 2700); return; }
   S.imp = null; impPersistir(); render();
   if (aprendidas) { const poner = {}; for (const k in reglas) if (JSON.stringify(reglas[k]) !== JSON.stringify((cfg().reglas || {})[k])) poner[k] = reglas[k]; await encolar('aprenderReglas', [{ poner }]); }
+  // Totales de los resúmenes de tarjeta: sirven para sugerir el saldo a pagar de cada tarjeta en el balance.
+  const res = grupos.filter(g => cfg().tarjetas.includes(g.tarjeta) && /^\d{4}-\d{2}-\d{2}$/.test(g.meta.cierre || '') && (g.meta.totalARS || g.meta.totalUSD))
+    .map(g => ({ tarjeta: g.tarjeta, cierre: g.meta.cierre, vencimiento: /^\d{4}-\d{2}-\d{2}$/.test(g.meta.vencimiento || '') ? g.meta.vencimiento : '', totalARS: Number(g.meta.totalARS) || 0, totalUSD: Number(g.meta.totalUSD) || 0 }));
+  if (res.length) await encolar('saveResumenes', [res]);
   // Lista de cierre: con mes calendario, una tarjeta completa el mes anterior al de su cierre (el resumen que cierra el
   // 26/12 trae lo que faltaba de noviembre). Si cierra el último día del mes, ya completa ese mismo mes.
   const porMes = {};
@@ -931,38 +941,151 @@ function vAnio() {
   window.__roAnio = new ResizeObserver(draw); window.__roAnio.observe(s);
 }
 
+/* ───────── Patrimonio: balance al cierre de cada mes ───────── */
+// Activo: disponibilidades, inversiones, créditos y bienes. Pasivo: saldo a pagar de cada tarjeta ($ y US$), cuotas a vencer
+// (se calculan con los movimientos) y otras deudas. Todo en pesos y en US$ al MEP del cierre del mes.
+const PN_TIPOS = [['liquidez', 'Disponibilidades', 'Bancos, billeteras, efectivo, dólares, plazo fijo, FCI y caución'], ['inversion', 'Inversiones', 'Broker y cripto, a valor de mercado'],
+  ['credito', 'Créditos a cobrar', 'Plata que les deben'], ['bien', 'Bienes', 'Valor de venta conservador; no entran en el patrimonio financiero'], ['deuda', 'Préstamos y otras deudas', '']];
+const finMes = ym => ym + '-' + pad(diasMes(ym));
+const pnDesde = () => cfg().patrimonio?.desde || '';
+const cuotaKN = c => { const m = /^(\d+)\/(\d+)$/.exec(String(c || '').trim()); return m ? [Number(m[1]), Number(m[2])] : null; };
+/** Mes de la compra: la fecha real o, en una cuota vieja sin fecha real, el mes de su cuota 1. */
+const ymCompra = m => (m.fechaReal || '').slice(0, 7) || (cuotaKN(m.cuota) ? ymAdd(m.fecha.slice(0, 7), 1 - cuotaKN(m.cuota)[0]) : m.fecha.slice(0, 7));
+/** Clave de una tarjeta en el balance: sus últimos 4 números (renombrarla en Ajustes no corta la historia). */
+const tjClave = t => (String(t).match(/\d{4}/) || [normTxt(t).replace(/[^a-z0-9]/g, '').slice(0, 16) || 'tarjeta'])[0];
+function pnTarjetas(ym) {
+  const V = S.d.pnv[ym] || {}, out = cfg().tarjetas.map(t => ({ t, k: tjClave(t) }));
+  for (const id in V) { const m = /^tj-(.+)-(ARS|USD)$/.exec(id); if (m && !out.some(o => o.k === m[1])) out.push({ t: 'Tarjeta ' + m[1] + ' (ya no está en Ajustes)', k: m[1] }); }
+  return out.map(o => Object.assign(o, { idA: 'tj-' + o.k + '-ARS', idU: 'tj-' + o.k + '-USD' }));
+}
+/** Cuotas a vencer al cierre de ym: de compras hechas hasta ese mes, las que cuentan en meses siguientes. Es deuda, pero todavía no es gasto. */
+function cuotasPend(ym) {
+  const c = { t: 0, n: 0, hasta: '' };
+  for (const m of S.d.movs) if (m.tipo === 'gasto' && cuotaKN(m.cuota) && m.fecha.slice(0, 7) > ym && ymCompra(m) <= ym) { c.t += m.monto; c.n++; if (m.fecha.slice(0, 7) > c.hasta) c.hasta = m.fecha.slice(0, 7); }
+  return c;
+}
+/** Saldo a pagar sugerido de una tarjeta: el último resumen importado (si no venció al fin de mes) más lo comprado después de su cierre. */
+function tjSugerido(t, ym) {
+  const fin = finMes(ym), rs = (S.d.resumenes || []).filter(r => r.tarjeta === t && r.cierre <= fin).sort((a, b) => a.cierre < b.cierre ? -1 : 1), r = rs[rs.length - 1];
+  if (!r) return null;
+  const s = { ARS: 0, USD: 0, r, pagado: !!(r.vencimiento && r.vencimiento <= fin), n: 0 };
+  if (!s.pagado) { s.ARS = Number(r.totalARS) || 0; s.USD = Number(r.totalUSD) || 0; }
+  for (const m of S.d.movs) {
+    if (m.origen !== 'resumen:' + t || m.tipo !== 'gasto') continue;
+    const f = m.fechaReal || m.fecha, kn = cuotaKN(m.cuota);
+    if (f <= r.cierre || f > fin || (kn && kn[0] > 1)) continue;
+    const u = /\(US\$ ([\d.]+)\)/.exec(m.nota || '');
+    if (u) s.USD += Number(u[1]) * Math.sign(m.monto); else s.ARS += m.monto;
+    s.n++;
+  }
+  return s;
+}
+/** Balance de un mes con los saldos cargados. "fin" es el patrimonio financiero (sin bienes); "usdNeto", la posición neta en dólares. */
+function balance(ym) {
+  const V = S.d.pnv[ym] || {}, mep = mepDe(ym);
+  const b = { ym, mep, V, act: 0, liq: 0, bienes: 0, tj: 0, deu: 0, usdNeto: 0, cargados: 0, faltan: [], porTipo: {}, cuotas: cuotasPend(ym) };
+  for (const p of S.d.pn) {
+    const v = V[p.id]; if (v == null) { b.faltan.push(p.nombre); continue; }
+    const a = p.moneda === 'USD' ? v * mep : v; b.cargados++;
+    b.porTipo[p.tipo] = (b.porTipo[p.tipo] || 0) + a;
+    if (p.tipo === 'deuda') b.deu += a; else if (p.tipo === 'bien') b.bienes += a; else { b.act += a; if (p.tipo === 'liquidez') b.liq += a; }
+    if (p.moneda === 'USD' && p.tipo !== 'bien') b.usdNeto += p.tipo === 'deuda' ? -v : v;
+  }
+  for (const o of pnTarjetas(ym)) {
+    if (V[o.idA] == null && V[o.idU] == null) { b.faltan.push(o.t); continue; }
+    b.cargados++; b.tj += (V[o.idA] || 0) + (V[o.idU] || 0) * mep; b.usdNeto -= V[o.idU] || 0;
+  }
+  b.pas = b.tj + b.cuotas.t + b.deu; b.fin = b.act - b.pas; b.neto = b.fin + b.bienes; b.liqNeta = b.liq - b.tj; b.hay = b.cargados > 0;
+  return b;
+}
+/** Lo cobrado o debitado en ym que cuenta para un mes siguiente (sueldos y débitos de fin de mes), con el signo del ahorro. */
+function corrimiento(ym) {
+  let t = 0;
+  for (const m of S.d.movs) {
+    if (!m.fechaReal || m.fechaReal.slice(0, 7) !== ym || m.fecha.slice(0, 7) <= ym || cuotaKN(m.cuota)) continue;
+    if (m.tipo === 'ingreso') t += m.monto; else if (grupo(m.categoria) !== 'ahorro') t -= m.monto;
+  }
+  return t;
+}
+/** Control cruzado: variación del patrimonio financiero contra el ahorro del mes, con las diferencias que se pueden explicar. */
+function controlPN(ym) {
+  const a = ymAdd(ym, -1), desde = pnDesde();
+  if (desde && a < desde) return null;
+  const A = balance(a), B = balance(ym);
+  if (!A.hay || !B.hay) return null;
+  const t = tot(ym), fx = A.usdNeto * (B.mep - A.mep), cuo = -(B.cuotas.t - A.cuotas.t), corr = corrimiento(ym) - corrimiento(a);
+  const esperado = t.bal + fx + cuo + corr, real = B.fin - A.fin, dif = real - esperado, rel = t.ing ? Math.abs(dif) / t.ing : null;
+  return { ym, a, A, B, ahorro: t.bal, fx, cuo, corr, esperado, real, dif, rel, nivel: rel == null ? 'w' : rel <= 0.02 ? 'ok' : rel <= 0.05 ? 'w' : 'x' };
+}
+const fechaNum = f => Number(f.slice(8, 10)) + '/' + f.slice(5, 7) + '/' + f.slice(0, 4);
+const conSigno = n => (n >= 0 ? '+ ' : '− ') + ars(Math.abs(n)).replace('−', '');
+
 /* ───────── Vista: Patrimonio ───────── */
 function vPatrimonio() {
-  const ym = S.ym, mep = mepDe(ym), V = S.d.pnv[ym] || {}, Vp = S.d.pnv[ymAdd(ym, -1)] || {};
-  const tipos = [['liquidez', 'Liquidez'], ['inversion', 'Inversiones'], ['bien', 'Bienes'], ['deuda', 'Deudas']];
-  const enUSD = (p, v) => p.moneda === 'USD' ? v : v / mep;
-  let neto = 0, liq = 0, netoP = 0, tieneP = false;
-  for (const p of S.d.pn) {
-    const s = p.tipo === 'deuda' ? -1 : 1;
-    if (V[p.id] != null) { neto += s * enUSD(p, V[p.id]); if (p.tipo === 'liquidez') liq += enUSD(p, V[p.id]); }
-    if (Vp[p.id] != null && p.tipo !== 'bien') { netoP += s * enUSD(p, Vp[p.id]); tieneP = true; }
+  const ym = S.ym, desde = pnDesde();
+  if (desde && ym < desde) {
+    $('#v-patrimonio').innerHTML = `<div class="card"><h2>Patrimonio</h2><p class="mut" style="margin-top:8px">El primer balance completo es al ${fechaNum(finMes(desde))}. Los meses anteriores no tienen saldos: el ahorro de esos meses está en Mes y Año.</p>
+      <button class="btn" data-act="pn-ir" data-ym="${esc(desde)}">Ir al balance de ${esc(ymNom(desde))}</button></div>`;
+    return;
   }
-  const netoSinBienes = S.d.pn.filter(p => p.tipo !== 'bien').reduce((a, p) => a + (V[p.id] != null ? (p.tipo === 'deuda' ? -1 : 1) * enUSD(p, V[p.id]) : 0), 0);
-  const comp = comparables(ym, 3);
-  const esen = promedio(y => tot(y).ess, comp) || 0;
-  const nMeta = cfg().metas?.emergenciaMeses || 6, meta3 = esen * 3 / mep, meta6 = esen * nMeta / mep;
-  const flujo = tot(ym).bal / mep;
-  let h = `<div class="grid2"><div><div class="hero"><span class="est">${esc(ymNom(ym))}</span><div class="lbl0">Patrimonio neto</div>
-    <div class="big num">${usd(neto)}</div><div class="lbl">${ars(neto * mep)} · MEP ${ars(mep)}</div>
-    <div class="kpis"><div><span>Liquidez</span><b>${usd(liq)}</b></div><div><span>Variación sin bienes</span><b>${tieneP ? (netoSinBienes - netoP >= 0 ? '+' : '−') + usd(Math.abs(netoSinBienes - netoP)).replace('US$ ', '') : '—'}</b></div><div><span>Ahorro del flujo</span><b>${usd(flujo)}</b></div></div></div>
-    ${esen ? `<div class="card" style="margin-top:16px"><h2>Fondo de emergencia</h2><p class="mut" style="margin-top:0">Meta: ${nMeta} meses de gastos esenciales (${ars(esen)} por mes, promedio de los últimos meses cerrados).</p>
-      <div class="brow" style="cursor:default"><span class="n">Liquidez actual</span><span class="v num">${usd(liq)} <span class="mut">/ ${usd(meta6)}</span></span><span class="track"><i class="${liq < meta3 ? 'w' : ''}" style="width:${Math.min(100, liq / (meta6 || 1) * 100)}%"></i><b style="left:${3 / nMeta * 100}%"></b></span></div>
-      <p class="small mut">${liq >= meta6 ? 'Meta cumplida: lo que exceda puede ir a metas de más largo plazo.' : liq >= meta3 ? 'Cubre más de 3 meses; falta ' + usd(meta6 - liq) + ' para la meta.' : 'Por debajo de 3 meses: conviene priorizar completarlo.'}</p></div>` : ''}
-    <p class="small mut" style="margin-top:12px">Si la variación del patrimonio y el ahorro del flujo difieren mucho, falta cargar algún gasto o ingreso (o hubo cambios de precio de inversiones). El módulo completo de inversiones llega en la Etapa 2.</p></div>
-    <div class="card"><h2>Saldos al cierre de ${esc(ymNom(ym))}</h2>`;
-  for (const [t, nom] of tipos) {
-    const ps = S.d.pn.filter(p => p.tipo === t).sort((a, b) => (a.orden || 0) - (b.orden || 0)); if (!ps.length) continue;
-    h += `<div class="grp">${nom}</div>` + ps.map(p => `<div class="pn"><div><b>${esc(p.nombre)}</b><div class="d mut">${esc(p.moneda)}${Vp[p.id] != null ? ' · mes anterior ' + (p.moneda === 'USD' ? usd(Vp[p.id]) : ars(Vp[p.id])) : ''}</div></div>
-      <input type="text" inputmode="decimal" data-pn="${esc(p.id)}" placeholder="${p.moneda === 'USD' ? 'US$' : '$'}" value="${V[p.id] != null ? esc(montoTxt(V[p.id])) : ''}"></div>`).join('');
+  const b = balance(ym), mep = b.mep, V = b.V, Vp = S.d.pnv[ymAdd(ym, -1)] || {}, ctl = controlPN(ym);
+  const u = n => usd(n / mep), fin = finMes(ym);
+  const comp = comparables(ym, 3), esen = promedio(y => tot(y).ess, comp) || 0;
+  const nMeta = cfg().metas?.emergenciaMeses || 6, meta = esen * nMeta, liqN = b.liqNeta;
+  let h = `<div class="grid2"><div><div class="hero"><span class="est${b.hay && !b.faltan.length ? ' ok' : ' open'}">Balance al ${fechaNum(fin)}</span><div class="lbl0">Patrimonio neto</div>
+    <div class="big num">${b.hay ? u(b.neto) : '—'}</div><div class="lbl">${b.hay ? ars(b.neto) + ' · ' : ''}MEP ${ars(mep)}</div>
+    <div class="kpis"><div><span>Patrimonio financiero</span><b>${b.hay ? u(b.fin) : '—'}</b></div><div><span>Liquidez neta</span><b>${b.hay ? u(liqN) : '—'}</b></div>
+    <div><span>Control del mes</span><b class="${ctl ? (ctl.nivel === 'ok' ? 'c-pos' : ctl.nivel === 'x' ? 'c-neg' : '') : ''}">${ctl ? (ctl.nivel === 'ok' ? 'Cierra' : corto(ctl.dif)) : '—'}</b></div></div></div>`;
+  if (b.faltan.length && b.hay) h += `<div class="alert" style="margin-top:16px"><div><b>Faltan ${b.faltan.length} saldo${b.faltan.length > 1 ? 's' : ''}:</b> ${esc(b.faltan.join(', '))}. Si una cuenta está en cero, poné 0.</div></div>`;
+  // Control cruzado
+  h += `<div class="card" style="margin-top:16px"><h2>Control con el ahorro del mes</h2>`;
+  if (ctl) {
+    const fila = (n, v, d, cls) => `<tr class="${cls || ''}"><td>${n}${d ? `<div class="small mut">${d}</div>` : ''}</td><td class="r num">${v}</td></tr>`;
+    h += `<table class="tbl" style="margin-top:8px">
+      ${fila('Patrimonio financiero al ' + fechaNum(finMes(ctl.a)), ars(ctl.A.fin))}
+      ${fila('Ahorro del mes', conSigno(ctl.ahorro), 'Ingresos menos gastos de ' + esc(ymNom(ym)))}
+      ${fila('Diferencia de cambio', conSigno(ctl.fx), 'Posición neta de ' + usd(ctl.A.usdNeto) + ', MEP de ' + ars(ctl.A.mep) + ' a ' + ars(ctl.B.mep))}
+      ${fila('Compras en cuotas', conSigno(ctl.cuo), 'Cuotas que se sumaron a la deuda y todavía no son gasto, menos las que pasaron a gasto este mes')}
+      ${fila('Cobros y débitos de fin de mes', conSigno(ctl.corr), 'Sueldos y débitos desde el día 25 que cuentan para el mes siguiente')}
+      ${fila('<b>Patrimonio esperado</b>', '<b>' + ars(ctl.A.fin + ctl.esperado) + '</b>')}
+      ${fila('<b>Patrimonio real</b>', '<b>' + ars(ctl.B.fin) + '</b>')}
+      ${fila('<b>Sin explicar</b>', `<b class="${ctl.nivel === 'ok' ? 'c-pos' : ctl.nivel === 'x' ? 'c-neg' : ''}">${conSigno(ctl.dif)}</b>`, ctl.rel == null ? '' : pct(ctl.rel) + ' de los ingresos · ' + usd(ctl.dif / mep))}
+    </table>
+    <p class="small mut">${ctl.nivel === 'ok' ? 'Cierra: la diferencia es menor al 2% de los ingresos.' : ctl.dif > 0 ? 'El patrimonio creció más que el ahorro: puede faltar cargar un ingreso, o subieron los precios de las inversiones.' : 'El patrimonio creció menos que el ahorro: puede faltar cargar un gasto, o bajaron los precios de las inversiones.'} Hasta la Etapa 2, los cambios de precio de las inversiones quedan acá.${ctl.A.faltan.length || ctl.B.faltan.length ? ' <b>Ojo:</b> hay saldos sin cargar en uno de los dos balances.' : ''}</p>`;
+    const hist = [];
+    for (let y = ym, i = 0; i < 12; i++, y = ymAdd(y, -1)) { const c = y === ym ? ctl : controlPN(y); if (c) hist.push(c); }
+    if (hist.length > 1) h += `<details style="margin-top:8px"><summary class="small" style="cursor:pointer">Meses anteriores</summary><table class="tbl" style="margin-top:6px"><tr><th>Mes</th><th class="r">Ahorro</th><th class="r">Variación</th><th class="r">Sin explicar</th></tr>
+      ${hist.map(c => `<tr><td>${esc(ymNom(c.ym))}</td><td class="r num">${corto(c.ahorro)}</td><td class="r num">${corto(c.real)}</td><td class="r num ${c.nivel === 'ok' ? 'c-pos' : c.nivel === 'x' ? 'c-neg' : ''}">${corto(c.dif)}</td></tr>`).join('')}</table></details>`;
+  } else h += `<p class="mut small" style="margin-top:8px">${desde && ymAdd(ym, -1) < desde ? 'Este es el primer balance. Desde ' + esc(ymNom(ymAdd(desde, 1))) + ', cada mes se compara la variación del patrimonio con el ahorro del mes, y se explican las diferencias (tipo de cambio, cuotas, cobros de fin de mes).' : 'Para el control hacen falta los saldos de ' + esc(ymNom(ymAdd(ym, -1))) + ' y de ' + esc(ymNom(ym)) + '.'}</p>`;
+  h += `</div>`;
+  if (esen) h += `<div class="card" style="margin-top:16px"><h2>Fondo de emergencia</h2><p class="mut" style="margin-top:0">Meta: ${nMeta} meses de gastos esenciales (${ars(esen)} por mes, promedio de los últimos meses cerrados).</p>
+    <div class="brow" style="cursor:default"><span class="n">Liquidez neta</span><span class="v num">${u(liqN)} <span class="mut">/ ${u(meta)}</span></span><span class="track"><i class="${liqN < esen * 3 ? 'w' : ''}" style="width:${Math.max(0, Math.min(100, liqN / (meta || 1) * 100))}%"></i><b style="left:${3 / nMeta * 100}%"></b></span></div>
+    <p class="small mut">Disponibilidades menos lo que hay que pagar de tarjetas. ${!b.hay ? '' : liqN >= meta ? 'Meta cumplida: lo que exceda puede ir a metas de más largo plazo.' : liqN >= esen * 3 ? 'Cubre más de 3 meses; falta ' + u(meta - liqN) + ' para la meta.' : 'Por debajo de 3 meses: conviene priorizar completarlo.'}</p></div>`;
+  h += `</div><div class="card"><h2>Balance al ${fechaNum(fin)}</h2>`;
+  const ant = (id, mon) => Vp[id] != null ? ' · mes anterior ' + (mon === 'USD' ? usd(Vp[id]) : ars(Vp[id])) : '';
+  const inp = (id, mon) => `<input type="text" inputmode="decimal" data-pn="${esc(id)}" data-tenia="${V[id] != null ? 1 : ''}" placeholder="${mon === 'USD' ? 'US$' : '$'}" aria-label="${mon === 'USD' ? 'En dólares' : 'En pesos'}" value="${V[id] != null ? esc(V[id] ? montoTxt(V[id]) : '0') : ''}">`;
+  const subt = (n, v) => `<div class="sum"><span>${n}</span><span class="num">${ars(v)} <span class="mut">· ${u(v)}</span></span></div>`;
+  const filas = tipo => S.d.pn.filter(p => p.tipo === tipo).sort((a, c) => (a.orden || 0) - (c.orden || 0)).map(p => `<div class="pn"><div><b>${esc(p.nombre)}</b><div class="d mut">${p.moneda === 'USD' ? 'US$' + (V[p.id] ? ' · ' + ars(V[p.id] * mep) : '') : '$'}${ant(p.id, p.moneda)}</div></div>${inp(p.id, p.moneda)}</div>`).join('');
+  h += `<div class="grp" style="margin-top:8px">Activo</div>`;
+  for (const [t, nom, d] of PN_TIPOS.filter(x => x[0] !== 'deuda')) {
+    const f = filas(t); if (!f) continue;
+    h += `<div class="pnh"><b>${nom}</b><span class="num mut">${b.porTipo[t] ? ars(b.porTipo[t]) : ''}</span></div>${d ? `<div class="small mut">${d}</div>` : ''}${f}`;
   }
-  h += `<button class="btn full" style="margin-top:14px" data-act="pn-guardar">Guardar saldos</button>
-    <details style="margin-top:14px"><summary class="small" style="cursor:pointer">Agregar cuenta, inversión o bien</summary>
-    <div class="row" style="margin-top:8px"><input type="text" id="pn-n" placeholder="Nombre (ej.: Broker IOL)"><select id="pn-t">${tipos.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select><select id="pn-m"><option>ARS</option><option>USD</option></select></div>
+  h += subt('Total activo', b.act + b.bienes) + `<div class="grp">Pasivo</div><div class="pnh"><b>Tarjetas: saldo a pagar</b><span class="num mut">${b.tj ? ars(b.tj) : ''}</span></div>
+    <div class="small mut">Resumen sin pagar más lo comprado después del cierre, sin las cuotas que vienen después.</div>`;
+  for (const o of pnTarjetas(ym)) {
+    const sg = o.k && cfg().tarjetas.includes(o.t) ? tjSugerido(o.t, ym) : null;
+    const sgTxt = sg ? `Sugerido: ${ars(sg.ARS)}${sg.USD ? ' · ' + usd2(sg.USD) : ''} (resumen del ${ddmm(sg.r.cierre)}${sg.pagado ? ', vencido: se toma como pagado' : sg.r.vencimiento ? ', vence el ' + ddmm(sg.r.vencimiento) : ''}${sg.n ? ' + ' + sg.n + ' consumo' + (sg.n > 1 ? 's' : '') + ' posterior' + (sg.n > 1 ? 'es' : '') : ''}) <button class="lnk" data-act="pn-sug" data-k="${esc(o.k)}" data-a="${sg.ARS}" data-u="${sg.USD}">Usar</button>` : '';
+    h += `<div class="pn tj"><div><b>${esc(o.t)}</b>${sgTxt ? `<div class="d mut">${sgTxt}</div>` : Vp[o.idA] != null || Vp[o.idU] != null ? `<div class="d mut">Mes anterior ${ars(Vp[o.idA] || 0)}${Vp[o.idU] ? ' · ' + usd2(Vp[o.idU]) : ''}</div>` : ''}</div>${inp(o.idA, 'ARS')}${inp(o.idU, 'USD')}</div>`;
+  }
+  h += `<div class="pn"><div><b>Cuotas a vencer</b><div class="d mut">${b.cuotas.n ? b.cuotas.n + ' cuota' + (b.cuotas.n > 1 ? 's' : '') + ' hasta ' + esc(ymNom(b.cuotas.hasta)) + ' · se calcula con los movimientos' : 'No hay cuotas pendientes'}</div></div><span class="num" style="text-align:right">${ars(b.cuotas.t)}</span></div>`;
+  const fd = filas('deuda'); if (fd) h += `<div class="pnh"><b>Préstamos y otras deudas</b><span class="num mut">${b.deu ? ars(b.deu) : ''}</span></div>${fd}`;
+  h += subt('Total pasivo', b.pas) + `<div class="sum"><span>Patrimonio financiero</span><span class="num">${ars(b.fin)} <span class="mut">· ${u(b.fin)}</span></span></div>
+    <div class="sum" style="font-size:16px"><span>Patrimonio neto</span><span class="num">${ars(b.neto)} <span class="mut">· ${u(b.neto)}</span></span></div>
+    <button class="btn full" style="margin-top:14px" data-act="pn-guardar">Guardar saldos</button>
+    <p class="small mut">Saldos al ${fechaNum(fin)}, en la moneda de cada cuenta. Los dólares se pasan a pesos al MEP del cierre del mes.</p>
+    <details style="margin-top:14px"><summary class="small" style="cursor:pointer">Agregar cuenta, inversión, bien o deuda</summary>
+    <div class="row" style="margin-top:8px"><input type="text" id="pn-n" placeholder="Nombre (ej.: Plazo fijo BBVA)"><select id="pn-t">${PN_TIPOS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select><select id="pn-m"><option value="ARS">$</option><option value="USD">US$</option></select></div>
     <button class="btn sec full" style="margin-top:8px" data-act="pn-nuevo">Agregar</button></details></div></div>`;
   $('#v-patrimonio').innerHTML = h;
 }
@@ -1164,15 +1287,20 @@ const ACT = {
   'imp-guardar': () => impGuardar(),
   'imp-cancelar': () => { S.imp = null; vImportar(); },
   'pn-guardar': async () => {
-    const vals = {}; $$('[data-pn]').forEach(i => { if (i.value.trim() !== '') vals[i.dataset.pn] = parseMonto(i.value); });
-    S.d.pnv[S.ym] = Object.assign({}, S.d.pnv[S.ym], vals); store.set('data', S.d); render();
-    try { await api('savePatrimonioValores', S.ym, vals); toast('Saldos guardados'); } catch (e) { toast('No se pudo guardar: ' + e.message); }
+    // Vacío borra el saldo que había; 0 es un saldo en cero.
+    const vals = {}; $$('[data-pn]').forEach(i => { const t = i.value.trim(); if (t !== '') vals[i.dataset.pn] = parseMonto(t); else if (i.dataset.tenia) vals[i.dataset.pn] = null; });
+    if (!Object.keys(vals).length) { toast('No hay saldos para guardar'); return; }
+    await encolar('savePatrimonioValores', [S.ym, vals], { msg: 'Saldos guardados' });
   },
+  'pn-sug': b => {
+    const a = $(`[data-pn="tj-${b.dataset.k}-ARS"]`), u = $(`[data-pn="tj-${b.dataset.k}-USD"]`), va = Number(b.dataset.a) || 0, vu = Number(b.dataset.u) || 0;
+    if (a) a.value = va ? montoTxt(va) : '0'; if (u) u.value = vu ? montoTxt(vu) : '0';
+  },
+  'pn-ir': b => { S.ym = b.dataset.ym; render(); },
   'pn-nuevo': async () => {
     const n = $('#pn-n').value.trim(); if (!n) { toast('Poné un nombre'); return; }
-    const p = { id: 'pn' + Date.now().toString(36), nombre: n, tipo: $('#pn-t').value, moneda: $('#pn-m').value, orden: S.d.pn.length };
-    S.d.pn.push(p); render();
-    try { await api('savePatrimonio', [p]); toast('Agregado'); } catch (e) { toast('No se pudo guardar: ' + e.message); }
+    const p = { id: 'pn' + Date.now().toString(36), nombre: n, tipo: $('#pn-t').value, moneda: $('#pn-m').value, orden: 100 + S.d.pn.length, activo: true };
+    await encolar('savePatrimonio', [[p]], { msg: 'Agregado' });
   },
   'soy': b => { S.conf.persona = b.dataset.v; store.set('conf', S.conf); render(); toast('Listo, ' + b.dataset.v); },
   'setup': () => vSetup(),
@@ -1378,5 +1506,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT });
 }
