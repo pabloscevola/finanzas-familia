@@ -253,3 +253,4 @@ textarea{min-height:80px;resize:vertical}
 .sync i{width:7px;height:7px;border-radius:50%;background:var(--pos);display:inline-block}
 .sync.busy i{background:var(--warn)}.sync.err i{background:var(--neg)}
 @media(max-width:600px){.top-in{padding:8px 14px}.brand span{display:none}.mpick span{min-width:112px;font-size:14px}main{padding:14px}.card{padding:16px}.hero{padding:18px}}
+.fj input[data-ed]{text-align:left}

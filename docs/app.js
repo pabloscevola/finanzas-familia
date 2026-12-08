@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -641,8 +641,8 @@ function vAjustes() {
     ${S.d.fijos.map((f, i) => `<div class="pn" style="grid-template-columns:minmax(0,1fr) 120px 44px"><div><input type="text" data-fijo="${i}" data-k="desc" value="${esc(f.desc)}"><div class="d mut">${esc(f.tipo)} · ${esc(f.categoria)} · día <input type="number" min="1" max="31" data-fijo="${i}" data-k="dia" value="${f.dia}" style="width:64px;min-height:32px;padding:2px 6px;display:inline-block"></div></div>
       <input type="text" inputmode="decimal" data-fijo="${i}" data-k="monto" value="${esc(montoTxt(f.monto))}"><button class="ibtn" data-act="fijo-del" data-i="${i}" aria-label="Quitar">✕</button></div>`).join('')}
     <div class="row" style="margin-top:12px"><button class="btn" data-act="fijos-guardar">Guardar fijos</button><button class="btn sec" data-act="fijo-nuevo">Agregar desde un formulario</button></div></div>
+  ${mediosCard()}
   <div class="card"><h2>Listas</h2>
-    <label class="f">Tarjetas (una por línea; poner el nombre de la persona)</label><textarea id="aj-tj">${esc(c.tarjetas.join('\n'))}</textarea>
     <label class="f">Etiquetas “para” (separadas por coma)</label><input type="text" id="aj-et" value="${esc(c.etiquetas.join(', '))}">
     <label class="f">Categorías de gasto (Categoría | grupo | sub1, sub2…)</label><textarea id="aj-cg" style="min-height:180px;font-size:14px">${esc(c.gastos.map(g => g.n + ' | ' + g.grupo + ' | ' + g.subs.join(', ')).join('\n'))}</textarea>
     <p class="small mut">Grupos: esencial, discrecional, ahorro, otro. Renombrar una categoría no cambia los movimientos ya cargados.</p>
@@ -652,6 +652,32 @@ function vAjustes() {
   </div></div>`;
   $('#v-ajustes').innerHTML = h;
 }
+
+/* ───────── Medios de pago (editables) ───────── */
+function edLst() {
+  if (!S.ed) S.ed = { metodos: cfg().metodos.map(v => ({ o: v, v })), tarjetas: cfg().tarjetas.map(v => ({ o: v, v })) };
+  return S.ed;
+}
+function mediosCard() {
+  const E = edLst();
+  const usados = {}; for (const m of S.d.movs) usados[m.metodo] = (usados[m.metodo] || 0) + 1;
+  const fila = (k, x, i) => `<div class="fj" style="grid-template-columns:minmax(0,1fr) auto 40px"><input type="text" data-ed="${k}" data-i="${i}" value="${esc(x.v)}" aria-label="Nombre">
+    <span class="small mut num">${k === 'metodos' && usados[x.o] ? usados[x.o] + ' mov.' : ''}</span><button class="ibtn" data-act="ed-del" data-k="${k}" data-i="${i}" aria-label="Quitar">✕</button></div>`;
+  const todos = [...new Set(Object.keys(usados))].sort();
+  return `<div class="card"><h2>Medios de pago</h2>
+    <p class="small mut" style="margin-top:-6px">Si cambiás un nombre, los movimientos que ya lo usan se actualizan solos al guardar.</p>
+    <div class="grp">Métodos</div>${E.metodos.map((x, i) => fila('metodos', x, i)).join('')}
+    <div class="row" style="margin-top:8px"><input type="text" id="ed-new-metodos" placeholder="Nuevo método (ej.: Cuenta DNI)"><button class="btn sec" style="flex:none" data-act="ed-add" data-k="metodos">Agregar</button></div>
+    <div class="grp" style="margin-top:20px">Tarjetas de crédito</div>${E.tarjetas.map((x, i) => fila('tarjetas', x, i)).join('')}
+    <div class="row" style="margin-top:8px"><input type="text" id="ed-new-tarjetas" placeholder="Nueva tarjeta (ej.: Naranja X Visa · Soli)"><button class="btn sec" style="flex:none" data-act="ed-add" data-k="tarjetas">Agregar</button></div>
+    <p class="small mut">Poné el nombre de la persona al final (“· Pablo” o “· Soli”): así los resúmenes quedan a su nombre.</p>
+    <button class="btn full" style="margin-top:8px" data-act="medios-guardar">Guardar medios de pago</button>
+    <details style="margin-top:14px"><summary class="small" style="cursor:pointer">Corregir el método en movimientos ya cargados</summary>
+      <div class="row" style="margin-top:10px"><select id="rp-de">${todos.map(m => `<option>${esc(m)}</option>`).join('')}</select><span style="flex:none" class="mut">→</span><select id="rp-a">${cfg().metodos.map(m => `<option>${esc(m)}</option>`).join('')}</select></div>
+      <div class="row" style="margin-top:8px"><select id="rp-mes"><option value="">En todos los meses</option><option value="${S.ym}">Solo en ${esc(ymNom(S.ym))}</option></select><button class="btn sec" style="flex:none" data-act="rp-ok">Cambiar</button></div>
+    </details></div>`;
+}
+function leerEd() { $$('[data-ed]').forEach(i => { const x = S.ed?.[i.dataset.ed]?.[Number(i.dataset.i)]; if (x) x.v = i.value.trim(); }); }
 
 /* ───────── Conexión inicial ───────── */
 function vSetup() {
@@ -672,7 +698,7 @@ async function guardarMes(ym, M) {
   try { await api('saveMes', ym, M); } catch (e) { toast('No se pudo guardar el mes: ' + e.message); }
 }
 const ACT = {
-  'ir': b => { S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
+  'ir': b => { if (b.dataset.v === 'ajustes') S.ed = null; S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
   'ir-mes': b => { S.ym = b.dataset.ym; S.view = 'mes'; render(); scrollTo(0, 0); },
   'mes-ant': () => { S.ym = ymAdd(S.ym, -1); render(); },
   'mes-sig': () => { S.ym = ymAdd(S.ym, 1); render(); },
@@ -759,11 +785,36 @@ const ACT = {
   'fijo-nuevo': () => { abrirForm(null, { origen: 'nuevo-fijo' }); toast('Completá el movimiento: se guarda como fijo'); },
   'listas-guardar': async () => {
     const c = cfg();
-    c.tarjetas = $('#aj-tj').value.split('\n').map(s => s.trim()).filter(Boolean);
     c.etiquetas = $('#aj-et').value.split(',').map(s => s.trim()).filter(Boolean);
     c.gastos = $('#aj-cg').value.split('\n').map(l => l.split('|').map(s => s.trim())).filter(p => p[0]).map(p => ({ n: p[0], grupo: ['esencial', 'discrecional', 'ahorro', 'otro'].includes(p[1]) ? p[1] : 'discrecional', presu: catG(p[0])?.presu || 0, subs: (p[2] || '').split(',').map(s => s.trim()).filter(Boolean) }));
-    try { await api('saveConfig', 'tarjetas', c.tarjetas); await api('saveConfig', 'etiquetas', c.etiquetas); await api('saveConfig', 'gastos', c.gastos); toast('Listas guardadas'); } catch (e) { toast(e.message); }
+    try { await api('saveConfig', 'etiquetas', c.etiquetas); await api('saveConfig', 'gastos', c.gastos); toast('Listas guardadas'); } catch (e) { toast(e.message); }
     render();
+  },
+  'ed-del': b => { leerEd(); S.ed[b.dataset.k].splice(Number(b.dataset.i), 1); vAjustes(); },
+  'ed-add': b => { leerEd(); const k = b.dataset.k, v = $('#ed-new-' + k).value.trim(); if (!v) { toast('Escribí un nombre'); return; } if (S.ed[k].some(x => x.v.toLowerCase() === v.toLowerCase())) { toast('Ya existe'); return; } S.ed[k].push({ o: '', v }); vAjustes(); },
+  'medios-guardar': async () => {
+    leerEd(); const E = S.ed;
+    for (const k of ['metodos', 'tarjetas']) { const vs = E[k].map(x => x.v).filter(Boolean); if (new Set(vs.map(v => v.toLowerCase())).size !== vs.length) { toast('Hay nombres repetidos'); return; } if (!vs.length) { toast('Tiene que quedar al menos uno'); return; } }
+    const renM = E.metodos.filter(x => x.o && x.v && x.o !== x.v), renT = E.tarjetas.filter(x => x.o && x.v && x.o !== x.v);
+    cfg().metodos = E.metodos.map(x => x.v).filter(Boolean); cfg().tarjetas = E.tarjetas.map(x => x.v).filter(Boolean);
+    try {
+      await api('saveConfig', 'metodos', cfg().metodos); await api('saveConfig', 'tarjetas', cfg().tarjetas);
+      const cambios = [];
+      for (const m of S.d.movs) {
+        const rm = renM.find(x => x.o === m.metodo), rt = renT.find(x => m.origen === 'resumen:' + x.o);
+        if (rm || rt) cambios.push(Object.assign({}, m, rm ? { metodo: rm.v } : {}, rt ? { origen: 'resumen:' + rt.v } : {}));
+      }
+      if (renT.length) for (const ym in S.d.meses) { const ck = S.d.meses[ym].checklist || {}; let ch = false; for (const x of renT) if (ck['tj:' + x.o] != null) { ck['tj:' + x.o.replace(x.o, x.v)] = ck['tj:' + x.o]; delete ck['tj:' + x.o]; ch = true; } if (ch) api('saveMes', ym, S.d.meses[ym]).catch(() => {}); }
+      S.ed = null;
+      if (cambios.length) await guardarMovs(cambios, 'Guardado: ' + cambios.length + ' movimientos actualizados'); else { toast('Medios de pago guardados'); render(); }
+    } catch (e) { toast('No se pudo guardar: ' + e.message); }
+  },
+  'rp-ok': () => {
+    const de = $('#rp-de').value, a = $('#rp-a').value, ym = $('#rp-mes').value;
+    if (!de || de === a) { toast('Elegí dos métodos distintos'); return; }
+    const l = S.d.movs.filter(m => m.metodo === de && (!ym || m.fecha.startsWith(ym))).map(m => Object.assign({}, m, { metodo: a }));
+    if (!l.length) { toast('No hay movimientos con ese método'); return; }
+    guardarMovs(l, l.length + ' movimientos cambiados a ' + a);
   },
   'regla-del': b => { const r = Object.assign({}, cfg().reglas); delete r[b.dataset.k]; cfg().reglas = r; api('saveConfig', 'reglas', r).catch(() => {}); vAjustes(); },
   'csv': () => {
