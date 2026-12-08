@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -22,14 +22,17 @@ const fechaLarga = f => { const d = new Date(f + 'T12:00:00'); return d.toLocale
 const parseMonto = v => {
   let s = String(v ?? '').toLowerCase().replace(/\$|ars|\s/g, '');
   let mult = 1;
-  if (/(mil|k|lucas?)$/.test(s)) { mult = 1e3; s = s.replace(/(mil|k|lucas?)$/, ''); }
-  else if (/(m|palos?|millones?)$/.test(s)) { mult = 1e6; s = s.replace(/(m|palos?|millones?)$/, ''); }
+  if (/^[-−]/.test(s)) { mult = -1; s = s.slice(1); }
+  if (/(mil|k|lucas?)$/.test(s)) { mult *= 1e3; s = s.replace(/(mil|k|lucas?)$/, ''); }
+  else if (/(m|palos?|millones?)$/.test(s)) { mult *= 1e6; s = s.replace(/(m|palos?|millones?)$/, ''); }
   if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
   else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
   const n = parseFloat(s);
   return isFinite(n) ? Math.round(n * mult * 100) / 100 : 0;
 };
-const montoTxt = n => n ? NF.format(n) : '';
+/** Monto para un campo editable: con centavos si los tiene, para que leerlo de vuelta dé exactamente el mismo número. */
+const NF2 = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 2 });
+const montoTxt = n => n ? NF2.format(n) : '';
 const store = {
   get(k, d) { try { const v = localStorage.getItem('ff.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('ff.' + k, JSON.stringify(v)); } catch (e) {} }
@@ -45,7 +48,7 @@ const S = {
   idx: {},                             // ym → movs
   f: null,                             // formulario de carga
   filtro: { q: '', tipo: '', cat: '', quien: '', metodo: '', alcance: 'mes' },
-  imp: null,                           // importación en curso
+  imp: (i => i && i.estado === 'revisar' ? Object.assign(i, { guardando: false }) : null)(store.get('imp', null)), // importación en curso (la revisión se guarda en el celular)
   analisis: {},
   verMas: 300
 };
@@ -102,6 +105,18 @@ const mes = ym => S.d.meses[ym] || { estado: 'abierto', checklist: {}, nota: '' 
 const cerrado = ym => mes(ym).estado === 'cerrado';
 const tcMep = () => S.d.tc?.mep || (S.d.cotizaciones?.length ? Number(S.d.cotizaciones[S.d.cotizaciones.length - 1].mep) : 0) || 1662.9;
 const mepDe = ym => mes(ym).mep || tcMep();
+/** MEP de un día: la última cotización guardada hasta esa fecha (máx. 7 días antes); si no hay, el de fin de ese mes; si no, el de hoy. */
+function mepEn(fecha) {
+  const f = String(fecha || '').slice(0, 10), cs = S.d.cotizaciones || [];
+  for (let i = cs.length - 1; i >= 0; i--) {
+    const c = cs[i]; if (!c.fecha || c.fecha > f) continue;
+    if ((new Date(f) - new Date(c.fecha)) / 864e5 <= 7 && Number(c.mep) > 0) return Number(c.mep);
+    break;
+  }
+  return Number(S.d.mepFinMes?.[f.slice(0, 7)]) || tcMep();
+}
+/** MEP con el que se cierra un mes: el del último día del mes (o el de hoy, si el mes no terminó). */
+const mepDeMes = ym => ym >= hoy().slice(0, 7) ? tcMep() : mepEn(ym + '-' + pad(diasMes(ym)));
 
 function tot(ym) {
   const t = { ing: 0, gas: 0, aho: 0, ess: 0, dis: 0, otr: 0 };
@@ -149,6 +164,7 @@ function vMes() {
 
   let h = '';
   if (abiertosAntes.length) h += `<div class="alert"><div><b>${abiertosAntes.length === 1 ? 'Falta cerrar ' : 'Faltan cerrar '}${abiertosAntes.reverse().map(ymNom).join(', ')}.</b> Hasta que se cierren no entran en los promedios.</div><button class="btn sec" data-act="ir-mes" data-ym="${abiertosAntes[0]}">Ir</button></div>`;
+  if (S.imp?.estado === 'revisar') h += `<div class="alert"><div><b>Hay una revisión de resúmenes sin guardar.</b> Quedó guardada en este celular.</div><button class="btn sec" data-act="ir" data-v="importar">Seguir</button></div>`;
   if (M.nota) h += `<div class="alert info"><div>${esc(M.nota)}</div></div>`;
 
   h += `<div class="grid2"><div>
@@ -296,7 +312,7 @@ function vMovs() {
 /* ───────── Hoja de carga / edición ───────── */
 function abrirForm(m, extra) {
   const yo = cfg().personas.includes(S.conf?.persona) ? S.conf.persona : cfg().personas[0];
-  S.f = m ? Object.assign({}, m, { cuotas: 1 }) : Object.assign({ tipo: 'gasto', monto: 0, categoria: '', subcategoria: '', metodo: 'Efectivo', quien: yo, para: '', fecha: S.ym === hoy().slice(0, 7) ? hoy() : S.ym + '-01', cuotas: 1, nota: '', origen: 'app' }, extra || {});
+  S.f = m ? Object.assign({}, m, { cuotas: 1, devol: m.monto < 0, monto: Math.abs(m.monto) }) : Object.assign({ tipo: 'gasto', monto: 0, categoria: '', subcategoria: '', metodo: 'Efectivo', quien: yo, para: '', fecha: S.ym === hoy().slice(0, 7) ? hoy() : S.ym + '-01', cuotas: 1, nota: '', origen: 'app' }, extra || {});
   S.f.multi = null; S.f.dicta = '';
   formRender(); abrirSheet();
   if (!m) setTimeout(() => $('#f-monto')?.focus(), 250);
@@ -322,20 +338,23 @@ function formRender() {
     <button class="mic" data-act="mic" aria-label="Dictar" title="${SR ? 'Dictar' : 'Usá el micrófono del teclado'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div>
     <button class="btn full" style="margin-top:8px" data-act="interpretar">Completar con Claude</button><div id="f-ia" class="small mut" style="margin-top:6px"></div></div>`;
   if (f.multi) {
-    h += `<div class="card" style="margin-top:12px"><h3>Claude encontró ${f.multi.length} movimientos</h3>${f.multi.map(m => `<div class="chk"><label>${esc(m.nota || m.subcategoria)}<span class="hint">${esc(m.fecha)} · ${esc(m.categoria)} · ${esc(m.metodo)} · ${esc(m.quien)}${m.cuotas > 1 ? ' · ' + m.cuotas + ' cuotas' : ''}</span></label><b class="num">${ars(m.monto)}</b></div>`).join('')}
-      <button class="btn full" data-act="guardar-multi">Guardar los ${f.multi.length}</button></div>`;
+    const inc = f.multi.filter(m => !completo(m)).length;
+    h += `<div class="card" style="margin-top:12px"><h3>Claude encontró ${f.multi.length} movimientos</h3>${f.multi.map((m, i) => `<div class="chk" data-act="multi-uno" data-i="${i}" style="cursor:pointer"><label>${esc(m.nota || m.subcategoria || 'Sin detalle')}<span class="hint">${esc(m.fecha || f.fecha)} · ${esc(m.categoria ? m.categoria + (m.subcategoria ? ' / ' + m.subcategoria : '') : 'falta la categoría')} · ${esc(m.metodo || f.metodo)} · ${esc(m.quien || f.quien)}${m.cuotas > 1 ? ' · ' + m.cuotas + ' cuotas' : ''}</span></label><b class="num">${ars(m.monto)}</b></div>`).join('')}
+      <p class="small mut">Tocá uno para pasarlo al formulario y corregirlo.${inc ? ` ${inc === 1 ? 'Hay uno' : 'Hay ' + inc} sin categoría o subcategoría: completalo${inc === 1 ? '' : 's'} primero.` : ''}</p>
+      <button class="btn full" data-act="guardar-multi" ${inc ? 'disabled' : ''}>Guardar los ${f.multi.length}</button></div>`;
   }
   h += `<div class="seg" style="margin-top:14px"><button class="${f.tipo === 'gasto' ? 'on' : ''}" data-act="f-tipo" data-v="gasto">Gasto</button><button class="${f.tipo === 'ingreso' ? 'on' : ''}" data-act="f-tipo" data-v="ingreso">Ingreso</button></div>
     <input id="f-monto" class="amount num" type="text" inputmode="decimal" placeholder="$ 0" value="${esc(montoTxt(f.monto))}" data-on="f-monto" aria-label="Monto">
+    ${f.tipo === 'gasto' && (!nuevo || f.devol) ? `<div class="chips" style="margin-top:8px"><button class="chip ${f.devol ? 'on' : ''}" data-act="f-devol" aria-pressed="${!!f.devol}">Es una devolución o reintegro (resta del gasto)</button></div>` : ''}
     <label class="f">Categoría</label><div class="chips">${chips(cats, f.categoria, 'f-cat')}</div>
     ${f.categoria ? `<label class="f">Subcategoría</label><div class="chips">${chips(subsDe(f.tipo, f.categoria), f.subcategoria, 'f-sub')}</div>` : ''}
     <label class="f">${f.tipo === 'ingreso' ? 'Cobro' : 'Pago'}</label><div class="chips">${chips(cfg().metodos, f.metodo, 'f-met')}</div>
     <label class="f">Quién</label><div class="chips">${chips(cfg().personas, f.quien, 'f-quien')}</div>
     ${f.tipo === 'gasto' && cfg().etiquetas.length ? `<label class="f">Para (opcional)</label><div class="chips">${chips(cfg().etiquetas, f.para, 'f-para')}</div>` : ''}
     <div class="row"><div><label class="f" for="f-fecha">Fecha</label><input id="f-fecha" type="date" value="${esc(f.fecha)}" data-on="f-fecha"></div>
-    ${nuevo && f.tipo === 'gasto' && f.metodo === 'Tarjeta de Crédito' ? `<div><label class="f" for="f-cuotas">Cuotas</label><select id="f-cuotas" data-on="f-cuotas">${[1, 2, 3, 4, 5, 6, 9, 12, 18, 24].map(n => `<option ${n == f.cuotas ? 'selected' : ''} value="${n}">${n === 1 ? 'Sin cuotas' : n + ' cuotas'}</option>`).join('')}</select></div>` : ''}
+    ${nuevo && f.tipo === 'gasto' && !f.devol && f.metodo === 'Tarjeta de Crédito' ? `<div><label class="f" for="f-cuotas">Cuotas</label><select id="f-cuotas" data-on="f-cuotas">${[1, 2, 3, 4, 5, 6, 9, 12, 18, 24].map(n => `<option ${n == f.cuotas ? 'selected' : ''} value="${n}">${n === 1 ? 'Sin cuotas' : n + ' cuotas'}</option>`).join('')}</select></div>` : ''}
     ${!nuevo && f.cuota ? `<div><label class="f">Cuota</label><input type="text" value="${esc(f.cuota)}" data-on="f-cuota"></div>` : ''}</div>
-    ${nuevo && f.cuotas > 1 && f.monto ? `<p class="small mut">Total ${ars(f.monto)} en ${f.cuotas} cuotas de ${ars(f.monto / f.cuotas)}. La 1ª va en la fecha de compra y las demás el 1° de cada mes siguiente.</p>` : ''}
+    ${nuevo && !f.devol && f.cuotas > 1 && f.monto ? `<p class="small mut">Total ${ars(f.monto)} en ${f.cuotas} cuotas de ${ars(f.monto / f.cuotas)}. La 1ª va en la fecha de compra y las demás el 1° de cada mes siguiente.</p>` : ''}
     <label class="f" for="f-nota">Detalle (opcional)</label><input id="f-nota" type="text" placeholder="Comercio o detalle" value="${esc(f.nota)}" data-on="f-nota">
     ${f.revisar ? `<div class="alert" style="margin-top:12px"><div>${esc(f.revisar)}</div>${f.id ? '<button class="btn sec" data-act="f-resuelto">Ya lo revisé</button>' : ''}</div>` : ''}
     <div class="row" style="margin-top:18px">
@@ -347,13 +366,14 @@ function formRender() {
 function validar(f) {
   if (!(f.monto > 0)) return 'Falta el monto';
   if (!f.categoria) return 'Elegí una categoría';
+  if (!f.subcategoria && subsDe(f.tipo, f.categoria).length > 1) return 'Elegí una subcategoría';
   if (!f.fecha) return 'Falta la fecha';
   return '';
 }
 function armarMovs(f) {
   const base = { tipo: f.tipo, categoria: f.categoria, subcategoria: f.subcategoria || subsDe(f.tipo, f.categoria)[0] || '', metodo: f.metodo, quien: f.quien, para: f.para || '', nota: (f.nota || '').trim(), origen: f.origen || 'app', revisar: f.revisar || '' };
-  const n = Number(f.cuotas) || 1;
-  if (f.id || n <= 1) return [Object.assign({}, base, { id: f.id, fecha: f.fecha, monto: f.monto, cuota: f.cuota || '', creado: f.creado, creadoPor: f.creadoPor })];
+  const n = f.devol ? 1 : Number(f.cuotas) || 1;
+  if (f.id || n <= 1) return [Object.assign({}, base, { id: f.id, fecha: f.fecha, monto: (f.devol ? -1 : 1) * f.monto, cuota: f.cuota || '', creado: f.creado, creadoPor: f.creadoPor })];
   const cuota = Math.round(f.monto / n * 100) / 100, out = [];
   for (let k = 1; k <= n; k++) {
     const ym = ymAdd(f.fecha.slice(0, 7), k - 1);
@@ -361,20 +381,22 @@ function armarMovs(f) {
   }
   return out;
 }
+const nuevoId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+/** Guarda en pantalla y en el servidor. Devuelve true si el servidor lo guardó; si no, revierte y devuelve false. */
 async function guardarMovs(lista, msg) {
-  lista.forEach(m => { if (!m.id) m.id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); });
+  lista.forEach(m => { if (!m.id) m.id = nuevoId(); });
   const ids = new Set(lista.map(m => m.id));
   const antes = S.d.movs;
   S.d.movs = S.d.movs.filter(m => !ids.has(m.id)).concat(lista.map(m => Object.assign({}, m)));
   reindex(); render(); store.set('data', S.d);
-  try { await api('saveMovs', lista); toast(msg || 'Guardado'); }
-  catch (e) { S.d.movs = antes; reindex(); render(); toast('No se pudo guardar: ' + e.message); }
+  try { await api('saveMovs', lista); toast(msg || 'Guardado'); return true; }
+  catch (e) { S.d.movs = antes; reindex(); render(); store.set('data', S.d); toast('No se pudo guardar: ' + e.message); return false; }
 }
 async function borrarMovs(ids) {
   const antes = S.d.movs, set = new Set(ids);
   S.d.movs = S.d.movs.filter(m => !set.has(m.id)); reindex(); render(); store.set('data', S.d);
   try { await api('deleteMovs', ids); toast('Eliminado'); }
-  catch (e) { S.d.movs = antes; reindex(); render(); toast('No se pudo eliminar: ' + e.message); }
+  catch (e) { S.d.movs = antes; reindex(); render(); store.set('data', S.d); toast('No se pudo eliminar: ' + e.message); }
 }
 function leerForm() {
   const f = S.f; if (!f) return;
@@ -387,6 +409,27 @@ function leerForm() {
 }
 function ctxIA() {
   return { hoy: hoy(), gastos: cfg().gastos.filter(c => c.grupo !== 'otro'), ingresos: cfg().ingresos, metodos: cfg().metodos, personas: cfg().personas, etiquetas: cfg().etiquetas, reglas: cfg().reglas || {}, yo: S.conf?.persona || cfg().personas[0] };
+}
+/** Lo que devuelve Claude se acepta solo si existe en la configuración; si no, queda vacío para que la persona elija. */
+function validarIA(m) {
+  const tipo = m.tipo === 'ingreso' ? 'ingreso' : 'gasto';
+  const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro');
+  const categoria = lista.some(c => c.n === m.categoria) ? m.categoria : '';
+  const subs = categoria ? subsDe(tipo, categoria) : [];
+  const subcategoria = subs.includes(m.subcategoria) ? m.subcategoria : subs.length === 1 ? subs[0] : '';
+  const fecha = /^\d{4}-\d{2}-\d{2}$/.test(m.fecha || '') ? m.fecha : '';
+  return Object.assign({}, m, { tipo, categoria, subcategoria, fecha,
+    metodo: cfg().metodos.includes(m.metodo) ? m.metodo : '', quien: cfg().personas.includes(m.quien) ? m.quien : '',
+    para: tipo === 'gasto' && cfg().etiquetas.includes(m.para) ? m.para : '' });
+}
+const completo = m => m.categoria && (m.subcategoria || subsDe(m.tipo, m.categoria).length <= 1);
+/** Campos del formulario a partir de un movimiento interpretado por Claude (ya validado). */
+const deIA = m => ({ tipo: m.tipo, monto: m.monto, categoria: m.categoria, subcategoria: m.subcategoria, metodo: m.metodo || S.f.metodo, quien: m.quien || S.f.quien, para: m.para, fecha: m.fecha || S.f.fecha, cuotas: Number(m.cuotas) || 1, nota: m.nota || '', devol: false });
+/** Subcategoría que más usa esta persona en esa categoría (últimos 3 meses), para sugerirla. */
+function subFrecuente(tipo, cat, quien) {
+  const desde = ymAdd(hoy().slice(0, 7), -3), c = {};
+  for (const m of S.d.movs) if (m.tipo === tipo && m.categoria === cat && m.fecha >= desde && (!quien || m.quien === quien)) c[m.subcategoria] = (c[m.subcategoria] || 0) + 1;
+  return subsDe(tipo, cat).filter(s => c[s]).sort((a, b) => c[b] - c[a])[0] || '';
 }
 let rec = null;
 function dictar(btn) {
@@ -406,13 +449,13 @@ async function interpretar() {
   const out = $('#f-ia'); out.innerHTML = '<span class="spin" style="width:16px;height:16px;border-width:3px;vertical-align:-3px"></span> Interpretando…';
   try {
     const r = await api('iaInterpretar', txt, ctxIA());
-    const ms = (r.movs || []).filter(m => m.monto > 0);
+    const ms = (r.movs || []).filter(m => m.monto > 0).map(validarIA);
     if (!ms.length) { out.textContent = r.duda || 'No encontré un monto. Probá de nuevo.'; return; }
     if (ms.length === 1) {
       const m = ms[0];
-      Object.assign(S.f, { tipo: m.tipo || 'gasto', monto: m.monto, categoria: m.categoria || '', subcategoria: m.subcategoria || '', metodo: m.metodo || S.f.metodo, quien: m.quien || S.f.quien, para: m.para || '', fecha: m.fecha || S.f.fecha, cuotas: Number(m.cuotas) || 1, nota: m.nota || '' });
+      Object.assign(S.f, deIA(m));
       formRender();
-      $('#f-ia').textContent = r.duda ? '⚠ ' + r.duda : 'Listo: revisá y guardá.';
+      $('#f-ia').textContent = r.duda ? '⚠ ' + r.duda : m.categoria ? 'Listo: revisá y guardá.' : 'Elegí la categoría y guardá.';
     } else { S.f.multi = ms; formRender(); }
   } catch (e) { out.textContent = 'Error: ' + e.message; }
 }
@@ -455,7 +498,7 @@ function vImportar() {
       <label class="drop" id="drop" style="display:block;margin-top:16px"><input type="file" id="imp-file" multiple accept="application/pdf,image/*,.csv,.txt" class="hide" data-on="imp-file">
         <b>${arch.length ? arch.length + (arch.length === 1 ? ' archivo' : ' archivos') : 'Elegir archivos'}</b><span class="mut small">${arch.length ? esc(arch.map(f => f.name).join(' · ')) + ' — tocá para cambiar' : 'PDF, foto, CSV o TXT · podés elegir varios'}</span></label>
       <label class="f" for="imp-txt">…o pegá el texto</label><textarea id="imp-txt" placeholder="Copiar y pegar desde el home banking también sirve">${esc(I?.texto || '')}</textarea>
-      <div class="row"><div><label class="f" for="imp-usd">Dólar para consumos en USD</label><input id="imp-usd" type="text" inputmode="decimal" value="${esc(montoTxt(I?.usd || S.d.tc?.tarjeta || 0))}"></div>
+      <div class="row"><div><label class="f" for="imp-usd">Dólar para consumos en USD</label><input id="imp-usd" type="text" inputmode="decimal" placeholder="MEP del cierre" value="${esc(montoTxt(I?.usd || 0))}"><div class="small mut">Vacío = MEP del día del cierre. Si ya compraron los dólares, pongan lo que pagaron.</div></div>
       <div><label class="f" for="imp-ym">Cuotas anteriores van al mes</label><input id="imp-ym" type="month" value="${esc(I?.ymCuotas || '')}"><div class="small mut">Vacío = mes del cierre de cada resumen</div></div></div>
       <button class="btn full" style="margin-top:16px" data-act="imp-leer" ${S.d.iaLista && I?.estado !== 'leyendo' ? '' : 'disabled'}>${I?.estado === 'leyendo' ? `<span class="spin" style="width:16px;height:16px;border-width:2px"></span> Leyendo ${I.prog.i} de ${I.prog.n}… <span id="imp-seg"></span>` : 'Leer con Claude'}</button>
       ${I?.estado === 'leyendo' ? `<p class="small mut">${esc(I.prog.nombre)} · cada resumen puede tardar hasta un minuto.</p>` : ''}
@@ -472,31 +515,46 @@ function vImportar() {
     const todos = I.grupos.flatMap(g => g.items);
     const sel = todos.filter(x => x.ok && importable(x));
     const sum = sel.reduce((a, x) => a + (x.tipo === 'ingreso' || x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
-    const nDup = todos.filter(x => /^ya cargado/.test(x.flag || '')).length;
+    const nDup = todos.filter(x => /^ya cargado/.test(x.flag || '')).length, nOtra = todos.filter(x => /^hay uno igual/.test(x.flag || '')).length;
     h += `<div class="card"><h2>Revisión<small>${I.grupos.length} ${I.grupos.length === 1 ? 'resumen' : 'resúmenes'} · ${todos.length} renglones</small></h2>
       ${I.errores?.length ? `<div class="alert"><div><b>No se pudieron leer:</b> ${esc(I.errores.join(' · '))}. Prueben de nuevo con esos solos o con una foto.</div></div>` : ''}
       ${nDup ? `<div class="alert info"><div><b>${nDup} renglones ya estaban cargados</b> (iguales o desglosados en varios movimientos). Quedan sin tildar para no contarlos dos veces; revisalos igual.</div></div>` : ''}
+      ${nOtra ? `<div class="alert"><div><b>${nOtra === 1 ? 'Un renglón coincide' : nOtra + ' renglones coinciden'} con un movimiento de otra persona</b> (mismo monto y fecha). ${nOtra === 1 ? 'Queda tildado' : 'Quedan tildados'}: destildalo solo si es el mismo gasto.</div></div>` : ''}
       <div class="chk"><input type="checkbox" id="imp-fut" data-on="imp-fut" ${I.futuras ? 'checked' : ''}><label for="imp-fut">Crear las cuotas futuras de las compras en cuotas<span class="hint">Se proyectan el 1° de cada mes; si después vienen en el resumen se detectan como ya cargadas</span></label></div></div>`;
     I.grupos.forEach((g, gi) => {
       const consumos = g.items.filter(x => importable(x) && x.tipo === 'gasto').reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
+      const hayUSD = g.items.some(x => x.moneda === 'USD' && importable(x));
       const ctl = controlResumen(g), acl = String((g.meta.control && g.meta.control.aclaracion) || '').trim();
       const totTxt = ctl ? (g.meta.totalARS < 0 ? '−' : '') + corto(Math.abs(g.meta.totalARS || 0)) + (g.meta.totalUSD ? ' · ' + usd2(g.meta.totalUSD) : '') : '';
       h += `<div class="card"><h2 style="flex-wrap:wrap">${esc(g.nombre)}<small>${g.meta.cierre ? 'cierre ' + esc(g.meta.cierre) : ''}</small></h2>
-        <div class="row" style="margin:-4px 0 10px"><select data-on="imp-gtj" data-g="${gi}" aria-label="Tarjeta">${fuentes().map(x => `<option ${x === g.tarjeta ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
+        <div class="row" style="margin:-4px 0 10px"><select data-on="imp-gtj" data-g="${gi}" aria-label="Tarjeta">${fuentes().map(x => `<option ${x === g.tarjeta ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+          ${cfg().tarjetas.includes(g.tarjeta) ? '' : `<select data-on="imp-gq" data-g="${gi}" aria-label="¿De quién es?">${cfg().personas.map(p => `<option value="${esc(p)}" ${p === g.quien ? 'selected' : ''}>De ${esc(p)}</option>`).join('')}</select>`}</div>
+        ${hayUSD ? `<div class="row" style="margin:0 0 10px"><label class="small mut" for="usd-${gi}" style="flex:none">Dólar para lo que está en US$</label><input id="usd-${gi}" type="text" inputmode="decimal" data-on="imp-gusd" data-g="${gi}" value="${esc(montoTxt(g.usd))}" style="max-width:140px;flex:none"><span class="small mut">${esc(g.usdFuente || '')}</span></div>` : ''}
         <div class="stat"><div><b>${g.items.length}</b><span>renglones</span></div><div><b class="num">${corto(consumos)}</b><span>consumos e impuestos</span></div>
         ${ctl ? `<div><b class="num">${totTxt}</b><span>total a pagar</span></div><div><b class="${ctl.ok ? 'ok' : 'ko'}">${ctl.ok ? '✓ cierra' : esc(ctl.txt)}</b><span>${ctl.ok ? 'control del resumen' : 'no cierra: revisar'}</span></div>` : ''}</div>
         ${acl ? `<div class="alert ${ctl && !ctl.ok ? '' : 'info'}" style="margin:0 0 12px"><div>${esc(acl)}</div></div>` : ctl && !ctl.ok ? '<div class="alert" style="margin:0 0 12px"><div>Lo leído no coincide con el total a pagar. Compará con el PDF: puede faltar o sobrar un renglón.</div></div>' : ''}
         <div>${g.items.map((x, i) => `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-g="${gi}" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
-          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · ' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${x.flag ? `<span class="tag ${/^ya cargado/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
+          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · ' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${x.flag ? `<span class="tag ${/^(ya cargado|hay uno igual)/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
           <div class="r num"><b>${x.tipo === 'ingreso' ? '+' : x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
           ${NO_IMPORTA[x.clase] ? `<div class="sel mut small">${NO_IMPORTA[x.clase]}</div>` : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
             <select data-on="imp-sub" data-g="${gi}" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>`).join('')}</div></div>`;
     });
-    h += `<div class="row" style="margin-top:16px"><button class="btn" data-act="imp-guardar">Guardar ${sel.length} movimientos · ${ars(sum)}</button><button class="btn sec" data-act="imp-cancelar">Descartar</button></div>`;
+    h += `<div class="row" style="margin-top:16px"><button class="btn" data-act="imp-guardar" ${I.guardando ? 'disabled' : ''}>${I.guardando ? 'Guardando…' : `Guardar ${sel.length} movimientos · ${ars(sum)}`}</button><button class="btn sec" data-act="imp-cancelar" ${I.guardando ? 'disabled' : ''}>Descartar</button></div>`;
   }
   $('#v-importar').innerHTML = h;
+  impPersistir();
 }
+/** La revisión en curso queda guardada en el celular: si Android cierra la app, se recupera al volver. */
+function impPersistir() { const I = S.imp; store.set('imp', I && I.estado === 'revisar' ? Object.assign({}, I, { archivos: null }) : null); }
 function tjPersona(t) { const p = cfg().personas.find(p => t.includes(p)); return p || S.conf?.persona || cfg().personas[0]; }
+/** Extractos y Mercado Pago: el titular del documento, o lo que se eligió la última vez para ese emisor y titular, o quien usa el celular. */
+const claveDoc = meta => normTxt((meta.emisor || '') + '|' + (meta.titular || '')).trim();
+function quienDeDoc(meta, fuente) {
+  const w = palabras(meta.titular || ''), p = cfg().personas.find(p => w.includes(normTxt(p)));
+  if (p) return p;
+  const rec = store.get('quienDoc', {})[claveDoc(meta)];
+  return cfg().personas.includes(rec) ? rec : tjPersona(fuente);
+}
 function leerArchivo(file) {
   return new Promise((res, rej) => {
     const r = new FileReader();
@@ -526,12 +584,15 @@ function armarItems(g) {
   const I = S.imp, r = g.meta;
   const ymC = I.ymCuotas || (/^\d{4}-\d{2}/.test(r.cierre || '') ? r.cierre.slice(0, 7) : S.ym);
   g.ymUsado = ymC;
-  const quien = tjPersona(g.tarjeta);
   const esTj = cfg().tarjetas.includes(g.tarjeta);
+  if (esTj) g.quien = tjPersona(g.tarjeta); else if (!cfg().personas.includes(g.quien)) g.quien = quienDeDoc(r, g.tarjeta);
+  const quien = g.quien;
+  // Dólar: el que pusieron para todo el lote, o el MEP del día del cierre (se puede cambiar por resumen).
+  if (!(g.usd > 0)) { const f = /^\d{4}-\d{2}-\d{2}$/.test(r.cierre || '') ? r.cierre : hoy(); g.usd = I.usd || mepEn(f); g.usdFuente = I.usd ? '' : 'MEP del ' + ddmm(f); }
   const metodo = esTj ? 'Tarjeta de Crédito' : /mercado/i.test(g.tarjeta) ? 'Transferencia MP' : 'Transferencia Bancaria';
   g.items = (r.items || []).filter(x => x && x.monto > 0).map(x => {
     const tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto';
-    const ars = Math.round((x.moneda === 'USD' ? x.monto * I.usd : x.monto) * 100) / 100;
+    const ars = Math.round((x.moneda === 'USD' ? x.monto * g.usd : x.monto) * 100) / 100;
     const cuota = /^\d+\/\d+$/.test(String(x.cuota || '').replace(/\s/g, '')) ? String(x.cuota).replace(/\s/g, '') : '';
     let fecha = /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) ? x.fecha : ymC + '-01';
     if (cuota && Number(cuota.split('/')[0]) > 1) fecha = ymC + '-01';
@@ -541,26 +602,43 @@ function armarItems(g) {
     if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? 'Otros Ingresos' : 'Servicios e Impuestos'; sub = ''; }
     if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
     // Sueldos y débitos de fin de mes (Ajustes → Fin de mes) cuentan para el mes siguiente: son la plata o el gasto de ese mes.
-    let cobrado = '', quienIt = quien;
+    let cobrado = '', quienIt = quien, quienFijo = false;
     if (correMesSiguiente(tipo, sub, x.descripcion, cuota, fecha)) { cobrado = fecha; fecha = ymAdd(fecha.slice(0, 7), 1) + '-01'; }
     if (tipo === 'ingreso' && sub === SUELDO) {
       // En una misma cuenta pueden entrar los sueldos de los dos: la persona sale del fijo con el monto más parecido.
       const f = S.d.fijos.filter(f => f.tipo === 'ingreso' && f.subcategoria === SUELDO).sort((a, b) => Math.abs(a.monto - ars) - Math.abs(b.monto - ars))[0];
-      if (f && Math.abs(f.monto - ars) <= f.monto * 0.3) quienIt = f.quien;
+      if (f && Math.abs(f.monto - ars) <= f.monto * 0.3) { quienIt = f.quien; quienFijo = true; }
     }
     const clase = x.clase || 'consumo';
     const sentido = x.sentido === 'credito' || x.sentido === 'cargo' ? x.sentido : clase === 'pago' || clase === 'reintegro' ? 'credito' : 'cargo';
-    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, quien: quienIt, metodo, cobrado, ok: !NO_IMPORTA[clase] };
+    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, quien: quienIt, quienFijo, metodo, cobrado, ok: !NO_IMPORTA[clase] };
   });
+}
+/** Tipos de cambio con los que la planilla vieja pasaba a pesos los consumos en dólares. */
+const TC_PLANILLA = [1662.9, 2138.5];
+const usdDeNota = n => { const m = /\(US\$ ([\d.]+)\)/.exec(n || ''); return m ? Number(m[1]) : null; };
+/** ¿El movimiento ya cargado tiene el mismo importe que el renglón? En dólares compara los dólares, no los pesos. */
+function mismoImporte(m, it) {
+  const sg = it.clase === 'reintegro' ? -1 : 1;
+  if (it.moneda !== 'USD') return Math.abs(m.monto - sg * it.ars) < 1;
+  if (Math.sign(m.monto) !== sg) return false;
+  const u = usdDeNota(m.nota);
+  if (u != null) return Math.abs(u - it.monto) < 0.015;
+  const v = Math.abs(m.monto);
+  return [it.ars / it.monto, mepEn(m.fecha), mes(m.fecha.slice(0, 7)).mep, S.d.tc?.tarjeta].concat(TC_PLANILLA).some(r => r > 0 && Math.abs(v - it.monto * r) <= Math.max(1, v * 0.002));
 }
 function detectarRepetidos() {
   const todos = S.imp.grupos.flatMap(g => g.items), usados = new Set();
   const dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
-  for (const it of todos) { if (/^ya cargado|mes cerrado/.test(it.flag || '')) { it.flag = ''; it.ok = importable(it); } }
-  // 1) Iguales a un movimiento ya cargado (mismo monto, ±4 días)
+  for (const it of todos) { if (/^(ya cargado|hay uno igual)|mes cerrado/.test(it.flag || '')) { it.flag = ''; it.ok = importable(it); } }
+  // 1) Iguales a un movimiento ya cargado (mismo importe, ±4 días). Primero de la misma persona;
+  //    si solo coincide con uno de otra persona (dos gimnasios iguales), queda tildado con un aviso.
   for (const it of todos) {
-    const dup = S.d.movs.find(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && Math.abs(m.monto - it.ars) < 1 && dias(m.fecha, it.fecha) <= 4);
-    if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + dup.fecha.slice(8) + '/' + dup.fecha.slice(5, 7); it.ok = false; }
+    if (!importable(it)) continue;
+    const cands = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && dias(m.fecha, it.fecha) <= 4 && mismoImporte(m, it));
+    const dup = cands.find(m => m.quien === it.quien);
+    if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + ddmm(dup.fecha); it.ok = false; }
+    else if (cands.length) it.flag = 'hay uno igual de ' + (cands[0].quien || 'otra persona') + ' el ' + ddmm(cands[0].fecha) + ': ¿es el mismo?';
   }
   // 1b) Ingresos ya cargados en el mismo mes con la misma subcategoría y un monto parecido (±15%)
   for (const it of todos) {
@@ -586,7 +664,7 @@ function detectarRepetidos() {
 }
 async function impLeer() {
   const I = S.imp || (S.imp = { estado: 'inicio', tarjeta: AUTO });
-  I.texto = $('#imp-txt').value; I.usd = parseMonto($('#imp-usd').value) || S.d.tc?.tarjeta || 0; I.ymCuotas = $('#imp-ym').value || '';
+  I.texto = $('#imp-txt').value; I.usd = parseMonto($('#imp-usd').value) || 0; I.ymCuotas = $('#imp-ym').value || '';
   const fuentesLectura = (I.archivos || []).map(f => ({ file: f, nombre: f.name }));
   if (I.texto.trim()) fuentesLectura.push({ texto: I.texto, nombre: 'Texto pegado' });
   if (!fuentesLectura.length) { toast('Elegí archivos o pegá el texto'); return; }
@@ -610,29 +688,36 @@ async function impLeer() {
   render();
 }
 async function impGuardar() {
-  const I = S.imp;
+  const I = S.imp; if (!I || I.guardando) return;
   const lista = [], reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
   const cuotasFut = [];
   for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && importable(x))) {
     const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.cobrado ? ' (' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '' };
+    // El id queda fijo en el renglón: si hay que reintentar, se actualiza la misma fila en vez de duplicarla.
+    m.id = x.id || (x.id = nuevoId());
     lista.push(m);
-    if (I.futuras && x.cuota) cuotasFut.push(m);
+    if (I.futuras && x.cuota) cuotasFut.push({ m, x });
     const key = normTxt(x.descripcion).replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
     if (key && x.categoria !== x.catIA) { reglas[key] = [x.categoria, x.subcategoria]; aprendidas++; }
   }
   // Cuotas futuras: después de todos los renglones, para no duplicar una cuota que ya viene en otro resumen del mismo lote.
   const yaEsta = (ym, cuota, monto) => S.d.movs.concat(lista).some(o => o.fecha.startsWith(ym) && Math.abs(o.monto - monto) < 1 && o.cuota === cuota);
-  for (const m of cuotasFut) {
+  for (const { m, x } of cuotasFut) {
     const [k, n] = m.cuota.split('/').map(Number);
+    x.idf = x.idf || {};
     for (let c = k + 1; c <= n; c++) {
       const ym = ymAdd(m.fecha.slice(0, 7), c - k);
-      if (!yaEsta(ym, c + '/' + n, m.monto)) lista.push(Object.assign({}, m, { fecha: ym + '-01', cuota: c + '/' + n, origen: 'cuotas' }));
+      if (!yaEsta(ym, c + '/' + n, m.monto)) lista.push(Object.assign({}, m, { id: x.idf[c] || (x.idf[c] = nuevoId()), fecha: ym + '-01', cuota: c + '/' + n, origen: 'cuotas' }));
     }
   }
   if (!lista.length) { toast('No hay nada seleccionado'); return; }
   const grupos = I.grupos;
-  S.imp = null;
-  await guardarMovs(lista, lista.length + ' movimientos guardados');
+  I.guardando = true; render();
+  const ok = await guardarMovs(lista, lista.length + ' movimientos guardados');
+  I.guardando = false;
+  // Si el servidor no lo guardó, la revisión queda como estaba para reintentar: sin reglas ni lista de cierre.
+  if (!ok) { render(); impPersistir(); setTimeout(() => toast('No se guardó nada. La revisión sigue acá: probá de nuevo.'), 2700); return; }
+  S.imp = null; impPersistir(); render();
   if (aprendidas) { cfg().reglas = reglas; api('saveConfig', 'reglas', reglas).catch(() => {}); }
   // marcar cada resumen como cargado en el cierre de su mes
   const porMes = {};
@@ -746,7 +831,7 @@ function vAjustes() {
   <div class="card"><h2>Este celular</h2><label class="f">¿Quién usa este celular?</label><div class="chips">${c.personas.map(p => `<button class="chip ${S.conf?.persona === p ? 'on' : ''}" data-act="soy" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>
     <p class="small mut">Se usa como “quién” por defecto al cargar.</p><button class="btn sec" data-act="setup">Cambiar conexión</button>
     ${S.d.dbUrl ? ` <a class="btn sec" href="${esc(S.d.dbUrl)}" target="_blank" rel="noopener" style="text-decoration:none">Abrir la base de datos</a>` : ''}</div>
-  <div class="card"><h2>Dólar</h2>${tc ? `<table class="tbl">${[['MEP', tc.mep], ['Oficial', tc.oficial], ['Tarjeta', tc.tarjeta], ['Blue', tc.blue], ['CCL', tc.ccl]].map(([n, v]) => `<tr><td>${n}</td><td class="r num">${ars(v)}</td></tr>`).join('')}</table><p class="small mut">Fuente: ${esc(tc.fuente)} · se actualiza solo. Cada mes guarda el MEP del día en que se cierra.</p>` : '<p class="mut">Sin cotización disponible ahora.</p>'}</div>
+  <div class="card"><h2>Dólar</h2>${tc ? `<table class="tbl">${[['MEP', tc.mep], ['Oficial', tc.oficial], ['Tarjeta', tc.tarjeta], ['Blue', tc.blue], ['CCL', tc.ccl]].map(([n, v]) => `<tr><td>${n}</td><td class="r num">${ars(v)}</td></tr>`).join('')}</table><p class="small mut">Fuente: ${esc(tc.fuente)} · se actualiza solo. Cada mes guarda el MEP de su último día.</p>` : '<p class="mut">Sin cotización disponible ahora.</p>'}</div>
   <div class="card"><h2>Presupuesto mensual</h2>${c.gastos.filter(g => g.grupo !== 'otro').map(g => `<div class="pn"><b>${esc(g.n)}</b><input type="text" inputmode="decimal" data-presu="${esc(g.n)}" value="${esc(montoTxt(g.presu))}"></div>`).join('')}
     <button class="btn full" style="margin-top:12px" data-act="presu-guardar">Guardar presupuesto</button></div>
   </div><div>
@@ -757,15 +842,44 @@ function vAjustes() {
   ${mediosCard()}
   ${finDeMesCard()}
   ${iaCard()}
-  <div class="card"><h2>Listas</h2>
-    <label class="f">Etiquetas “para” (separadas por coma)</label><input type="text" id="aj-et" value="${esc(c.etiquetas.join(', '))}">
-    <label class="f">Categorías de gasto (Categoría | grupo | sub1, sub2…)</label><textarea id="aj-cg" style="min-height:180px;font-size:14px">${esc(c.gastos.map(g => g.n + ' | ' + g.grupo + ' | ' + g.subs.join(', ')).join('\n'))}</textarea>
-    <p class="small mut">Grupos: esencial, discrecional, ahorro, otro. Renombrar una categoría no cambia los movimientos ya cargados.</p>
-    <button class="btn full" data-act="listas-guardar">Guardar listas</button></div>
+  <div class="card"><h2>Etiquetas “para”</h2>
+    <label class="f" for="aj-et">Separadas por coma</label><input type="text" id="aj-et" value="${esc(c.etiquetas.join(', '))}">
+    <button class="btn full" style="margin-top:12px" data-act="etiquetas-guardar">Guardar etiquetas</button></div>
+  ${catsCard()}
   <div class="card"><h2>Reglas aprendidas<small>${Object.keys(c.reglas || {}).length}</small></h2><div class="chips">${Object.entries(c.reglas || {}).map(([k, v]) => `<button class="chip" data-act="regla-del" data-k="${esc(k)}" title="Tocar para borrar">${esc(k)} → ${esc(v[1] || v[0])} ✕</button>`).join('')}</div></div>
   <div class="card"><h2>Exportar</h2><button class="btn sec full" data-act="csv">Descargar todos los movimientos (CSV)</button><p class="small mut">Versión de la app ${VERSION}</p></div>
   </div></div>`;
   $('#v-ajustes').innerHTML = h;
+}
+
+/* ───────── Categorías de gasto (editables) ───────── */
+const GRUPOS = [['esencial', 'Esencial'], ['discrecional', 'Discrecional'], ['ahorro', 'Ahorro e inversión'], ['otro', 'Otro (no se elige al cargar)']];
+function edCats() {
+  if (!S.edCats) S.edCats = cfg().gastos.map(c => ({ o: c.n, n: c.n, grupo: c.grupo, subs: c.subs.slice() }));
+  return S.edCats;
+}
+function catsCard() {
+  const E = edCats(), usados = {};
+  for (const m of S.d.movs) if (m.tipo === 'gasto') usados[m.categoria] = (usados[m.categoria] || 0) + 1;
+  return `<div class="card"><h2>Categorías de gasto<small>${E.length}</small></h2>
+    <p class="small mut" style="margin-top:-6px">Tocá una para cambiar el nombre, el grupo o las subcategorías. Si la renombrás, los movimientos y los fijos que la usan se actualizan solos.</p>
+    ${E.map((x, i) => `<details class="cat-ed" ${x.abierta ? 'open' : ''}><summary><b>${esc(x.n || 'Sin nombre')}</b><span class="small mut">${esc((GRUPOS.find(g => g[0] === x.grupo) || ['', x.grupo])[1].split(' (')[0])} · ${x.subs.length} sub.${usados[x.o] ? ' · ' + usados[x.o] + ' mov.' : ''}</span></summary>
+      <div class="row" style="margin-top:8px"><input type="text" data-ec="${i}" data-k="n" value="${esc(x.n)}" aria-label="Nombre de la categoría">
+        <select data-ec="${i}" data-k="grupo" aria-label="Grupo">${GRUPOS.map(([v, l]) => `<option value="${v}" ${v === x.grupo ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <label class="f" for="ec-s-${i}">Subcategorías (una por renglón)</label><textarea id="ec-s-${i}" data-ec="${i}" data-k="subs" rows="${Math.max(3, x.subs.length + 1)}">${esc(x.subs.join('\n'))}</textarea>
+      <button class="btn sec" style="margin-top:8px" data-act="ec-del" data-i="${i}">Quitar categoría</button></details>`).join('')}
+    <div class="row" style="margin-top:12px"><button class="btn" data-act="cats-guardar">Guardar categorías</button><button class="btn sec" data-act="ec-add">Agregar categoría</button></div></div>`;
+}
+function leerCats() {
+  $$('[data-ec]').forEach(el => { const x = S.edCats?.[Number(el.dataset.ec)]; if (!x) return; const k = el.dataset.k; x[k] = k === 'subs' ? el.value.split('\n') : el.value; });
+  $$('details.cat-ed').forEach((d, i) => { if (S.edCats?.[i]) S.edCats[i].abierta = d.open; });
+}
+/** Lista de categorías a partir del editor. Conserva el presupuesto y cualquier otro dato de cada categoría. */
+function gastosDeEditor(E, previo) {
+  return E.filter(x => String(x.n).trim()).map(x => {
+    const n = String(x.n).trim(), ant = previo.find(c => c.n === x.o) || previo.find(c => c.n === n) || { presu: 0 };
+    return Object.assign({}, ant, { n, grupo: GRUPOS.some(g => g[0] === x.grupo) ? x.grupo : 'discrecional', subs: [...new Set(x.subs.map(t => String(t).trim()).filter(Boolean))] });
+  });
 }
 
 /* ───────── Medios de pago (editables) ───────── */
@@ -784,8 +898,8 @@ function mediosCard() {
     <div class="grp">Métodos</div>${E.metodos.map((x, i) => fila('metodos', x, i)).join('')}
     <div class="row" style="margin-top:8px"><input type="text" id="ed-new-metodos" placeholder="Nuevo método (ej.: Cuenta DNI)"><button class="btn sec" style="flex:none" data-act="ed-add" data-k="metodos">Agregar</button></div>
     <div class="grp" style="margin-top:20px">Tarjetas de crédito</div>${E.tarjetas.map((x, i) => fila('tarjetas', x, i)).join('')}
-    <div class="row" style="margin-top:8px"><input type="text" id="ed-new-tarjetas" placeholder="Nueva tarjeta (ej.: Naranja X Visa · Soli)"><button class="btn sec" style="flex:none" data-act="ed-add" data-k="tarjetas">Agregar</button></div>
-    <p class="small mut">Poné el nombre de la persona al final (“· Pablo” o “· Soli”): así los resúmenes quedan a su nombre.</p>
+    <div class="row" style="margin-top:8px"><input type="text" id="ed-new-tarjetas" placeholder="Nueva tarjeta (ej.: Naranja X Visa · ${esc(cfg().personas[0] || 'Ana')})"><button class="btn sec" style="flex:none" data-act="ed-add" data-k="tarjetas">Agregar</button></div>
+    <p class="small mut">Poné el nombre de la persona al final (${cfg().personas.map(p => '“· ' + esc(p) + '”').join(' o ')}): así los resúmenes quedan a su nombre.</p>
     <button class="btn full" style="margin-top:8px" data-act="medios-guardar">Guardar medios de pago</button>
     <details style="margin-top:14px"><summary class="small" style="cursor:pointer">Corregir el método en movimientos ya cargados</summary>
       <div class="row" style="margin-top:10px"><select id="rp-de">${todos.map(m => `<option>${esc(m)}</option>`).join('')}</select><span style="flex:none" class="mut">→</span><select id="rp-a">${cfg().metodos.map(m => `<option>${esc(m)}</option>`).join('')}</select></div>
@@ -802,7 +916,7 @@ function vSetup() {
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-setup'));
   $('#v-setup').innerHTML = `<div class="setup"><div class="hero"><h1>Finanzas Familia</h1><p>Conectá este dispositivo con la base de datos de la familia. Se hace una sola vez.</p></div>
   <div class="card"><label class="f" for="su-url">Dirección del servidor (URL de Apps Script)</label><input id="su-url" type="text" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url || '')}">
-  <label class="f" for="su-tok">Token</label><input id="su-tok" type="text" autocomplete="off" value="${esc(c.token || '')}">
+  <label class="f" for="su-tok">Token</label><input id="su-tok" type="password" autocomplete="off" value="${esc(c.token || '')}">
   <label class="f" for="su-n">Tu nombre (como figura en la base)</label><input id="su-n" type="text" autocomplete="given-name" value="${esc(c.persona || '')}">
   <button class="btn full" style="margin-top:18px" data-act="su-ok">Conectar</button><p id="su-msg" class="small"></p></div></div>`;
 }
@@ -813,7 +927,7 @@ async function guardarMes(ym, M) {
   try { await api('saveMes', ym, M); } catch (e) { toast('No se pudo guardar el mes: ' + e.message); }
 }
 const ACT = {
-  'ir': b => { if (b.dataset.v === 'ajustes') S.ed = null; S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
+  'ir': b => { if (b.dataset.v === 'ajustes') { S.ed = null; S.edCats = null; } S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
   'ir-mes': b => { S.ym = b.dataset.ym; S.view = 'mes'; render(); scrollTo(0, 0); },
   'mes-ant': () => { S.ym = ymAdd(S.ym, -1); render(); },
   'mes-sig': () => { S.ym = ymAdd(S.ym, 1); render(); },
@@ -823,7 +937,7 @@ const ACT = {
   'editar': b => { const m = S.d.movs.find(x => x.id === b.dataset.id); if (m) abrirForm(m); },
   'cerrar': () => { if (rec) rec.stop(); cerrarSheet(); },
   'f-tipo': b => { leerForm(); S.f.tipo = b.dataset.v; S.f.categoria = ''; S.f.subcategoria = ''; S.f.metodo = b.dataset.v === 'ingreso' ? 'Transferencia Bancaria' : S.f.metodo; formRender(); },
-  'f-cat': b => { leerForm(); S.f.categoria = b.dataset.v; const subs = subsDe(S.f.tipo, b.dataset.v); S.f.subcategoria = subs.length === 1 ? subs[0] : ''; formRender(); },
+  'f-cat': b => { leerForm(); S.f.categoria = b.dataset.v; const subs = subsDe(S.f.tipo, b.dataset.v); S.f.subcategoria = subs.length === 1 ? subs[0] : subFrecuente(S.f.tipo, b.dataset.v, S.f.quien); formRender(); },
   'f-sub': b => { leerForm(); S.f.subcategoria = b.dataset.v; formRender(); },
   'f-met': b => { leerForm(); S.f.metodo = b.dataset.v; if (b.dataset.v !== 'Tarjeta de Crédito') S.f.cuotas = 1; formRender(); },
   'f-quien': b => { leerForm(); S.f.quien = b.dataset.v; formRender(); },
@@ -832,7 +946,13 @@ const ACT = {
   'interpretar': () => interpretar(),
   'guardar': () => guardarForm(false),
   'guardar-otro': () => guardarForm(true),
-  'guardar-multi': () => { const l = S.f.multi.flatMap(m => armarMovs(Object.assign({ origen: 'app', fecha: hoy() }, m, { quien: m.quien || S.conf?.persona || cfg().personas[0], tipo: m.tipo || 'gasto', subcategoria: subsDe(m.tipo || 'gasto', m.categoria).includes(m.subcategoria) ? m.subcategoria : '' }))); cerrarSheet(); guardarMovs(l, l.length + ' movimientos guardados'); },
+  'guardar-multi': () => {
+    leerForm(); const f = S.f; if (f.multi.some(m => !completo(m))) { toast('Completá los que no tienen categoría'); return; }
+    const l = f.multi.flatMap(m => armarMovs(Object.assign({ origen: 'app' }, m, { fecha: m.fecha || f.fecha, metodo: m.metodo || f.metodo, quien: m.quien || f.quien })));
+    cerrarSheet(); guardarMovs(l, l.length + ' movimientos guardados');
+  },
+  'multi-uno': b => { leerForm(); const i = Number(b.dataset.i), m = S.f.multi[i]; S.f.multi.splice(i, 1); if (!S.f.multi.length) S.f.multi = null; Object.assign(S.f, deIA(m)); formRender(); },
+  'f-devol': () => { leerForm(); S.f.devol = !S.f.devol; if (S.f.devol) S.f.cuotas = 1; formRender(); },
   'eliminar': () => { $('#f-borrar').innerHTML = `<div class="alert" style="margin-top:12px"><div>¿Eliminar este movimiento? No se puede deshacer.</div><button class="btn dan" data-act="eliminar-si">Eliminar</button></div>`; },
   'eliminar-si': () => { const id = S.f.id; cerrarSheet(); borrarMovs([id]); },
   'conf-fijo': b => {
@@ -849,7 +969,7 @@ const ACT = {
   'ver-cat': b => { S.filtro = Object.assign({}, S.filtro, { cat: b.dataset.cat, tipo: '', q: '', alcance: 'mes' }); S.view = 'movs'; render(); scrollTo(0, 0); },
   'cerrar-mes': () => {
     const ym = S.ym, pend = fijosPendientes(ym).length;
-    const M = Object.assign({}, mes(ym), { estado: 'cerrado', mep: tcMep(), cerradoPor: S.conf?.persona || '', cerradoEl: new Date().toISOString() });
+    const M = Object.assign({}, mes(ym), { estado: 'cerrado', mep: mepDeMes(ym), cerradoPor: S.conf?.persona || '', cerradoEl: new Date().toISOString() });
     guardarMes(ym, M); toast(ymNom(ym) + ' cerrado' + (pend ? ' (quedaron ' + pend + ' fijos sin confirmar)' : ''));
   },
   'reabrir': () => guardarMes(S.ym, Object.assign({}, mes(S.ym), { estado: 'abierto' })),
@@ -914,11 +1034,41 @@ const ACT = {
     api('saveFijos', S.d.fijos).then(() => toast('Fijos guardados'), e => toast(e.message));
   },
   'fijo-nuevo': () => { abrirForm(null, { origen: 'nuevo-fijo' }); toast('Completá el movimiento: se guarda como fijo'); },
-  'listas-guardar': async () => {
+  'etiquetas-guardar': async () => {
     const c = cfg();
-    c.etiquetas = $('#aj-et').value.split(',').map(s => s.trim()).filter(Boolean);
-    c.gastos = $('#aj-cg').value.split('\n').map(l => l.split('|').map(s => s.trim())).filter(p => p[0]).map(p => ({ n: p[0], grupo: ['esencial', 'discrecional', 'ahorro', 'otro'].includes(p[1]) ? p[1] : 'discrecional', presu: catG(p[0])?.presu || 0, subs: (p[2] || '').split(',').map(s => s.trim()).filter(Boolean) }));
-    try { await api('saveConfig', 'etiquetas', c.etiquetas); await api('saveConfig', 'gastos', c.gastos); toast('Listas guardadas'); } catch (e) { toast(e.message); }
+    c.etiquetas = [...new Set($('#aj-et').value.split(',').map(s => s.trim()).filter(Boolean))];
+    store.set('data', S.d);
+    try { await api('saveConfig', 'etiquetas', c.etiquetas); toast('Etiquetas guardadas'); } catch (e) { toast(e.message); }
+    render();
+  },
+  'ec-add': () => { leerCats(); S.edCats.push({ o: '', n: 'Nueva categoría', grupo: 'discrecional', subs: [], abierta: true }); vAjustes(); },
+  'ec-del': b => {
+    leerCats(); const x = S.edCats[Number(b.dataset.i)];
+    const n = x.o ? S.d.movs.filter(m => m.tipo === 'gasto' && m.categoria === x.o).length : 0;
+    if (n) { toast('La usan ' + n + ' movimientos: renombrala en lugar de quitarla'); return; }
+    S.edCats.splice(Number(b.dataset.i), 1); vAjustes();
+  },
+  'cats-guardar': async () => {
+    leerCats(); const E = S.edCats;
+    const nombres = E.map(x => String(x.n).trim()).filter(Boolean);
+    if (new Set(nombres.map(v => v.toLowerCase())).size !== nombres.length) { toast('Hay categorías con el mismo nombre'); return; }
+    if (E.some(x => String(x.n).trim() && !x.subs.some(t => String(t).trim()))) { toast('Cada categoría necesita al menos una subcategoría'); return; }
+    const ren = E.filter(x => x.o && String(x.n).trim() && x.o !== String(x.n).trim()).map(x => ({ o: x.o, v: String(x.n).trim() }));
+    const nuevas = gastosDeEditor(E, cfg().gastos);
+    cfg().gastos = nuevas; S.edCats = null; store.set('data', S.d);
+    try {
+      await api('saveConfig', 'gastos', nuevas);
+      if (ren.length) {
+        const r = Object.assign({}, cfg().reglas); let chR = false;
+        for (const k in r) { const x = ren.find(z => z.o === r[k][0]); if (x) { r[k] = [x.v, r[k][1]]; chR = true; } }
+        if (chR) { cfg().reglas = r; api('saveConfig', 'reglas', r).catch(() => {}); }
+        let chF = false; S.d.fijos.forEach(f => { const x = ren.find(z => z.o === f.categoria); if (x && f.tipo === 'gasto') { f.categoria = x.v; chF = true; } });
+        if (chF) api('saveFijos', S.d.fijos).catch(() => {});
+        const cambios = S.d.movs.filter(m => m.tipo === 'gasto' && ren.some(z => z.o === m.categoria)).map(m => Object.assign({}, m, { categoria: ren.find(z => z.o === m.categoria).v }));
+        if (cambios.length) { await guardarMovs(cambios, 'Categorías guardadas: ' + cambios.length + ' movimientos actualizados'); return; }
+      }
+      toast('Categorías guardadas');
+    } catch (e) { toast('No se pudo guardar: ' + e.message); }
     render();
   },
   'ed-del': b => { leerEd(); S.ed[b.dataset.k].splice(Number(b.dataset.i), 1); vAjustes(); },
@@ -935,6 +1085,7 @@ const ACT = {
         const rm = renM.find(x => x.o === m.metodo), rt = renT.find(x => m.origen === 'resumen:' + x.o);
         if (rm || rt) cambios.push(Object.assign({}, m, rm ? { metodo: rm.v } : {}, rt ? { origen: 'resumen:' + rt.v } : {}));
       }
+      if (renM.length && S.d.fijos.some(f => renM.some(x => x.o === f.metodo))) { S.d.fijos.forEach(f => { const x = renM.find(z => z.o === f.metodo); if (x) f.metodo = x.v; }); api('saveFijos', S.d.fijos).catch(() => {}); }
       if (renT.length) for (const ym in S.d.meses) { const ck = S.d.meses[ym].checklist || {}; let ch = false; for (const x of renT) if (ck['tj:' + x.o] != null) { ck['tj:' + x.o.replace(x.o, x.v)] = ck['tj:' + x.o]; delete ck['tj:' + x.o]; ch = true; } if (ch) api('saveMes', ym, S.d.meses[ym]).catch(() => {}); }
       S.ed = null;
       if (cambios.length) await guardarMovs(cambios, 'Guardado: ' + cambios.length + ' movimientos actualizados'); else { toast('Medios de pago guardados'); render(); }
@@ -982,12 +1133,29 @@ const ON = {
   'nota-mes': el => { const M = Object.assign({}, mes(S.ym)); if ((M.nota || '') === el.value) return; M.nota = el.value; guardarMes(S.ym, M); },
   'imp-file': el => { const fs = [...(el.files || [])]; if (!fs.length) return; S.imp = Object.assign(S.imp || { estado: 'inicio', tarjeta: AUTO }, { archivos: fs, texto: $('#imp-txt')?.value || '', estado: 'inicio' }); vImportar(); },
   'imp-ok': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].ok = el.checked; vImportar(); },
-  'imp-gtj': el => { const g = S.imp.grupos[el.dataset.g]; g.tarjeta = el.value; armarItems(g); detectarRepetidos(); vImportar(); },
-  'imp-fut': el => { S.imp.futuras = el.checked; },
+  'imp-gtj': el => {
+    const g = S.imp.grupos[el.dataset.g], antes = g.items; g.tarjeta = el.value; armarItems(g);
+    // Conservar lo que ya corrigieron en cada renglón.
+    g.items.forEach((x, i) => { const a = antes[i]; if (a && a.descripcion === x.descripcion && a.tipo === x.tipo) Object.assign(x, { categoria: a.categoria, subcategoria: a.subcategoria, ok: a.ok, id: a.id, idf: a.idf }); });
+    detectarRepetidos(); vImportar();
+  },
+  'imp-gq': el => {
+    const g = S.imp.grupos[el.dataset.g]; g.quien = el.value;
+    const q = store.get('quienDoc', {}); q[claveDoc(g.meta)] = el.value; store.set('quienDoc', q);
+    g.items.forEach(x => { if (!x.quienFijo) x.quien = el.value; });
+    detectarRepetidos(); vImportar();
+  },
+  'imp-gusd': el => {
+    const g = S.imp.grupos[el.dataset.g], v = parseMonto(el.value); if (!(v > 0)) { vImportar(); return; }
+    g.usd = v; g.usdFuente = '';
+    g.items.forEach(x => { if (x.moneda === 'USD') x.ars = Math.round(x.monto * v * 100) / 100; });
+    detectarRepetidos(); vImportar();
+  },
+  'imp-fut': el => { S.imp.futuras = el.checked; impPersistir(); },
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
-  'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; }
+  'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.f) cerrarSheet(); });
 document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.preventDefault(); $('#drop').classList.add('over'); } });
@@ -999,4 +1167,6 @@ const cache = store.get('data', null);
 if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 'Demo' }; }
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
+// Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar });
 }
