@@ -1,0 +1,59 @@
+# Finanzas Familia — guía para Claude Code
+
+App de finanzas personales de una familia (dos personas). La usan todos los días desde dos Android. Hablá siempre en español rioplatense.
+
+## Arquitectura
+
+```
+docs/            App web instalable (PWA). HTML + CSS + JS sin dependencias ni build.
+                 Se publica sola con GitHub Pages (rama main, carpeta /docs):
+                 https://pabloscevola.github.io/finanzas-familia/
+privado/         NO está en git (.gitignore). Servidor, datos y notas personales.
+  backend/       Servidor en Google Apps Script (Code.gs) + configuración de clasp.
+  NOTAS.md       IDs, URLs, contexto de la familia, decisiones y pendientes. Leelo al empezar.
+  herramientas/  Vista previa con datos reales y prueba del servidor sin Google.
+```
+
+- **Base de datos:** una Google Sheet con estas pestañas: Movimientos, Meses, Fijos, Patrimonio, PatrimonioValores, Cotizaciones y Config. La planilla nunca se usa como interfaz.
+- **Servidor:** una app web de Apps Script que responde JSON por `doPost`. Recibe `{token, accion, args, persona}`, y la app manda el body como `text/plain` para evitar el preflight de CORS. Las acciones están en `ACCIONES` dentro de Code.gs.
+- **Claude:** el servidor llama a la API de Anthropic con `UrlFetchApp`, usando la clave guardada en la propiedad `ANTHROPIC_API_KEY`. Lo hace en `iaInterpretar` (texto o voz → movimientos), `iaLeerResumen` (PDF o imagen de un resumen → renglones) e `iaAnalizar` (análisis del mes). Los modelos se configuran en `Config.modelos`.
+- **Dólar:** sale de dolarapi.com, con caché de 1 h y una copia diaria en la pestaña Cotizaciones.
+- **App:** guarda los últimos datos en `localStorage` y escribe de forma optimista. Si el servidor falla, revierte el cambio y avisa.
+
+## Reglas
+
+1. **En el repositorio no van datos personales.** Nada de montos, nombres, IDs de planillas, URL del servidor, token ni claves. El repositorio es público porque GitHub Pages lo necesita.
+2. **Nunca escribir ni mostrar** el token de la app ni la clave de Anthropic. Si hace falta, se le pide a la persona que la pegue.
+3. Cada vez que cambies `docs/`, subí la versión de `VERSION` en app.js y el nombre del caché en sw.js, para que los celulares se actualicen.
+4. El servidor se publica con clasp: primero `clasp push` y después `clasp deploy -i <ID de implementación>`. Hay que usar **siempre el mismo ID de implementación** (está en privado/NOTAS.md) para que la URL no cambie.
+5. Los cambios en el formato de las pestañas tienen que mantener compatibilidad con los datos que ya existen. Fechas y cuotas se guardan como texto (`escribir_` les pone formato `@`).
+6. Antes de publicar, probá: `node --check` en app.js y Code.gs, la vista previa con datos reales y la prueba del servidor (ver privado/herramientas).
+
+## Diseño
+
+Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, tarjetas blancas con borde de 1px. El modo claro u oscuro es automático, con `light-dark()`. La tipografía es Inter con cifras tabulares. El verde y el rojo se usan solo para positivo y negativo. En la computadora la navegación es una barra lateral y en el celular va abajo. Los tokens están al principio de `docs/styles.css`; reutilizalos y no inventes colores nuevos.
+
+## Funciones actuales (Etapa 1)
+
+- **Carga rápida:** a mano, por voz (Web Speech API, es-AR) o con texto libre que interpreta Claude. Las cuotas se generan solas.
+- **Resúmenes:** se pueden subir varios archivos juntos y la tarjeta se detecta sola. Se controla el total, se detectan repetidos (iguales o desglosados en 2 a 4 movimientos) y se aprenden reglas de comercio → categoría.
+- **Mes:** presupuesto por categoría con semáforo, fijos para confirmar, lista de cierre, ítems para revisar y análisis con Claude.
+- **Año:** gráfico de ingresos contra gastos, ahorro acumulado y tabla por categoría. Los promedios usan solo meses cerrados que no estén excluidos.
+- **Patrimonio:** saldos por cuenta al cierre de cada mes, patrimonio neto en US$ MEP y avance del fondo de emergencia (meta en `Config.metas`).
+- **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas y exportación a CSV.
+
+## Próximas etapas
+
+- **Etapa 2 (enero):**
+  - inversiones por cuenta y por operación: compra, venta, dividendo, renta y comisión;
+  - lectura de comprobantes del broker en PDF;
+  - valuación diaria;
+  - rendimiento en US$, separando aportes de ganancias;
+  - metas de ahorro: emergencia, gastos previsibles, largo plazo y venta de un lote;
+  - alertas de liquidez y concentración.
+
+  Las cuentas y el detalle están en privado/NOTAS.md. Es diagnóstico y estructura: no se dan recomendaciones de inversión.
+- **Etapa 3:**
+  - escenarios: sin horas extras o con un salto del dólar;
+  - recordatorios;
+  - comparación interanual.
