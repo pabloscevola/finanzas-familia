@@ -255,6 +255,7 @@ textarea{min-height:80px;resize:vertical}
 .menu button:hover,.menu a:hover{background:var(--soft)}
 .empty{padding:36px 10px;text-align:center;color:var(--mut);font-size:14px}
 .claude{white-space:pre-wrap;font-size:14px;line-height:1.65;color:var(--ink2)}
+.ficha{font-size:14px;line-height:1.6;color:var(--ink2)}.ficha h3{font-size:14px;color:var(--ink);margin:14px 0 4px}.ficha h3:first-child{margin-top:0}.ficha p{margin:0 0 8px}.ficha ul{margin:0 0 8px;padding-left:18px}.ficha sup a{color:var(--acc);text-decoration:none;padding:0 1px}.ficha details a{color:var(--acc)}
 
 /* Conexión inicial */
 .setup{max-width:460px;margin:8vh auto;padding:0 16px}

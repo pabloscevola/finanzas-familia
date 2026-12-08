@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.21.0';
+const VERSION = '1.22.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1178,7 +1178,7 @@ function vPatrimonio() {
 // Las tenencias se calculan, no se guardan. Cuentas "por operaciones": con el libro de Operaciones (el efectivo de la
 // cuenta son los activos ARS y USD). Cuentas "por saldos": con los saldos de cada activo al cierre del mes.
 // Es diagnóstico: la app mide y ordena; no recomienda qué comprar ni vender.
-const invDe = d => d.inv || (d.inv = { cuentas: [], activos: [], ops: [], saldos: [], precios: {}, seguimiento: [], diario: [] });
+const invDe = d => d.inv || (d.inv = { cuentas: [], activos: [], ops: [], saldos: [], precios: {}, seguimiento: [], diario: [], fichas: [] });
 const INV = () => invDe(S.d);
 const invDesde = () => cfg().inversiones?.desde || '';
 const CLASES = [['cedear', 'Cedear'], ['accion', 'Acción argentina'], ['bono', 'Bono'], ['on', 'Obligación negociable'], ['letra', 'Letra'], ['fci', 'FCI'], ['pf', 'Plazo fijo'], ['caucion', 'Caución'], ['cripto', 'Cripto'], ['stable', 'Stablecoin'], ['otro', 'Otro']];
@@ -2182,7 +2182,7 @@ function analisisDetalle(el, A) {
   const base = usaSub ? sv : D.serie || [], serie = tf === 'D' ? base : agruparVelas(base, tf);
   const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
   const esBono = ['bono', 'on', 'letra'].includes(a.clase) || !!familiaSob(A.id);
-  if (serie.length < 2) { el.innerHTML = h + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p></div>${esBono ? bonoCard(A.id, a) : ''}${a.clase === 'cedear' ? fundCard(A.id, a, D) : ''}</div><div>${alertasActivoHtml(A.id)}${segHtml(A.id, seg)}</div></div>`; return; }
+  if (serie.length < 2) { el.innerHTML = h + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p></div>${esBono ? bonoCard(A.id, a) : ''}${a.clase === 'cedear' ? fundCard(A.id, a, D) : ''}</div><div>${fichaCard(A.id)}${alertasActivoHtml(A.id)}${segHtml(A.id, seg)}</div></div>`; return; }
   if (!RANGOS_TF[tf].includes(A.rango)) A.rango = RANGO_DEF[tf];
   const R = indicadores(serie, UN[1]), B = a.clase === 'cedear' ? brechaCedear(D.serie || [], D.sub, Number(a.ratio)) : null, X = extrasGrafico(R, A, A.id);
   if (!panelOk(A.panel, R)) A.panel = 'rsi';
@@ -2219,7 +2219,7 @@ function analisisDetalle(el, A) {
   const v3 = (...xs) => xs.map(fmtP).join(' / '), ent = x => x == null ? '—' : numS(x, 0), falta = '<span class="small mut">falta máximo y mínimo</span>', sh = (a, b) => `${a}<div class="small mut">${b}</div>`;
   const desde = arr => { let j = u; while (j > 0 && arr[j - 1] === arr[u]) j--; return j > 0 && arr[j - 1] != null ? ' desde el ' + fechaNum(R.F[j]) : ''; };
   const O = (f, ok) => R.ohlc ? (ok ? f() : '—') : falta;
-  h += `<div class="card"><h2>Indicadores<small>${esc(fechaNum(R.ultimo.fecha))} · ${UN[2].toLowerCase()}</small></h2><table class="tbl inv">
+  h += fichaCard(A.id) + `<div class="card" style="margin-top:16px"><h2>Indicadores<small>${esc(fechaNum(R.ultimo.fecha))} · ${UN[2].toLowerCase()}</small></h2><table class="tbl inv">
     ${sec('Tendencia')}
     ${fila('Medias simples 20 / 50 / 200', v3(R.s20[u], R.s50[u], R.s200[u]))}
     ${fila('Medias exponenciales 20 / 50 / 200', v3(R.e20[u], R.e50[u], R.e200[u]))}
@@ -2395,6 +2395,80 @@ function nivelesHtml(R, X) {
       <table class="tbl inv">${['R3', 'R2', 'R1', 'P', 'S1', 'S2', 'S3'].map(k => fila(k === 'P' ? 'Pivote (P)' : k, fmtP(P[k]))).join('')}</table>` : ''}
     ${V ? `<p class="small" style="margin:12px 0 0"><b>Perfil de volumen</b> · el nivel con más volumen está en ${fmtP(V.pocP)} y el 70% del volumen se operó entre ${fmtP(V.vaLo)} y ${fmtP(V.vaHi)}. Es una aproximación: reparte el volumen de cada vela entre su máximo y su mínimo.</p>` : ''}
     <p class="small mut" style="margin:10px 0 0">Son cálculos sobre el precio que el análisis técnico usa como referencia de soportes y resistencias. No son predicciones.</p></div>`;
+}
+/* ───────── Ficha con Claude (Etapa 2b, A5): resumen descriptivo con fuentes; sin recomendaciones ───────── */
+const r5 = x => x == null || !isFinite(x) ? null : Number(Number(x).toPrecision(5));
+const pctN = x => x == null || !isFinite(x) ? null : Math.round(x * 1000) / 10;
+/** Lo que la app ya calculó de un activo, para que Claude lo resuma (técnico diario, fundamentales, bono y posición). */
+function datosFicha(id) {
+  const a = activoDe(id) || { id, nombre: id, clase: 'otro', moneda: 'USD' }, D = S.series?.[id], f = hoy();
+  const out = { activo: { id, nombre: a.nombre || id, clase: NOM_CLASE[a.clase] || a.clase, moneda: a.moneda } };
+  if (a.clase === 'cedear') Object.assign(out.activo, { accionEnEEUU: a.subyacente || a.idFuente || id, ratioCedear: Number(a.ratio) || null });
+  const p = precioEn(id, f); if (p) out.precio = { fecha: p[0], valor: r5(p[1]), moneda: a.moneda === 'USD' ? 'US$' : '$' };
+  const s = serieIndic(id);
+  if (s && s.serie.length > 30) {
+    const R = indicadores(s.serie), u = R.n - 1, c = R.C[u], v = k => r5(R[k]?.[u]);
+    out.tecnico = { de: s.sub ? 'acción en EE. UU., en US$' : 'precio local', fecha: R.ultimo.fecha, cierre: r5(c),
+      variacionPct: { dia: pctN(R.var.d), mes: pctN(R.var.m), anio: pctN(R.var.a) }, mediasSimples: { m20: v('s20'), m50: v('s50'), m200: v('s200') }, mediasExponenciales: { m20: v('e20'), m50: v('e50'), m200: v('e200') },
+      rsi14: v('rsi'), macd: v('macd'), senalMacd: v('sig'), adx14: v('adx'), masDI: v('pdi'), menosDI: v('mdi'), superTrend: R.stDir?.[u] == null ? null : R.stDir[u] > 0 ? 'en alza' : 'en baja',
+      sar: R.sarAlza?.[u] == null ? null : R.sarAlza[u] ? 'debajo del precio' : 'encima del precio', estocasticoK: v('stK'), cci20: v('cci'), williamsR: v('wr'),
+      atrPctDelPrecio: R.atr?.[u] != null ? pctN(R.atr[u] / c) : null, volatilidadAnualPct: pctN(R.vol), maximo52: r5(R.max52.v), minimo52: r5(R.min52.v), caidaDesdeMaximoPct: pctN(R.caida),
+      cruceMedias50y200: R.cruce ? { fecha: R.cruce.f, tipo: R.cruce.alcista ? 'la de 50 pasó sobre la de 200' : 'la de 50 pasó bajo la de 200' } : null, lectura: lecturaTecnica(R) };
+    if (R.ichA?.[u] != null && R.ichB?.[u] != null) out.tecnico.nubeIchimoku = c > Math.max(R.ichA[u], R.ichB[u]) ? 'por encima' : c < Math.min(R.ichA[u], R.ichB[u]) ? 'por debajo' : 'dentro';
+  }
+  if (a.clase === 'cedear') {
+    const B = D ? brechaCedear(D.serie || [], D.sub, Number(a.ratio)) : null;
+    if (B) out.brechaCedearPct = { fecha: B.f, valor: pctN(B.brecha), dolarImplicito: r5(B.ccl), mep: r5(B.mep) };
+    const F = S.fund?.[id];
+    if (F?.anual?.fin?.length) {
+      const pu = precioSub(id, a, D), M = multiplos(F, pu?.p), T = F.ttm || {};
+      out.fundamentales = { empresa: F.nombre, fuente: 'SEC (10-K y 10-Q), en US$', ultimosDoceMesesHasta: T.fin, ventas: T.ventas, gananciaNeta: T.neto, gananciaPorAccion: T.bpa, flujoOperativo: T.fco, inversionCapex: T.capex,
+        margenBrutoPct: pctN(M.mb), margenOperativoPct: pctN(M.mo), margenNetoPct: pctN(M.mn), roePct: pctN(M.roe), crecimientoVentas5AniosPct: pctN(M.cVentas), crecimientoBpa5AniosPct: pctN(M.cBpa),
+        deudaNeta: M.deudaNeta, deudaNetaSobreEbitda: r5(M.dnEbitda), precioSobreGanancia: r5(M.pe), valorEmpresaSobreEbitda: r5(M.evEbitda), precioSobreVentas: r5(M.ps), precioSobreLibros: r5(M.pb),
+        rendimientoFlujoLibrePct: pctN(M.fcfY), rendimientoDividendoPct: pctN(M.divY), capitalizacion: M.cap, ejercicios: F.anual.fin.map((fe, i) => ({ fin: fe, ventas: F.anual.ventas?.[i], neto: F.anual.neto?.[i], bpa: F.anual.bpa?.[i] })).slice(-5) };
+    }
+  }
+  const cb = condBono(id);
+  if (cb) {
+    const P = precioBono(id, cb), m = P && metricasBono(cb, P.precio, P.fecha);
+    if (m) out.bono = { moneda: cb.moneda, vencimiento: cb.venc, tirPct: pctN(m.tir), durationModificada: r5(m.durMod), paridadPct: pctN(m.paridad), valorTecnico: r5(m.vt), proximoPago: { fecha: m.prox.f, renta: r5(m.prox.renta), amortizacion: r5(m.prox.amort) } };
+  }
+  try {
+    const K = carteraDe(f.slice(0, 7)); let usd = 0, q = 0;
+    for (const x of K.filas) if (x.v) for (const i of x.v.items) if (i.id === id) { usd += i.usd || 0; q += i.q || 0; }
+    if (q) out.posicion = { cantidad: q, valorUSD: Math.round(usd), pesoEnLaCarteraPct: K.tot > 0 ? pctN(usd / K.tot) : null };
+  } catch (e) { /* sin cartera */ }
+  const seg = (INV().seguimiento || []).find(x => x.activo === id); if (seg) out.seguimiento = { horizonte: seg.horizonte, motivo: seg.motivo, nota: seg.nota };
+  const di = diarioL().filter(x => x.activo === id && !x.fSalida).map(x => ({ fechaEntrada: x.fEntrada, horizonte: x.horizonte, estrategia: x.estrategia, tesis: x.tesis }));
+  if (di.length) out.diarioAbierto = di;
+  return out;
+}
+const fichaDe = id => (INV().fichas || []).find(x => x.activo === id);
+/** Texto de la ficha: "## " son títulos, "- " viñetas y [n] enlaza la fuente n. Todo se escapa antes. */
+function fichaHtml(F) {
+  const url = {}; for (const x of F.fuentes || []) url[x.n] = x.url;
+  const enl = t => esc(t).replace(/\[(\d+)\]/g, (m, n) => url[n] ? `<sup><a href="${esc(url[n])}" target="_blank" rel="noopener noreferrer">${n}</a></sup>` : m);
+  let h = '', lista = false;
+  for (const l of String(F.texto || '').replace(/\*\*/g, '').split('\n')) {
+    const t = l.trim(); if (!t) continue;
+    const esLi = /^[-•] /.test(t);
+    if (lista && !esLi) { h += '</ul>'; lista = false; }
+    if (/^#{1,3} /.test(t)) h += `<h3>${enl(t.replace(/^#{1,3} /, ''))}</h3>`;
+    else if (esLi) { if (!lista) { h += '<ul>'; lista = true; } h += `<li>${enl(t.slice(2))}</li>`; }
+    else h += `<p>${enl(t)}</p>`;
+  }
+  if (lista) h += '</ul>';
+  const dom = u => (/^https?:\/\/(?:www\.)?([^/?#:]+)/i.exec(u) || [])[1] || '';
+  if (F.fuentes?.length) h += `<details class="small" style="margin-top:10px"><summary>Fuentes (${F.fuentes.length})</summary><ol style="margin:6px 0 0;padding-left:20px">${F.fuentes.map(x => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.titulo)}</a> <span class="mut">${esc(dom(x.url))}</span></li>`).join('')}</ol></details>`;
+  return `<div class="ficha">${h}</div>`;
+}
+function fichaCard(id) {
+  const F = fichaDe(id), dias = F?.fecha ? diasEntre(fechaLocal(F.fecha), hoy()) : null;
+  let h = `<div class="card"><h2>Ficha con Claude${F ? `<small>${esc(fechaNum(fechaLocal(F.fecha)))}${F.quien ? ' · ' + esc(F.quien) : ''}</small>` : ''}</h2>`;
+  if (F) h += (dias > 30 ? `<p class="small" style="margin-top:0">Es de hace ${dias} días: los datos y las noticias pueden haber cambiado.</p>` : '') + fichaHtml(F);
+  else h += `<p class="small mut" style="margin-top:0">Claude resume el precio, los números, las noticias recientes (con fuentes), los riesgos y los escenarios de ${esc(id)}. Describe; no recomienda comprar, vender ni mantener.</p>`;
+  if (S.d.iaLista) h += `<button class="btn sec full" style="margin-top:10px" data-act="an-ficha" data-id="${esc(id)}">${F ? 'Armar una nueva' : 'Armar la ficha'}</button>`;
+  return h + `<p class="small mut" style="margin:8px 0 0">Es información, no un consejo de inversión. Para uno personalizado hace falta un asesor matriculado en la CNV.</p></div>`;
 }
 /* Formulario de seguimiento (en la hoja de abajo). */
 function abrirSeg(id) {
@@ -3320,6 +3394,16 @@ const ACT = {
     for (const el of $$('[data-um]')) { const x = parseMonto(el.value); if (!(x > 0 && x <= 100)) { toast('Los umbrales van de 1 a 100%'); return; } u[el.dataset.um] = x / 100; }
     encolar('saveConfig', ['inversiones', Object.assign({}, cfg().inversiones, { umbrales: Object.assign({}, cfg().inversiones?.umbrales, u) })], { msg: 'Umbrales guardados' });
   },
+  'an-ficha': async b => {
+    const id = b.dataset.id, a = activoDe(id);
+    b.disabled = true; b.textContent = 'Claude está buscando noticias y armando la ficha (puede tardar un par de minutos)…';
+    try {
+      if (a?.clase === 'cedear') await cargarFund(id);
+      const r = await api('iaFichaActivo', id, datosFicha(id)), L = INV().fichas || (INV().fichas = []), i = L.findIndex(x => x.activo === r.activo);
+      if (i >= 0) L[i] = r; else L.push(r);
+      store.set('data', S.d); render();
+    } catch (e) { toast('No se pudo: ' + e.message); b.disabled = false; b.textContent = 'Armar la ficha'; }
+  },
   'inv-diag': async b => {
     const ym = b.dataset.ym, r0 = resumenInv(ym); if (!r0) { toast('Todavía no hay datos de inversiones'); return; }
     b.disabled = true; b.textContent = 'Claude está mirando la cartera…';
@@ -3584,5 +3668,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
 }
