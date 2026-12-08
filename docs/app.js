@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.9.1';
+const VERSION = '1.9.2';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -63,7 +63,7 @@ async function api(accion, ...args) {
   if (window.FF_MOCK) return window.FF_MOCK(accion, args);
   if (!S.conf?.url) throw new Error('Falta conectar la app');
   setSync('busy');
-  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), /^ia/.test(accion) ? 180000 : 45000);
+  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), /^ia/.test(accion) ? 180000 : 60000);
   try {
     let r, j;
     try {
@@ -156,7 +156,7 @@ function procesarCola() {
         } catch (e) {
           if (!e.red && ++op.intentos >= 4) op.error = e.message;
           guardarCola();
-          if (!op.error) { esperaCola = Math.min(300000, (esperaCola || 2500) * 2); timerCola = setTimeout(procesarCola, esperaCola); break; }
+          if (!op.error) { esperaCola = Math.min(60000, (esperaCola || 1500) * 2); timerCola = setTimeout(procesarCola, esperaCola); break; }
         }
       }
     } finally { procesando = null; pintarCola(); }
@@ -268,7 +268,7 @@ function vMes() {
 
   h += `<div class="grid2"><div>
   <div class="hero${neg ? ' neg' : ''}">
-    <div class="row" style="justify-content:space-between"><span class="est ${cerrado(ym) ? 'ok' : 'open'}" style="flex:none">${cerrado(ym) ? 'Mes cerrado' : 'Mes abierto'}</span><span class="small mut num" style="flex:none">${usd(t.bal / mep)}</span></div>
+    <div class="row" style="justify-content:space-between"><span class="est ${cerrado(ym) ? 'ok' : 'open'}" style="flex:none">${cerrado(ym) ? 'Mes cerrado' : 'Mes abierto'}${S.cola.some(o => o.accion === 'patchMes' && o.args[0] === ym) ? ' · sin subir todavía' : ''}</span><span class="small mut num" style="flex:none">${usd(t.bal / mep)}</span></div>
     <div class="lbl0">${neg ? 'Déficit del mes' : 'Ahorro del mes'}</div>
     <div class="big num">${ars(t.bal)}</div>
     <div class="lbl"><span class="delta ${t.bal >= 0 ? 'up' : 'down'}">${pct(t.tasa)}</span><span>de los ingresos</span>${promGas ? `<span>· gastos</span><span class="delta ${t.gas <= promGas ? 'up' : 'down'}">${t.gas >= promGas ? '+' : '−'}${pct(Math.abs(t.gas / promGas - 1))}</span><span>vs. promedio</span>` : ''}</div>
@@ -1342,10 +1342,19 @@ document.addEventListener('visibilitychange', () => {
   if (Date.now() - S.cargadoEn > 60000) cargar(true); else if (S.cola.length) procesarCola();
 });
 window.addEventListener?.('online', () => { if (S.d) cargar(true); });
+// Con la app abierta: cada 20 s pregunta al servidor si hubo cambios (consulta liviana) y, si los hubo, baja todo.
+// Así lo que carga o cierra el otro celular aparece solo, sin tener que salir y volver a entrar.
+async function revisarCambios() {
+  if (document.visibilityState !== 'visible' || !S.conf?.url || !S.d || procesando || S.cargando || S.imp?.estado === 'leyendo') return;
+  if (document.activeElement?.matches?.('input, textarea, select')) return; // no refrescar mientras escriben
+  if (S.cola.length) { procesarCola(); return; }
+  try { const n = await api('cambio'); if (n && n !== S.d.cambio) { S.cargando = true; try { await cargar(true); } finally { S.cargando = false; } } } catch (e) {}
+}
+if (!window.FF_PRUEBAS) setInterval(revisarCambios, 20000);
 const cache = store.get('data', null);
 if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 'Demo' }; }
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar });
 }
