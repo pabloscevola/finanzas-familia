@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -419,6 +419,21 @@ async function interpretar() {
 
 /* ───────── Vista: Resúmenes (importar, varios archivos) ───────── */
 const AUTO = 'Detectar automáticamente';
+const NO_IMPORTA = { pago: 'Pago del resumen anterior: no se importa', ajuste: 'Movimiento interno de la tarjeta: no se importa' };
+const importable = x => !NO_IMPORTA[x.clase];
+const usd2 = n => (n < 0 ? '−' : '') + 'US$ ' + Math.abs(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Control del resumen, en cada moneda por separado: saldo anterior + cargos − créditos = total a pagar. */
+function controlResumen(g) {
+  const r = g.meta;
+  if (r.saldoAnteriorARS === undefined && r.saldoAnteriorUSD === undefined) return null;
+  if (!(r.totalARS || r.totalUSD || r.saldoAnteriorARS || r.saldoAnteriorUSD)) return null;
+  const s = { ARS: Number(r.saldoAnteriorARS) || 0, USD: Number(r.saldoAnteriorUSD) || 0 };
+  for (const x of g.items) s[x.moneda === 'USD' ? 'USD' : 'ARS'] += (x.sentido === 'credito' ? -1 : 1) * x.monto;
+  const dARS = s.ARS - (Number(r.totalARS) || 0), dUSD = s.USD - (Number(r.totalUSD) || 0);
+  const ok = Math.abs(dARS) < 2 && Math.abs(dUSD) < 0.05;
+  const txt = [Math.abs(dARS) >= 2 ? (dARS < 0 ? 'faltan $ ' : 'sobran $ ') + corto(Math.abs(dARS)) : '', Math.abs(dUSD) >= 0.05 ? (dUSD < 0 ? 'faltan ' : 'sobran ') + usd2(Math.abs(dUSD)) : ''].filter(Boolean).join(' · ');
+  return { ok, txt };
+}
 function fuentes() { return cfg().tarjetas.concat(['Mercado Pago (extracto)', 'Cuenta bancaria (extracto)']); }
 function vImportar() {
   const I = S.imp;
@@ -447,7 +462,7 @@ function vImportar() {
       <p class="small mut">Lo que corrijan se aprende: la próxima vez el mismo comercio va solo a esa categoría.</p></div></div>`;
   } else {
     const todos = I.grupos.flatMap(g => g.items);
-    const sel = todos.filter(x => x.ok && x.clase !== 'pago');
+    const sel = todos.filter(x => x.ok && importable(x));
     const sum = sel.reduce((a, x) => a + (x.tipo === 'ingreso' || x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
     const nDup = todos.filter(x => /^ya cargado/.test(x.flag || '')).length;
     h += `<div class="card"><h2>Revisión<small>${I.grupos.length} ${I.grupos.length === 1 ? 'resumen' : 'resúmenes'} · ${todos.length} renglones</small></h2>
@@ -455,17 +470,18 @@ function vImportar() {
       ${nDup ? `<div class="alert info"><div><b>${nDup} renglones ya estaban cargados</b> (iguales o desglosados en varios movimientos). Quedan sin tildar para no contarlos dos veces; revisalos igual.</div></div>` : ''}
       <div class="chk"><input type="checkbox" id="imp-fut" data-on="imp-fut" ${I.futuras ? 'checked' : ''}><label for="imp-fut">Crear las cuotas futuras de las compras en cuotas<span class="hint">Se proyectan el 1° de cada mes; si después vienen en el resumen se detectan como ya cargadas</span></label></div></div>`;
     I.grupos.forEach((g, gi) => {
-      const consumos = g.items.filter(x => x.clase !== 'pago').reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
-      const totRes = (g.meta.totalARS || 0) + (g.meta.totalUSD || 0) * I.usd;
-      const okTot = totRes && Math.abs(consumos - totRes) < totRes * 0.01 + 100;
+      const consumos = g.items.filter(importable).reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
+      const ctl = controlResumen(g), acl = String((g.meta.control && g.meta.control.aclaracion) || '').trim();
+      const totTxt = ctl ? (g.meta.totalARS < 0 ? '−' : '') + corto(Math.abs(g.meta.totalARS || 0)) + (g.meta.totalUSD ? ' · ' + usd2(g.meta.totalUSD) : '') : '';
       h += `<div class="card"><h2 style="flex-wrap:wrap">${esc(g.nombre)}<small>${g.meta.cierre ? 'cierre ' + esc(g.meta.cierre) : ''}</small></h2>
         <div class="row" style="margin:-4px 0 10px"><select data-on="imp-gtj" data-g="${gi}" aria-label="Tarjeta">${fuentes().map(x => `<option ${x === g.tarjeta ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
         <div class="stat"><div><b>${g.items.length}</b><span>renglones</span></div><div><b class="num">${corto(consumos)}</b><span>consumos e impuestos</span></div>
-        ${totRes ? `<div><b class="num">${corto(totRes)}</b><span>total del resumen</span></div><div><b class="${okTot ? 'ok' : 'ko'}">${okTot ? '✓ coincide' : corto(consumos - totRes)}</b><span>${okTot ? 'control del total' : 'diferencia: revisar'}</span></div>` : ''}</div>
+        ${ctl ? `<div><b class="num">${totTxt}</b><span>total a pagar</span></div><div><b class="${ctl.ok ? 'ok' : 'ko'}">${ctl.ok ? '✓ cierra' : esc(ctl.txt)}</b><span>${ctl.ok ? 'control del resumen' : 'no cierra: revisar'}</span></div>` : ''}</div>
+        ${acl ? `<div class="alert ${ctl && !ctl.ok ? '' : 'info'}" style="margin:0 0 12px"><div>${esc(acl)}</div></div>` : ctl && !ctl.ok ? '<div class="alert" style="margin:0 0 12px"><div>Lo leído no coincide con el total a pagar. Compará con el PDF: puede faltar o sobrar un renglón.</div></div>' : ''}
         <div>${g.items.map((x, i) => `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-g="${gi}" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
           <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}</div>${x.flag ? `<span class="tag ${/^ya cargado/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
-          <div class="r num"><b>${x.clase === 'reintegro' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
-          ${x.clase === 'pago' ? '<div class="sel mut small">Pago del resumen anterior: no se importa</div>' : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
+          <div class="r num"><b>${x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
+          ${NO_IMPORTA[x.clase] ? `<div class="sel mut small">${NO_IMPORTA[x.clase]}</div>` : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
             <select data-on="imp-sub" data-g="${gi}" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>`).join('')}</div></div>`;
     });
     h += `<div class="row" style="margin-top:16px"><button class="btn" data-act="imp-guardar">Guardar ${sel.length} movimientos · ${ars(sum)}</button><button class="btn sec" data-act="imp-cancelar">Descartar</button></div>`;
@@ -514,13 +530,15 @@ function armarItems(g) {
     const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
     if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? 'Otros Ingresos' : 'Servicios e Impuestos'; sub = ''; }
     if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
-    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase: x.clase || 'consumo', tipo, categoria: cat, subcategoria: sub, catIA: cat, quien, metodo, ok: x.clase !== 'pago' };
+    const clase = x.clase || 'consumo';
+    const sentido = x.sentido === 'credito' || x.sentido === 'cargo' ? x.sentido : clase === 'pago' || clase === 'reintegro' ? 'credito' : 'cargo';
+    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, quien, metodo, ok: !NO_IMPORTA[clase] };
   });
 }
 function detectarRepetidos() {
   const todos = S.imp.grupos.flatMap(g => g.items), usados = new Set();
   const dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
-  for (const it of todos) { if (/^ya cargado|mes cerrado/.test(it.flag || '')) { it.flag = ''; it.ok = it.clase !== 'pago'; } }
+  for (const it of todos) { if (/^ya cargado|mes cerrado/.test(it.flag || '')) { it.flag = ''; it.ok = importable(it); } }
   // 1) Iguales a un movimiento ya cargado (mismo monto, ±4 días)
   for (const it of todos) {
     const dup = S.d.movs.find(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && Math.abs(m.monto - it.ars) < 1 && dias(m.fecha, it.fecha) <= 4);
@@ -528,7 +546,7 @@ function detectarRepetidos() {
   }
   // 2) Ya cargados desglosados: 2 a 4 filas del mismo día y persona que suman exacto
   for (const it of todos) {
-    if (it.flag || it.clase === 'pago') continue;
+    if (it.flag || !importable(it)) continue;
     const cand = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && m.quien === it.quien && m.monto < it.ars && dias(m.fecha, it.fecha) <= 1).slice(0, 16);
     let hallado = null;
     const buscar = (desde, suma, sel) => {
@@ -569,19 +587,22 @@ async function impLeer() {
 async function impGuardar() {
   const I = S.imp;
   const lista = [], reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
-  for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && x.clase !== 'pago')) {
+  const cuotasFut = [];
+  for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && importable(x))) {
     const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '' };
     lista.push(m);
-    if (I.futuras && x.cuota) {
-      const [k, n] = x.cuota.split('/').map(Number);
-      for (let c = k + 1; c <= n; c++) {
-        const ym = ymAdd(x.fecha.slice(0, 7), c - k);
-        if (!S.d.movs.some(o => o.fecha.startsWith(ym) && Math.abs(o.monto - x.ars) < 1 && o.cuota === c + '/' + n))
-          lista.push(Object.assign({}, m, { fecha: ym + '-01', cuota: c + '/' + n, origen: 'cuotas' }));
-      }
-    }
+    if (I.futuras && x.cuota) cuotasFut.push(m);
     const key = normTxt(x.descripcion).replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
     if (key && x.categoria !== x.catIA) { reglas[key] = [x.categoria, x.subcategoria]; aprendidas++; }
+  }
+  // Cuotas futuras: después de todos los renglones, para no duplicar una cuota que ya viene en otro resumen del mismo lote.
+  const yaEsta = (ym, cuota, monto) => S.d.movs.concat(lista).some(o => o.fecha.startsWith(ym) && Math.abs(o.monto - monto) < 1 && o.cuota === cuota);
+  for (const m of cuotasFut) {
+    const [k, n] = m.cuota.split('/').map(Number);
+    for (let c = k + 1; c <= n; c++) {
+      const ym = ymAdd(m.fecha.slice(0, 7), c - k);
+      if (!yaEsta(ym, c + '/' + n, m.monto)) lista.push(Object.assign({}, m, { fecha: ym + '-01', cuota: c + '/' + n, origen: 'cuotas' }));
+    }
   }
   if (!lista.length) { toast('No hay nada seleccionado'); return; }
   const grupos = I.grupos;
@@ -677,6 +698,16 @@ function vPatrimonio() {
 }
 
 /* ───────── Vista: Ajustes ───────── */
+const TAREAS_IA = [['carga', 'Carga rápida (voz o texto)'], ['resumenes', 'Lectura de resúmenes'], ['analisis', 'Análisis del mes']];
+const MODELOS_IA = [['claude-haiku-5-5', 'Haiku 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-opus-5-5', 'Opus 5.5']];
+const ESFUERZOS_IA = [['low', 'Bajo'], ['medium', 'Medio'], ['high', 'Alto']];
+function iaCard() {
+  const md = cfg().modelos || {};
+  const sel = (lista, v, attr, t) => `<select ${attr}="${t}" aria-label="${attr === 'data-ia-m' ? 'Modelo' : 'Esfuerzo'}">${lista.map(([k, n]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+  return `<div class="card"><h2>Claude</h2><p class="small mut" style="margin-top:0">Qué modelo usa cada tarea. Opus es el más preciso; tarda y cuesta un poco más. Haiku es el más rápido y barato. Más esfuerzo: piensa más antes de contestar.</p>
+    ${TAREAS_IA.map(([t, n]) => `<label class="f">${n}</label><div class="row">${sel(MODELOS_IA, md[t]?.modelo, 'data-ia-m', t)}${sel(ESFUERZOS_IA, md[t]?.esfuerzo, 'data-ia-e', t)}</div>`).join('')}
+    <button class="btn full" style="margin-top:12px" data-act="ia-guardar">Guardar</button></div>`;
+}
 function vAjustes() {
   const c = cfg(), tc = S.d.tc;
   let h = `<div class="grid2"><div>
@@ -692,6 +723,7 @@ function vAjustes() {
       <input type="text" inputmode="decimal" data-fijo="${i}" data-k="monto" value="${esc(montoTxt(f.monto))}"><button class="ibtn" data-act="fijo-del" data-i="${i}" aria-label="Quitar">✕</button></div>`).join('')}
     <div class="row" style="margin-top:12px"><button class="btn" data-act="fijos-guardar">Guardar fijos</button><button class="btn sec" data-act="fijo-nuevo">Agregar desde un formulario</button></div></div>
   ${mediosCard()}
+  ${iaCard()}
   <div class="card"><h2>Listas</h2>
     <label class="f">Etiquetas “para” (separadas por coma)</label><input type="text" id="aj-et" value="${esc(c.etiquetas.join(', '))}">
     <label class="f">Categorías de gasto (Categoría | grupo | sub1, sub2…)</label><textarea id="aj-cg" style="min-height:180px;font-size:14px">${esc(c.gastos.map(g => g.n + ' | ' + g.grupo + ' | ' + g.subs.join(', ')).join('\n'))}</textarea>
@@ -825,6 +857,12 @@ const ACT = {
       S.view = p ? 'mes' : 'ajustes'; render(); toast(p ? '¡Conectado, ' + p + '!' : 'Conectado. Elegí quién sos en “Este celular”');
     }
     catch (e) { $('#su-msg').textContent = 'No se pudo conectar: ' + e.message; }
+  },
+  'ia-guardar': () => {
+    const md = Object.assign({}, cfg().modelos);
+    TAREAS_IA.forEach(([t]) => { md[t] = { modelo: $(`[data-ia-m="${t}"]`).value, esfuerzo: $(`[data-ia-e="${t}"]`).value }; });
+    cfg().modelos = md; store.set('data', S.d);
+    api('saveConfig', 'modelos', md).then(() => toast('Guardado'), e => toast(e.message));
   },
   'presu-guardar': () => { $$('[data-presu]').forEach(i => { const g = catG(i.dataset.presu); if (g) g.presu = parseMonto(i.value); }); api('saveConfig', 'gastos', cfg().gastos).then(() => toast('Presupuesto guardado'), e => toast(e.message)); render(); },
   'fijo-del': b => { S.d.fijos.splice(Number(b.dataset.i), 1); vAjustes(); toast('Quitado: tocá “Guardar fijos” para confirmar'); },

@@ -16,7 +16,7 @@ privado/         NO está en git (.gitignore). Servidor, datos y notas personale
 
 - **Base de datos:** una Google Sheet con estas pestañas: Movimientos, Meses, Fijos, Patrimonio, PatrimonioValores, Cotizaciones y Config. La planilla nunca se usa como interfaz.
 - **Servidor:** una app web de Apps Script que responde JSON por `doPost`. Recibe `{token, accion, args, persona}`, y la app manda el body como `text/plain` para evitar el preflight de CORS. Las acciones están en `ACCIONES` dentro de Code.gs.
-- **Claude:** el servidor llama a la API de Anthropic con `UrlFetchApp`, usando la clave guardada en la propiedad `ANTHROPIC_API_KEY`. Lo hace en `iaInterpretar` (texto o voz → movimientos), `iaLeerResumen` (PDF o imagen de un resumen → renglones) e `iaAnalizar` (análisis del mes). Los modelos se configuran en `Config.modelos`.
+- **Claude:** el servidor llama a la API de Anthropic con `UrlFetchApp`, usando la clave guardada en la propiedad `ANTHROPIC_API_KEY`. Lo hace en `iaInterpretar` (texto o voz → movimientos), `iaLeerResumen` (PDF o imagen de un resumen → renglones) e `iaAnalizar` (análisis del mes). El modelo y el esfuerzo de cada tarea (carga, resúmenes, análisis y, para la Etapa 2, inversiones) se guardan en `Config.modelos`, se editan en Ajustes y tienen valores por defecto en `MODELOS_DEF`.
 - **Dólar:** sale de dolarapi.com, con caché de 1 h y una copia diaria en la pestaña Cotizaciones.
 - **App:** guarda los últimos datos en `localStorage` y escribe de forma optimista. Si el servidor falla, revierte el cambio y avisa.
 
@@ -36,11 +36,11 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
 ## Funciones actuales (Etapa 1)
 
 - **Carga rápida:** a mano, por voz (Web Speech API, es-AR) o con texto libre que interpreta Claude. Las cuotas se generan solas.
-- **Resúmenes:** se pueden subir varios archivos juntos y la tarjeta se detecta sola. Se controla el total, se detectan repetidos (iguales o desglosados en 2 a 4 movimientos) y se aprenden reglas de comercio → categoría.
+- **Resúmenes:** se pueden subir varios archivos juntos y la tarjeta se detecta sola. Se controla que cierre cada resumen (saldo anterior + cargos − créditos = total, en pesos y en dólares por separado) con una aclaración de Claude cuando hace falta, se detectan repetidos (iguales o desglosados en 2 a 4 movimientos) y se aprenden reglas de comercio → categoría.
 - **Mes:** presupuesto por categoría con semáforo, fijos para confirmar, lista de cierre, ítems para revisar y análisis con Claude.
 - **Año:** gráfico de ingresos contra gastos, ahorro acumulado y tabla por categoría. Los promedios usan solo meses cerrados que no estén excluidos.
 - **Patrimonio:** saldos por cuenta al cierre de cada mes, patrimonio neto en US$ MEP y avance del fondo de emergencia (meta en `Config.metas`).
-- **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas y exportación a CSV.
+- **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas, modelo de Claude por tarea y exportación a CSV.
 
 ## Próximas etapas
 
