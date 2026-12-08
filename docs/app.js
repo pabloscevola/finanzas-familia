@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -149,26 +149,27 @@ function vMes() {
 
   let h = '';
   if (abiertosAntes.length) h += `<div class="alert"><div><b>${abiertosAntes.length === 1 ? 'Falta cerrar ' : 'Faltan cerrar '}${abiertosAntes.reverse().map(ymNom).join(', ')}.</b> Hasta que se cierren no entran en los promedios.</div><button class="btn sec" data-act="ir-mes" data-ym="${abiertosAntes[0]}">Ir</button></div>`;
-  if (M.nota) h += `<div class="alert" style="background:var(--soft);color:var(--ink)"><div>${esc(M.nota)}</div></div>`;
+  if (M.nota) h += `<div class="alert info"><div>${esc(M.nota)}</div></div>`;
 
   h += `<div class="grid2"><div>
   <div class="hero${neg ? ' neg' : ''}">
-    <span class="est">${cerrado(ym) ? '✓ Mes cerrado' : '● Mes abierto'}</span>
+    <div class="row" style="justify-content:space-between"><span class="est ${cerrado(ym) ? 'ok' : 'open'}" style="flex:none">${cerrado(ym) ? 'Mes cerrado' : 'Mes abierto'}</span><span class="small mut num" style="flex:none">${usd(t.bal / mep)}</span></div>
+    <div class="lbl0">${neg ? 'Déficit del mes' : 'Ahorro del mes'}</div>
     <div class="big num">${ars(t.bal)}</div>
-    <div class="lbl">${neg ? 'Déficit del mes' : 'Ahorro del mes'} · ${pct(t.tasa)} de los ingresos · ${usd(t.bal / mep)}</div>
+    <div class="lbl"><span class="delta ${t.bal >= 0 ? 'up' : 'down'}">${pct(t.tasa)}</span><span>de los ingresos</span>${promGas ? `<span>· gastos</span><span class="delta ${t.gas <= promGas ? 'up' : 'down'}">${t.gas >= promGas ? '+' : '−'}${pct(Math.abs(t.gas / promGas - 1))}</span><span>vs. promedio</span>` : ''}</div>
     <div class="flow">
       <div class="bar">
-        <i style="width:${t.ess / base * 100}%;background:#fff"></i>
-        <i style="width:${t.dis / base * 100}%;background:#ffd6e0"></i>
-        <i style="width:${t.otr / base * 100}%;background:#9be7c6"></i>
-        <i style="width:${Math.max(0, t.bal) / base * 100}%;background:rgba(0,0,0,.28)"></i>
+        <i style="width:${t.ess / base * 100}%;background:var(--c-ess)"></i>
+        <i style="width:${t.dis / base * 100}%;background:var(--c-dis)"></i>
+        <i style="width:${t.otr / base * 100}%;background:var(--c-otr)"></i>
+        <i style="width:${Math.max(0, t.bal) / base * 100}%;background:var(--c-aho)"></i>
       </div>
-      <div class="leg"><span style="--c:#fff">Esenciales ${corto(t.ess)}</span><span style="--c:#ffd6e0">Discrecionales ${corto(t.dis)}</span>${t.otr ? `<span style="--c:#9be7c6">Otros ${corto(t.otr)}</span>` : ''}<span style="--c:rgba(0,0,0,.28)">Ahorro ${corto(Math.max(0, t.bal))}</span></div>
+      <div class="leg"><span style="--c:var(--c-ess)">Esenciales ${corto(t.ess)}</span><span style="--c:var(--c-dis)">Discrecionales ${corto(t.dis)}</span>${t.otr ? `<span style="--c:var(--c-otr)">Otros ${corto(t.otr)}</span>` : ''}<span style="--c:var(--c-aho)">Ahorro ${corto(Math.max(0, t.bal))}</span></div>
     </div>
     <div class="kpis">
-      <div><b class="num">${corto(t.ing)}</b><span>Ingresos</span></div>
-      <div><b class="num">${corto(t.gas)}</b><span>Gastos</span></div>
-      <div><b class="num">${promGas ? (t.gas >= promGas ? '+' : '−') + pct(Math.abs(t.gas / promGas - 1)) : '—'}</b><span>vs. promedio${comp.length ? ' (' + comp.length + ' m)' : ''}</span></div>
+      <div><span>Ingresos</span><b>${corto(t.ing)}</b></div>
+      <div><span>Gastos</span><b>${corto(t.gas)}</b></div>
+      <div><span>Prom. gastos${comp.length ? ' · ' + comp.length + ' m' : ''}</span><b>${promGas ? corto(promGas) : '—'}</b></div>
     </div>
   </div>
   <div class="card" style="margin-top:16px"><h2>Presupuesto<small>${esHoy ? 'línea = ritmo del mes' : ''}</small></h2>${presupuesto(ym, comp, ritmo)}</div>
@@ -269,22 +270,25 @@ function vMovs() {
       <button class="chip em ${F.alcance === 'mes' ? 'on' : ''}" data-act="falc" data-v="mes">${esc(ymCorto(S.ym))}</button>
       <button class="chip em ${F.alcance === 'anio' ? 'on' : ''}" data-act="falc" data-v="anio">Año ${S.ym.slice(0, 4)}</button></div></div></div>`;
   if (!lista.length) h += `<div class="empty">No hay movimientos con estos filtros.</div>`;
-  let dia = '', n = 0;
+  let dia = '', n = 0, abierto = false;
   for (const m of lista) {
-    if (n++ >= S.verMas) { h += `<button class="btn sec full" data-act="ver-mas">Ver más (${lista.length - S.verMas})</button>`; break; }
+    if (n++ >= S.verMas) { if (abierto) { h += '</div>'; abierto = false; } h += `<button class="btn sec full" style="margin-top:12px" data-act="ver-mas">Ver más (${lista.length - S.verMas})</button>`; break; }
     if (m.fecha !== dia) {
+      if (abierto) h += '</div>';
       dia = m.fecha;
       const sd = lista.filter(x => x.fecha === dia && x.tipo === 'gasto').reduce((a, x) => a + x.monto, 0);
-      h += `<div class="day"><span style="text-transform:capitalize">${esc(fechaLarga(dia))}</span><span class="num">${sd ? ars(-sd) : ''}</span></div>`;
+      h += `<div class="day"><span>${esc(fechaLarga(dia))}</span><span class="num">${sd ? ars(-sd) : ''}</span></div><div class="lista">`;
+      abierto = true;
     }
     const g = m.tipo === 'ingreso' ? 'in' : grupo(m.categoria);
     const ini = m.categoria.split(/\s+/).filter(w => w.length > 2).slice(0, 2).map(w => w[0]).join('');
     h += `<div class="mv" data-act="editar" data-id="${esc(m.id)}">
-      <span class="ic" style="${g === 'in' ? 'background:var(--em);color:#fff' : g === 'discrecional' ? 'background:var(--pk);color:var(--pkInk)' : ''}">${esc(ini)}</span>
-      <span class="t">${esc(m.nota || m.subcategoria)}${m.cuota ? `<span class="tag g">${esc(m.cuota)}</span>` : ''}${m.para ? `<span class="tag">${esc(m.para)}</span>` : ''}${m.revisar ? '<span class="tag">revisar</span>' : ''}</span>
+      <span class="ic" style="${g === 'in' ? 'background:var(--pos-soft);color:var(--pos);border-color:transparent' : g === 'discrecional' ? 'background:var(--acc-soft);color:var(--acc);border-color:transparent' : ''}">${esc(ini)}</span>
+      <span class="t">${esc(m.nota || m.subcategoria)}${m.cuota ? `<span class="tag g">${esc(m.cuota)}</span>` : ''}${m.para ? `<span class="tag">${esc(m.para)}</span>` : ''}${m.revisar ? '<span class="tag w">revisar</span>' : ''}</span>
       <span class="a num ${m.tipo === 'ingreso' ? 'in' : ''}">${m.tipo === 'ingreso' ? '+' : '−'}${ars(m.monto).replace(/^−?\$ /, '$ ')}</span>
       <span class="s">${esc(m.categoria)} · ${esc(m.metodo)} · ${esc(m.quien)}</span></div>`;
   }
+  if (abierto) h += '</div>';
   h += `<div class="sum"><span>${lista.length} movimientos</span><span class="num">+${ars(ing)} · −${ars(gas).replace('$ ', '$ ')}</span></div>`;
   $('#v-movs').innerHTML = h;
 }
@@ -553,9 +557,9 @@ function vAnio() {
   let h = `<div class="card"><h2>${yr}<small>${comp.length} meses cerrados</small></h2>
     <div class="stat"><div><b class="num">${corto(ing)}</b><span>Ingresos</span></div><div><b class="num">${corto(gas)}</b><span>Gastos</span></div>
     <div><b class="num">${corto(ing - gas)}</b><span>Ahorro · ${pct(ing ? (ing - gas) / ing : null)}</span></div><div><b class="num">${usd(usdAnio)}</b><span>Ahorro en dólares MEP</span></div>
-    ${comp.length ? `<div><b class="num">${corto(promedio(y => tot(y).gas, comp))}</b><span>Gasto mensual promedio (cerrados)</span></div>` : ''}</div>
+    ${comp.length ? `<div><b class="num">${corto(promedio(y => tot(y).gas, comp))}</b><span>Gasto promedio (meses cerrados)</span></div>` : ''}</div>
     <div class="fig" id="fig-anio" role="img" aria-label="Ingresos y gastos por mes"><svg></svg></div>
-    <div class="flow" style="margin-top:6px"><div class="leg" style="color:var(--mut)"><span style="--c:var(--em)">Ingresos</span><span style="--c:var(--ink)">Gastos</span><span style="--c:#e0457b">Ahorro acumulado</span><span style="--c:var(--line)">Barras claras: mes abierto</span></div></div></div>
+    <div class="flow" style="margin-top:6px"><div class="leg" style="color:var(--mut)"><span style="--c:var(--c-ing)">Ingresos</span><span style="--c:var(--c-gas)">Gastos</span><span style="--c:var(--c-acu)">Ahorro acumulado</span><span style="--c:var(--line)">Barras claras: mes abierto</span></div></div></div>
     <div class="card"><h2>Gastos por categoría</h2><div class="scroll"><table class="tbl ctab"><thead><tr><th>Categoría</th>${yms.map(y => `<th class="r">${ymCorto(y)}${cerrado(y) ? '' : '*'}</th>`).join('')}<th class="r">Total</th><th class="r">Prom.</th></tr></thead><tbody>
     ${cats.map(c => { const v = yms.map(y => porCat(y)[c] || 0); const pr = promedio(y => porCat(y)[c] || 0, comp);
       return `<tr><td>${esc(c)}</td>${v.map(x => `<td class="r num">${x ? corto(x) : ''}</td>`).join('')}<td class="r num"><b>${corto(v.reduce((a, b) => a + b, 0))}</b></td><td class="r num">${pr != null ? corto(pr) : ''}</td></tr>`; }).join('')}
@@ -571,15 +575,15 @@ function vAnio() {
     const min = Math.min(0, ...acum);
     const y = v => pt + (H - pt - pb) * (1 - (v - min) / (max - min));
     let g = '';
-    for (let i = 0; i <= 4; i++) { const v = min + (max - min) * i / 4; g += `<line x1="${pl}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${pl - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--mut)">${esc(corto(v).replace(' mil', 'k').replace(' M', 'M'))}</text>`; }
+    for (let i = 0; i <= 4; i++) { const v = min + (max - min) * i / 4; g += `<line x1="${pl}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line2)"/><text x="${pl - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--mut)">${esc(corto(v).replace(' mil', 'k').replace(' M', 'M'))}</text>`; }
     T.forEach((t, i) => {
       const x = pl + i * cw, bw = Math.max(3, cw * 0.32), op = cerrado(yms[i]) ? 1 : .35;
-      if (t.ing) g += `<rect x="${x + cw * .14}" y="${y(t.ing)}" width="${bw}" height="${y(0) - y(t.ing)}" rx="2" fill="var(--em)" opacity="${op}"><title>Ingresos ${esc(ars(t.ing))}</title></rect>`;
-      if (t.gas) g += `<rect x="${x + cw * .14 + bw + 2}" y="${y(t.gas)}" width="${bw}" height="${y(0) - y(t.gas)}" rx="2" fill="var(--ink)" opacity="${op}"><title>Gastos ${esc(ars(t.gas))}</title></rect>`;
+      if (t.ing) g += `<rect x="${x + cw * .14}" y="${y(t.ing)}" width="${bw}" height="${y(0) - y(t.ing)}" rx="2" fill="var(--c-ing)" opacity="${op}"><title>Ingresos ${esc(ars(t.ing))}</title></rect>`;
+      if (t.gas) g += `<rect x="${x + cw * .14 + bw + 2}" y="${y(t.gas)}" width="${bw}" height="${y(0) - y(t.gas)}" rx="2" fill="var(--c-gas)" opacity="${op}"><title>Gastos ${esc(ars(t.gas))}</title></rect>`;
       g += `<text x="${x + cw / 2}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--mut)">${esc(W < 520 ? ymCorto(yms[i])[0].toUpperCase() : ymCorto(yms[i]))}</text>`;
     });
     const last = T.reduce((a, t, i) => (t.ing || t.gas ? i : a), -1);
-    if (last >= 0) g += `<polyline fill="none" stroke="#e0457b" stroke-width="2.5" points="${acum.slice(0, last + 1).map((v, i) => `${pl + i * cw + cw / 2},${y(v)}`).join(' ')}"/>`;
+    if (last >= 0) g += `<polyline fill="none" stroke="var(--c-acu)" stroke-width="2" points="${acum.slice(0, last + 1).map((v, i) => `${pl + i * cw + cw / 2},${y(v)}`).join(' ')}"/>`;
     s.innerHTML = g;
   };
   if (window.__roAnio) window.__roAnio.disconnect();
@@ -602,9 +606,9 @@ function vPatrimonio() {
   const esen = promedio(y => tot(y).ess, comp) || 0;
   const nMeta = cfg().metas?.emergenciaMeses || 6, meta3 = esen * 3 / mep, meta6 = esen * nMeta / mep;
   const flujo = tot(ym).bal / mep;
-  let h = `<div class="grid2"><div><div class="hero"><span class="est">Patrimonio neto · ${esc(ymNom(ym))}</span>
-    <div class="big num">${usd(neto)}</div><div class="lbl">${ars(neto * mep)} al MEP ${ars(mep)}</div>
-    <div class="kpis"><div><b class="num">${usd(liq)}</b><span>Liquidez</span></div><div><b class="num">${tieneP ? (netoSinBienes - netoP >= 0 ? '+' : '−') + usd(Math.abs(netoSinBienes - netoP)).replace('US$ ', '') : '—'}</b><span>Variación sin bienes</span></div><div><b class="num">${usd(flujo)}</b><span>Ahorro del flujo</span></div></div></div>
+  let h = `<div class="grid2"><div><div class="hero"><span class="est">${esc(ymNom(ym))}</span><div class="lbl0">Patrimonio neto</div>
+    <div class="big num">${usd(neto)}</div><div class="lbl">${ars(neto * mep)} · MEP ${ars(mep)}</div>
+    <div class="kpis"><div><span>Liquidez</span><b>${usd(liq)}</b></div><div><span>Variación sin bienes</span><b>${tieneP ? (netoSinBienes - netoP >= 0 ? '+' : '−') + usd(Math.abs(netoSinBienes - netoP)).replace('US$ ', '') : '—'}</b></div><div><span>Ahorro del flujo</span><b>${usd(flujo)}</b></div></div></div>
     ${esen ? `<div class="card" style="margin-top:16px"><h2>Fondo de emergencia</h2><p class="mut" style="margin-top:0">Meta: ${nMeta} meses de gastos esenciales (${ars(esen)} por mes, promedio de los últimos meses cerrados).</p>
       <div class="brow" style="cursor:default"><span class="n">Liquidez actual</span><span class="v num">${usd(liq)} <span class="mut">/ ${usd(meta6)}</span></span><span class="track"><i class="${liq < meta3 ? 'w' : ''}" style="width:${Math.min(100, liq / (meta6 || 1) * 100)}%"></i><b style="left:${3 / nMeta * 100}%"></b></span></div>
       <p class="small mut">${liq >= meta6 ? 'Meta cumplida: lo que exceda puede ir a metas de más largo plazo.' : liq >= meta3 ? 'Cubre más de 3 meses; falta ' + usd(meta6 - liq) + ' para la meta.' : 'Por debajo de 3 meses: conviene priorizar completarlo.'}</p></div>` : ''}
@@ -655,7 +659,7 @@ function vSetup() {
   $('#cargando').classList.add('hide');
   $('#top').classList.add('hide'); $('#nav').classList.add('hide');
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-setup'));
-  $('#v-setup').innerHTML = `<div class="setup"><div class="hero"><h1>Finanzas Familia</h1><p>Conectá este celular con la base de datos de la familia. Se hace una sola vez.</p></div>
+  $('#v-setup').innerHTML = `<div class="setup"><div class="hero"><h1>Finanzas Familia</h1><p>Conectá este dispositivo con la base de datos de la familia. Se hace una sola vez.</p></div>
   <div class="card"><label class="f" for="su-url">Dirección del servidor (URL de Apps Script)</label><input id="su-url" type="text" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url || '')}">
   <label class="f" for="su-tok">Token</label><input id="su-tok" type="text" autocomplete="off" value="${esc(c.token || '')}">
   <label class="f" for="su-n">Tu nombre (como figura en la base)</label><input id="su-n" type="text" autocomplete="given-name" value="${esc(c.persona || '')}">
