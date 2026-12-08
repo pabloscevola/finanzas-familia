@@ -1,0 +1,460 @@
+/* Finanzas Familia — núcleo de cálculo compartido por la app y el servidor.
+   La app lo carga antes de app.js. El servidor (Apps Script) recibe una copia al publicar con
+   privado/herramientas/clasp-push.sh, así las alertas y los avisos dan lo mismo en los dos lados.
+   Solo cálculos: sin pantalla, sin red y sin datos. Las funciones "…De" reciben los datos tal como los arma getData().
+   Sin encadenamiento opcional ni fusión de nulos: tiene que andar igual en el navegador y en Apps Script. */
+var NUCLEO = (function () {
+'use strict';
+const pad = n => String(n).padStart(2, '0');
+const FECHA = /^\d{4}-\d{2}-\d{2}$/;
+
+/* ───────── Fechas y TIR ───────── */
+const restarDias = (f, n) => new Date(Date.UTC(+f.slice(0, 4), +f.slice(5, 7) - 1, +f.slice(8, 10) - n)).toISOString().slice(0, 10);
+const diasEntre = (a, b) => Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 864e5);
+function addMeses(f, m) { const y = +f.slice(0, 4), mo = +f.slice(5, 7) - 1 + m, d = f.slice(8, 10); return (y + Math.floor(mo / 12)) + '-' + pad(((mo % 12) + 12) % 12 + 1) + '-' + d; }
+const sigHabil = f => { let d = new Date(f + 'T12:00:00Z'); do d = new Date(d.getTime() + 864e5); while ([0, 6].includes(d.getUTCDay())); return d.toISOString().slice(0, 10); };
+/** Índice del último dato con fecha <= f (o -1). */
+const idxHasta = (F, f) => { let lo = 0, hi = F.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (F[m] <= f) { r = m; lo = m + 1; } else hi = m - 1; } return r; };
+/** TIR (XIRR) de flujos [[fecha, monto]] con signo del lado del inversor: tasa anual efectiva, o null si no hay solución. */
+function tir(cf) {
+  if (cf.length < 2 || !cf.some(c => c[1] > 0) || !cf.some(c => c[1] < 0)) return null;
+  const f0 = cf[0][0], t = cf.map(c => diasEntre(f0, c[0]) / 365), vpn = x => cf.reduce((s, c, i) => s + c[1] / Math.pow(1 + x, t[i]), 0);
+  let lo = -0.9999, hi = 1, vlo = vpn(lo), vhi = vpn(hi);
+  while (vlo * vhi > 0 && hi < 1e6) { hi *= 4; vhi = vpn(hi); }
+  if (!isFinite(vlo) || !isFinite(vhi) || vlo * vhi > 0) return null;
+  for (let k = 0; k < 200; k++) { const mid = (lo + hi) / 2, v = vpn(mid); if (Math.abs(v) < 1e-9 || hi - lo < 1e-12) return mid; if (v * vlo > 0) { lo = mid; vlo = v; } else hi = mid; }
+  return (lo + hi) / 2;
+}
+
+/* ───────── Indicadores técnicos (mismas fórmulas y parámetros por defecto que TradingView) ───────── */
+/** Media móvil simple de n ruedas (null hasta tener n datos). */
+function sma(x, n) {
+  const out = new Array(x.length).fill(null); let s = 0;
+  for (let i = 0; i < x.length; i++) { s += x[i]; if (i >= n) s -= x[i - n]; if (i >= n - 1) out[i] = s / n; }
+  return out;
+}
+/** Media móvil exponencial: arranca con la simple de los primeros n datos válidos. */
+function ema(x, n) {
+  const out = new Array(x.length).fill(null), k = 2 / (n + 1); let prev = null, cnt = 0, s = 0;
+  for (let i = 0; i < x.length; i++) {
+    if (x[i] == null) continue;
+    if (prev == null) { s += x[i]; cnt++; if (cnt === n) { prev = s / n; out[i] = prev; } continue; }
+    prev = x[i] * k + prev * (1 - k); out[i] = prev;
+  }
+  return out;
+}
+/** Media simple que respeta los huecos: null si falta algún dato de la ventana. */
+function smaN(x, n) {
+  const out = new Array(x.length).fill(null);
+  for (let i = n - 1; i < x.length; i++) { let s = 0, ok = true; for (let j = i - n + 1; j <= i; j++) { if (x[j] == null) { ok = false; break; } s += x[j]; } if (ok) out[i] = s / n; }
+  return out;
+}
+/** Media de Wilder (RMA): arranca con la simple de n datos seguidos y después (anterior × (n − 1) + dato) / n. */
+function rma(x, n) {
+  const out = new Array(x.length).fill(null); let prev = null, cnt = 0, s = 0;
+  for (let i = 0; i < x.length; i++) {
+    if (x[i] == null) { if (prev == null) { cnt = 0; s = 0; } continue; }
+    if (prev == null) { s += x[i]; cnt++; if (cnt === n) { prev = s / n; out[i] = prev; } continue; }
+    prev = (prev * (n - 1) + x[i]) / n; out[i] = prev;
+  }
+  return out;
+}
+function ventana(x, n, f) { const out = new Array(x.length).fill(null); for (let i = n - 1; i < x.length; i++) { let m = x[i]; for (let j = i - n + 1; j < i; j++) m = f(m, x[j]); out[i] = m; } return out; }
+const maxV = (x, n) => ventana(x, n, Math.max), minV = (x, n) => ventana(x, n, Math.min);
+/** Rango verdadero: el mayor entre máximo − mínimo y la distancia de cada uno al cierre anterior (la primera vela, máximo − mínimo). */
+const trueRange = (H, L, C) => C.map((_, i) => i ? Math.max(H[i] - L[i], Math.abs(H[i] - C[i - 1]), Math.abs(L[i] - C[i - 1])) : H[i] - L[i]);
+/** ADX con +DI y −DI de Wilder. */
+function dmi(H, L, C, n = 14) {
+  const N = C.length, pdm = [null], mdm = [null];
+  for (let i = 1; i < N; i++) { const up = H[i] - H[i - 1], dn = L[i - 1] - L[i]; pdm.push(up > dn && up > 0 ? up : 0); mdm.push(dn > up && dn > 0 ? dn : 0); }
+  const tr = rma(trueRange(H, L, C), n), p = rma(pdm, n), m = rma(mdm, n), pdi = new Array(N).fill(null), mdi = new Array(N).fill(null), dx = new Array(N).fill(null);
+  for (let i = 0; i < N; i++) {
+    if (!tr[i] || p[i] == null) continue;
+    pdi[i] = 100 * p[i] / tr[i]; mdi[i] = 100 * m[i] / tr[i];
+    dx[i] = 100 * Math.abs(pdi[i] - mdi[i]) / ((pdi[i] + mdi[i]) || 1);
+  }
+  return { pdi, mdi, adx: rma(dx, n) };
+}
+/** SAR parabólico (0,02; 0,02; 0,2), con el mismo arranque que TradingView. `alza`: el SAR está debajo del precio. */
+function sarParab(H, L, C, ini = 0.02, inc = 0.02, tope = 0.2) {
+  const N = C.length, sar = new Array(N).fill(null), alza = new Array(N).fill(null);
+  let res = null, mm = null, acc = null, below = null;
+  for (let i = 1; i < N; i++) {
+    let primera = false;
+    if (i === 1) { if (C[1] > C[0]) { below = true; mm = H[1]; res = L[0]; } else { below = false; mm = L[1]; res = H[0]; } primera = true; acc = ini; }
+    res = res + acc * (mm - res);
+    if (below) { if (res > L[i]) { primera = true; below = false; res = Math.max(H[i], mm); mm = L[i]; acc = ini; } }
+    else if (res < H[i]) { primera = true; below = true; res = Math.min(L[i], mm); mm = H[i]; acc = ini; }
+    if (!primera) {
+      if (below) { if (H[i] > mm) { mm = H[i]; acc = Math.min(acc + inc, tope); } }
+      else if (L[i] < mm) { mm = L[i]; acc = Math.min(acc + inc, tope); }
+    }
+    if (below) { res = Math.min(res, L[i - 1]); if (i > 1) res = Math.min(res, L[i - 2]); }
+    else { res = Math.max(res, H[i - 1]); if (i > 1) res = Math.max(res, H[i - 2]); }
+    sar[i] = res; alza[i] = below;
+  }
+  return { sar, alza };
+}
+/** SuperTrend (ATR de 10, factor 3). dir: 1 en alza (la línea va debajo del precio), −1 en baja. */
+function superTrend(H, L, C, n = 10, f = 3) {
+  const N = C.length, atr = rma(trueRange(H, L, C), n), st = new Array(N).fill(null), dir = new Array(N).fill(null);
+  let pu = null, pl = null, pst = null;
+  for (let i = 0; i < N; i++) {
+    if (atr[i] == null) continue;
+    const m = (H[i] + L[i]) / 2; let ub = m + f * atr[i], lb = m - f * atr[i], d;
+    if (pu == null) d = -1;
+    else {
+      lb = lb > pl || C[i - 1] < pl ? lb : pl;
+      ub = ub < pu || C[i - 1] > pu ? ub : pu;
+      d = pst === pu ? (C[i] > ub ? 1 : -1) : (C[i] < lb ? -1 : 1);
+    }
+    st[i] = d > 0 ? lb : ub; dir[i] = d; pu = ub; pl = lb; pst = st[i];
+  }
+  return { st, dir };
+}
+/** Ichimoku (9, 26, 52). Las Senkou van 25 velas adelante y la Chikou 25 atrás (26 contando la actual, como TradingView). */
+function ichimoku(H, L, C) {
+  const N = C.length, D = 25, don = n => { const a = maxV(H, n), b = minV(L, n); return a.map((v, i) => v == null ? null : (v + b[i]) / 2); };
+  const tenkan = don(9), kijun = don(26), b52 = don(52), ichA = new Array(N + D).fill(null), ichB = new Array(N + D).fill(null);
+  for (let i = 0; i < N; i++) { if (tenkan[i] != null && kijun[i] != null) ichA[i + D] = (tenkan[i] + kijun[i]) / 2; if (b52[i] != null) ichB[i + D] = b52[i]; }
+  return { tenkan, kijun, ichA, ichB, chik: C.map((_, i) => i + D < N ? C[i + D] : null) };
+}
+/** CCI de 20 con el precio típico (máximo + mínimo + cierre) / 3. */
+function cciCalc(H, L, C, n = 20) {
+  const tp = C.map((c, i) => (H[i] + L[i] + c) / 3), ma = smaN(tp, n);
+  return tp.map((v, i) => { if (ma[i] == null) return null; let md = 0; for (let j = i - n + 1; j <= i; j++) md += Math.abs(tp[j] - ma[i]); md /= n; return md > 0 ? (v - ma[i]) / (0.015 * md) : null; });
+}
+const obvCalc = (C, V) => { let o = 0; return C.map((c, i) => (o += i ? Math.sign(c - C[i - 1]) * (V[i] || 0) : 0)); };
+/** RSI de Wilder (n = 14). */
+function rsi(x, n = 14) {
+  const out = new Array(x.length).fill(null); let g = 0, p = 0;
+  for (let i = 1; i < x.length; i++) {
+    const d = x[i] - x[i - 1], up = Math.max(0, d), dn = Math.max(0, -d);
+    if (i <= n) { g += up; p += dn; if (i === n) { g /= n; p /= n; out[i] = p === 0 ? 100 : 100 - 100 / (1 + g / p); } continue; }
+    g = (g * (n - 1) + up) / n; p = (p * (n - 1) + dn) / n; out[i] = p === 0 ? 100 : 100 - 100 / (1 + g / p);
+  }
+  return out;
+}
+/**
+ * Indicadores técnicos de una serie [[fecha, apertura, máximo, mínimo, cierre, volumen]]: medias de 20, 50 y 200 ruedas,
+ * bandas de Bollinger (20, 2), RSI 14, MACD (12, 26, 9), variaciones, máximo y mínimo de 52 semanas, caída desde el máximo,
+ * volatilidad anualizada, volumen relativo y el último cruce de las medias de 50 y 200. Más los de la lista ampliada: medias exponenciales,
+ * ADX, SAR, SuperTrend, Ichimoku, estocástico, CCI, Williams %R y ATR (si hay máximo y mínimo) y OBV (si hay volumen).
+ * `uni`: cómo se llaman las velas en los textos (ruedas, semanas o meses).
+ */
+function indicadores(serie, uni = 'ruedas') {
+  const F = serie.map(x => x[0]), O = serie.map(x => x[1] || x[4]), C = serie.map(x => x[4]), H = serie.map(x => x[2] || x[4]), Lo = serie.map(x => x[3] || x[4]), V = serie.map(x => x[5] || 0);
+  const n = C.length, s20 = sma(C, 20), s50 = sma(C, 50), s200 = sma(C, 200);
+  const bu = [], bl = [];
+  for (let i = 0; i < n; i++) {
+    if (s20[i] == null) { bu.push(null); bl.push(null); continue; }
+    let q = 0; for (let j = i - 19; j <= i; j++) q += (C[j] - s20[i]) ** 2;
+    const sd = Math.sqrt(q / 20); bu.push(s20[i] + 2 * sd); bl.push(s20[i] - 2 * sd);
+  }
+  const e12 = ema(C, 12), e26 = ema(C, 26), macd = C.map((_, i) => e12[i] != null && e26[i] != null ? e12[i] - e26[i] : null), sig = ema(macd, 9);
+  const R = { F, O, C, H, L: Lo, V, s20, s50, s200, bu, bl, rsi: rsi(C), macd, sig, hist: macd.map((m, i) => m != null && sig[i] != null ? m - sig[i] : null), n, uni };
+  R.e20 = ema(C, 20); R.e50 = ema(C, 50); R.e200 = ema(C, 200);
+  R.ohlc = serie.some(x => x[2] !== x[3]); R.conVol = V.some(v => v > 0);
+  if (R.ohlc) {
+    R.atr = rma(trueRange(H, Lo, C), 14);
+    Object.assign(R, dmi(H, Lo, C, 14));
+    const hh = maxV(H, 14), ll = minV(Lo, 14), rango = i => hh[i] != null && hh[i] > ll[i];
+    R.stK = smaN(C.map((c, i) => rango(i) ? 100 * (c - ll[i]) / (hh[i] - ll[i]) : null), 3); R.stD = smaN(R.stK, 3);
+    R.wr = C.map((c, i) => rango(i) ? 100 * (c - hh[i]) / (hh[i] - ll[i]) : null);
+    R.cci = cciCalc(H, Lo, C, 20);
+    const P = sarParab(H, Lo, C); R.sar = P.sar; R.sarAlza = P.alza;
+    const T = superTrend(H, Lo, C, 10, 3); R.st = T.st; R.stDir = T.dir;
+    Object.assign(R, ichimoku(H, Lo, C));
+  }
+  if (R.conVol) R.obv = obvCalc(C, V);
+  if (!n) return R;
+  const u = n - 1, f = F[u], cerca = d => { const i = idxHasta(F, restarDias(f, d)); return i >= 0 && i < u ? C[i] : null; };
+  R.ultimo = { fecha: f, c: C[u] };
+  R.var = { d: n > 1 ? C[u] / C[u - 1] - 1 : null, m: cerca(30) ? C[u] / cerca(30) - 1 : null, a: cerca(365) ? C[u] / cerca(365) - 1 : null };
+  const i52 = Math.max(0, idxHasta(F, restarDias(f, 365)) + 1);
+  let mx = -Infinity, mn = Infinity, fmx = '', fmn = '';
+  for (let i = i52; i <= u; i++) { if (H[i] > mx) { mx = H[i]; fmx = F[i]; } if (Lo[i] < mn) { mn = Lo[i]; fmn = F[i]; } }
+  R.max52 = { v: mx, f: fmx }; R.min52 = { v: mn, f: fmn }; R.caida = C[u] / mx - 1;
+  const ret = []; for (let i = Math.max(1, i52); i <= u; i++) if (C[i - 1] > 0) ret.push(Math.log(C[i] / C[i - 1]));
+  if (ret.length > 20) { const m = ret.reduce((a, b) => a + b, 0) / ret.length, sd = Math.sqrt(ret.reduce((a, b) => a + (b - m) ** 2, 0) / (ret.length - 1)); R.vol = sd * Math.sqrt(ret.length * 365 / Math.max(1, diasEntre(F[Math.max(0, i52 - 1)], f))); }
+  if (V[u] && n > 21) { const pr = V.slice(u - 20, u).reduce((a, b) => a + b, 0) / 20; R.volRel = pr > 0 ? V[u] / pr : null; }
+  for (let i = u; i > 0; i--) {
+    if (s50[i] == null || s200[i] == null || s50[i - 1] == null || s200[i - 1] == null) break;
+    const a = s50[i] - s200[i], b = s50[i - 1] - s200[i - 1];
+    if (a >= 0 !== b >= 0) { R.cruce = { f: F[i], alcista: a >= 0 }; break; }
+  }
+  return R;
+}
+/** Velas de la acción en EE. UU. de un cedear: las de Yahoo o, si no hay, el cierre de data912 como vela plana. */
+const velasSub = D => D && D.sub && D.sub.velas && D.sub.velas.length ? D.sub.velas : ((D && D.sub && D.sub.serie) || []).map(([f, c]) => [f, c, c, c, c, 0]);
+
+/* ───────── Textos ───────── */
+const pct1 = x => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '−') + Math.abs(x * 100).toFixed(1).replace('.', ',') + '%';
+const numS = (x, d) => (x < 0 ? '−' : '') + Math.abs(x).toFixed(d).replace('.', ',');
+const nc = x => x === '' || x == null ? '' : String(x).replace('.', ',');
+
+/* ───────── Inversiones: efectivo y operaciones ───────── */
+const EFECTIVO = { ARS: { id: 'ARS', nombre: 'Pesos', clase: 'efectivo', moneda: 'ARS', base: 1, fuente: 'fijo' }, USD: { id: 'USD', nombre: 'Dólares', clase: 'efectivo', moneda: 'USD', base: 1, fuente: 'fijo' } };
+/** Cómo mueve una operación las tenencias de su cuenta: [[activo, cantidad], …]. */
+function efectoOp(o) {
+  const q = Number(o.cantidad) || 0, n = Number(o.neto) || 0, m = o.moneda === 'USD' ? 'USD' : 'ARS';
+  switch (o.tipo) {
+    case 'inicial': return [[o.activo, q]];
+    case 'compra': return [[o.activo, q], [m, -n]];
+    case 'venta': return [[o.activo, -q], [m, n]];
+    case 'aporte': case 'dividendo': case 'renta': case 'amortizacion': return [[m, n]];
+    case 'retiro': case 'gasto': return [[m, -n]];
+  }
+  return [];
+}
+
+/* ───────── Bonos: cronogramas, flujos y métricas ───────── */
+// Soberanos en dólares del canje 2020 (Bonares AL/AE y Globales GD, mismos flujos), cada 100 nominales originales.
+// Pagan el 9 de enero y el 9 de julio (o el día hábil siguiente); interés 30/360 sobre el saldo, por semestre.
+// Verificado el 08/12/2026 contra los flujos publicados (cupones y amortizaciones desde enero de 2027).
+const cuotasIguales = (n, desde, pc) => Array.from({ length: n }, (_, i) => [addMeses(desde, 6 * i), pc != null ? pc : 100 / n]);
+const BONOS_SOB = {
+  '29': { nombre: 'Bonar / Global 2029 (1%)', venc: '2029-07-09', tasas: [['2020-09-04', 1]], amort: cuotasIguales(10, '2025-01-09', 10) },
+  '30': { nombre: 'Bonar / Global 2030 step-up', venc: '2030-07-09', tasas: [['2024-07-09', 0.75], ['2027-07-09', 1.75]], amort: [['2024-07-09', 4]].concat(cuotasIguales(12, '2025-01-09', 8)) },
+  '35': { nombre: 'Bonar / Global 2035 step-up', venc: '2035-07-09', tasas: [['2024-07-09', 4.125], ['2027-07-09', 4.75], ['2028-07-09', 5]], amort: cuotasIguales(10, '2031-01-09', 10) },
+  '38': { nombre: 'Bonar / Global 2038 step-up', venc: '2038-01-09', tasas: [['2024-07-09', 5]], amort: cuotasIguales(22, '2027-07-09') },
+  '41': { nombre: 'Bonar / Global 2041 step-up', venc: '2041-07-09', tasas: [['2024-07-09', 3.5], ['2029-07-09', 4.875]], amort: cuotasIguales(28, '2028-01-09') },
+  '46': { nombre: 'Global 2046 step-up', venc: '2046-07-09', tasas: [['2024-07-09', 4.125], ['2027-07-09', 4.375], ['2028-07-09', 5]], amort: cuotasIguales(44, '2025-01-09') }
+};
+/** Familia de un ticker: AL30, AL30D, AL30C, GD30, GD30D… → '30' (si es un soberano conocido). */
+const familiaSob = id => { const m = /^(AL|GD|AE)(29|30|35|38|41|46)[DC]?$/.exec(id); return m && !(m[1] === 'AL' && m[2] === '46') && !(m[1] === 'AE' && m[2] !== '38') ? m[2] : null; };
+/** Días entre dos fechas en base 30/360 (convención de los bonos). */
+function dias30(a, b) {
+  let [y1, m1, d1] = a.split('-').map(Number), [y2, m2, d2] = b.split('-').map(Number);
+  if (d1 === 31) d1 = 30; if (d2 === 31 && d1 >= 30) d2 = 30;
+  return (y2 - y1) * 360 + (m2 - m1) * 30 + (d2 - d1);
+}
+/** Fechas de pago del bono, de la primera a la última, contando hacia atrás desde el vencimiento. */
+function fechasPago(c) { const L = [], paso = 12 / (c.freq || 2); for (let f = c.venc; f > '2000-01-01' && L.length < 400; f = addMeses(f, -paso)) L.unshift(f); return L; }
+const tasaEn = (c, f) => { let t = 0; for (const [d, r] of c.tasas || []) if (d <= f) t = Number(r) || 0; return t; };
+/**
+ * Flujos futuros (después de "desde") cada 100 nominales originales: [{f, renta, amort, resid}], donde resid es el saldo
+ * antes del pago. La renta de cada período es saldo × tasa / frecuencia; si hay pago final (letras), va al vencimiento.
+ */
+function flujosBono(c, desde) {
+  const F = fechasPago(c), am = {}, out = []; let resid = 100;
+  for (const [f, pc] of c.amort || []) am[f] = (am[f] || 0) + Number(pc);
+  for (let i = 0; i < F.length; i++) {
+    const f = F[i], ini = i ? F[i - 1] : addMeses(f, -12 / (c.freq || 2)), renta = resid * tasaEn(c, ini) / 100 / (c.freq || 2);
+    let a = am[f] || 0; if (f === c.venc) a = resid;
+    if (f > desde) out.push({ f, ini, renta, amort: a, final: f === c.venc ? Number(c.final) || 0 : 0, resid });
+    resid = Math.max(0, resid - a);
+  }
+  return out;
+}
+/**
+ * Métricas de un bono con un precio cada 100 nominales (limpio, como cotiza en BYMA), liquidando el día hábil siguiente:
+ * saldo, intereses corridos, valor técnico, paridad, TIR anual efectiva, duration de Macaulay y modificada, y próximo pago.
+ */
+function metricasBono(c, precio, fechaPrecio) {
+  const liq = sigHabil(fechaPrecio), fl = flujosBono(c, liq);
+  if (!fl.length || !(precio > 0)) return null;
+  const p = fl[0], ic = p.resid * tasaEn(c, p.ini) / 100 * Math.max(0, dias30(p.ini, liq)) / 360, vt = p.resid + ic, sucio = precio + ic;
+  const cf = [[liq, -sucio]].concat(fl.map(x => [x.f, x.renta + x.amort + x.final]));
+  const y = tir(cf);
+  let pv = 0, tw = 0;
+  if (y != null) for (const x of fl) { const t = diasEntre(liq, x.f) / 365, v = (x.renta + x.amort + x.final) / Math.pow(1 + y, t); pv += v; tw += t * v; }
+  const dur = pv > 0 ? tw / pv : null;
+  return { liq, resid: p.resid, ic, vt, sucio, paridad: precio / vt, tir: y, dur, durMod: dur != null ? dur / (1 + y) : null, prox: fl[0], flujos: fl };
+}
+
+/* ───────── Reglas que usan el historial ───────── */
+const REGLAS_OHLC = ['adx_sobre', 'estoc_bajo', 'estoc_sobre', 'cci_bajo', 'cci_sobre', 'wr_bajo', 'wr_sobre', 'st_alza', 'st_baja', 'nube_sobre', 'nube_bajo', 'atr_sobre'];
+const usaSerie = t => ['var_dia', 'caida_max', 'rsi_bajo', 'rsi_sobre', 'media_bajo', 'media_sobre', 'ema_bajo', 'ema_sobre'].concat(REGLAS_OHLC).includes(t);
+
+/* ───────── Formato de números (es-AR sin Intl: Apps Script no tiene los formatos regionales) ───────── */
+/** Número con punto de miles y coma decimal, hasta `dec` decimales y sin ceros de más (como toLocaleString('es-AR')). */
+function numAR(v, dec) {
+  let s = Math.abs(v).toFixed(dec);
+  if (dec) s = s.replace(/\.?0+$/, '');
+  const p = s.split('.'), e = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return (v < 0 && /[1-9]/.test(s) ? '-' : '') + e + (p.length > 1 ? ',' + p[1] : '');
+}
+/** Precio con los decimales que hacen falta según su tamaño. */
+const fmtP = v => v == null || !isFinite(v) ? '—' : numAR(v, Math.abs(v) < 10 ? 4 : Math.abs(v) < 1000 ? 2 : 0);
+
+/* ───────── Dólar ───────── */
+/** MEP de hoy: el de la cotización del momento; si no hay, el último guardado. */
+const tcMepDe = d => (d.tc && d.tc.mep) || (d.cotizaciones && d.cotizaciones.length ? Number(d.cotizaciones[d.cotizaciones.length - 1].mep) : 0) || 1662.9;
+/** MEP de un día: la última cotización guardada hasta esa fecha (máx. 7 días antes); si no hay, el de fin de ese mes; si no, el de hoy. */
+function mepEnDe(d, fecha) {
+  const f = String(fecha || '').slice(0, 10), cs = d.cotizaciones || [];
+  for (let i = cs.length - 1; i >= 0; i--) {
+    const c = cs[i]; if (!c.fecha || c.fecha > f) continue;
+    if ((new Date(f) - new Date(c.fecha)) / 864e5 <= 7 && Number(c.mep) > 0) return Number(c.mep);
+    break;
+  }
+  return Number((d.mepFinMes || {})[f.slice(0, 7)]) || tcMepDe(d);
+}
+
+/* ───────── Inversiones: activos, precios y tenencias ───────── */
+const invDeD = d => d.inv || { cuentas: [], activos: [], ops: [], saldos: [], precios: {} };
+const activoEn = (d, id) => EFECTIVO[id] || invDeD(d).activos.find(a => a.id === id) || null;
+/** Último precio de un activo hasta una fecha: [fecha, precio, fuente], o null. El efectivo vale 1. */
+function precioEnDe(d, id, fecha) {
+  if (EFECTIVO[id]) return [fecha, 1, 'fijo'];
+  const L = invDeD(d).precios[id] || [];
+  for (let i = L.length - 1; i >= 0; i--) if (L[i][0] <= fecha) return L[i];
+  return null;
+}
+/** Mes del último saldo cargado de una cuenta por saldos hasta ym (con exacto, solo el de ym). */
+function ymSaldoDe(d, c, ym, exacto) {
+  let u = '';
+  for (const s of invDeD(d).saldos) if (s.cuenta === c.id && s.ym <= ym && s.ym > u) u = s.ym;
+  return exacto && u !== ym ? '' : u;
+}
+/** Tenencias de una cuenta en una fecha: {T: {activo: cantidad}, ym (en las cuentas por saldos)}, o null si no hay datos. */
+function tenenciasDe(d, c, fecha, exacto) {
+  const T = {}, I = invDeD(d);
+  if (c.modo === 'saldos') {
+    const ym = ymSaldoDe(d, c, fecha.slice(0, 7), exacto); if (!ym) return null;
+    for (const s of I.saldos) if (s.cuenta === c.id && s.ym === ym) T[s.activo] = (T[s.activo] || 0) + s.cantidad;
+    return { T, ym };
+  }
+  const L = I.ops.filter(o => o.cuenta === c.id && o.fecha <= fecha); if (!L.length) return null;
+  for (const o of L) for (const [id, q] of efectoOp(o)) if (id) T[id] = (T[id] || 0) + q;
+  return { T };
+}
+
+/* ───────── Bonos ───────── */
+/** Condiciones de un bono: las de un soberano conocido o las cargadas a mano (Config.bonos). */
+function condBonoDe(d, id) {
+  const f = familiaSob(id);
+  if (f) return Object.assign({ moneda: 'USD', freq: 2, final: 0, fuente: 'soberano' }, BONOS_SOB[f]);
+  const c = ((d.cfg && d.cfg.bonos) || {})[id];
+  if (!c || !c.venc) return null;
+  return Object.assign({ moneda: 'USD', freq: 2, final: 0, fuente: 'manual' }, c);
+}
+/** Precio del bono cada 100 nominales en la moneda de sus flujos (un ticker en pesos se pasa a dólares al MEP de ese día). */
+function precioBonoDe(d, id, c, fecha) {
+  const a = activoEn(d, id), p = precioEnDe(d, id, fecha); if (!p) return null;
+  const enUSD = !!a && a.moneda === 'USD', v = c.moneda === 'USD' && !enUSD ? p[1] / mepEnDe(d, p[0]) : c.moneda === 'ARS' && enUSD ? p[1] * mepEnDe(d, p[0]) : p[1];
+  return { precio: v, fecha: p[0], convertido: (c.moneda === 'USD') !== enUSD };
+}
+/** Próximo pago de cada bono de la cartera dentro de n días desde f: [{id, f, monto, moneda, renta, amort, final, vn}]. */
+function pagosProximosDe(d, f, n) {
+  const out = [], lim = restarDias(f, -n), q = {};
+  for (const c of invDeD(d).cuentas) {
+    const t = tenenciasDe(d, c, f, false); if (!t) continue;
+    for (const id in t.T) { const x = t.T[id], a = activoEn(d, id); if (Math.abs(x) >= 1e-9 && a && ['bono', 'on', 'letra'].indexOf(a.clase) >= 0) q[id] = (q[id] || 0) + x; }
+  }
+  for (const id in q) {
+    const c = condBonoDe(d, id); if (!c) continue;
+    const p = flujosBono(c, restarDias(f, 1))[0];
+    if (p && p.f <= lim) { const k = q[id] / 100; out.push({ id, f: p.f, monto: (p.renta + p.amort + p.final) * k, renta: p.renta * k, amort: p.amort * k, final: p.final * k, moneda: c.moneda, vn: q[id] }); }
+  }
+  return out.sort((a, b) => a.f.localeCompare(b.f));
+}
+
+/* ───────── Alertas con reglas (Config.reglasInv) ───────── */
+/** Serie para indicadores: en un cedear, la acción en EE. UU. en US$ (como en Análisis); si no, la del activo. D: lo que devuelve serieActivo. */
+function serieIndicDe(d, id, D) {
+  if (!D) return null;
+  const a = activoEn(d, id);
+  if (a && a.clase === 'cedear' && D.sub && D.sub.serie && D.sub.serie.length > 30) return { serie: velasSub(D), sub: true };
+  return { serie: D.serie || [], sub: false };
+}
+function txtReglaDe(d, r) {
+  const a = activoEn(d, r.activo), mon = (a && a.moneda) === 'USD' ? 'US$' : '$', v = nc(r.valor), sub = (a && a.clase) === 'cedear' && usaSerie(r.tipo) ? ' (acción en EE. UU.)' : '';
+  return ({ precio_bajo: `precio de ${mon} ${fmtP(Number(r.valor))} o menos`, precio_sobre: `precio de ${mon} ${fmtP(Number(r.valor))} o más`, var_dia: `se mueve ${v}% o más en el día`, caida_max: `cae ${v}% o más desde el máximo de 52 semanas`,
+    rsi_bajo: `RSI de 14 ruedas en ${v} o menos`, rsi_sobre: `RSI de 14 ruedas en ${v} o más`, media_bajo: `cotiza debajo de su media de ${v} ruedas`, media_sobre: `cotiza sobre su media de ${v} ruedas`,
+    ema_bajo: `cotiza debajo de su media exponencial de ${v} ruedas`, ema_sobre: `cotiza sobre su media exponencial de ${v} ruedas`, adx_sobre: `ADX de 14 ruedas en ${v} o más`,
+    estoc_bajo: `estocástico %K en ${v} o menos`, estoc_sobre: `estocástico %K en ${v} o más`, cci_bajo: `CCI de 20 ruedas en ${v} o menos`, cci_sobre: `CCI de 20 ruedas en ${v} o más`,
+    wr_bajo: `Williams %R en ${v} o menos`, wr_sobre: `Williams %R en ${v} o más`, st_alza: 'SuperTrend (10, 3) en alza', st_baja: 'SuperTrend (10, 3) en baja',
+    nube_sobre: 'cotiza por encima de la nube de Ichimoku', nube_bajo: 'cotiza por debajo de la nube de Ichimoku', atr_sobre: `ATR de 14 ruedas de ${v}% del precio o más`,
+    tir_sobre: `TIR de ${v}% o más`, tir_bajo: `TIR de ${v}% o menos` }[r.tipo] || r.tipo) + sub;
+}
+/**
+ * Estado de una regla en la fecha hoyF: {r, cumple (true, false o null si faltan datos), desc (el dato actual), fecha, cargando}.
+ * serieDe(id) da el historial de serieActivo (undefined si todavía no se pidió). Los indicadores quedan guardados en la serie (_R).
+ */
+function evalReglaDe(d, r, hoyF, serieDe) {
+  const out = (cumple, desc, fecha, extra) => Object.assign({ r, cumple, desc, fecha: fecha || null }, extra);
+  if (r.activa === false) return out(null, 'En pausa');
+  const a = activoEn(d, r.activo), v = Number(r.valor), t = r.tipo, mon = (a && a.moneda) === 'USD' ? 'US$' : '$';
+  if (t === 'precio_bajo' || t === 'precio_sobre') {
+    const p = precioEnDe(d, r.activo, hoyF); if (!p) return out(null, 'Sin precio');
+    return out(t === 'precio_bajo' ? p[1] <= v : p[1] >= v, `${mon} ${fmtP(p[1])}`, p[0]);
+  }
+  if (t === 'tir_sobre' || t === 'tir_bajo') {
+    const c = condBonoDe(d, r.activo), P = c && precioBonoDe(d, r.activo, c, hoyF), m = P && metricasBono(c, P.precio, P.fecha);
+    if (!m || m.tir == null) return out(null, c ? 'Sin precio para calcular la TIR' : 'Faltan las condiciones del bono');
+    return out(t === 'tir_sobre' ? m.tir * 100 >= v : m.tir * 100 <= v, 'TIR ' + pct1(m.tir).replace('+', ''), P.fecha);
+  }
+  const D = serieDe(r.activo), s = serieIndicDe(d, r.activo, D);
+  if (!s) return out(null, 'Buscando el historial…', null, { cargando: true });
+  if (s.serie.length < 2) return out(null, 'Sin historial');
+  const R = D._R || (D._R = indicadores(s.serie)), u = R.n - 1, f = R.ultimo.fecha, c = R.C[u];
+  if (t === 'var_dia') return R.var.d == null ? out(null, 'Sin datos') : out(Math.abs(R.var.d) * 100 >= v, 'día ' + pct1(R.var.d), f);
+  if (t === 'caida_max') return out(-R.caida * 100 >= v, pct1(R.caida) + ' desde el máximo', f);
+  if (t === 'rsi_bajo' || t === 'rsi_sobre') { const x = R.rsi[u]; return x == null ? out(null, 'Pocas ruedas para el RSI') : out(t === 'rsi_bajo' ? x <= v : x >= v, 'RSI ' + Math.round(x), f); }
+  if (t === 'media_bajo' || t === 'media_sobre') {
+    const m = (R['s' + v] || [])[u]; if (m == null) return out(null, 'Menos de ' + v + ' ruedas de historial');
+    return out(t === 'media_bajo' ? R.C[u] < m : R.C[u] > m, `${s.sub ? 'US$' : mon} ${fmtP(R.C[u])}, ${pct1(R.C[u] / m - 1)} contra la media`, f);
+  }
+  if (t === 'ema_bajo' || t === 'ema_sobre') {
+    const m = (R['e' + v] || [])[u]; if (m == null) return out(null, 'Menos de ' + v + ' ruedas de historial');
+    return out(t === 'ema_bajo' ? c < m : c > m, `${s.sub ? 'US$' : mon} ${fmtP(c)}, ${pct1(c / m - 1)} contra la media exponencial`, f);
+  }
+  if (REGLAS_OHLC.includes(t) && !R.ohlc) return out(null, s.sub ? 'Falta el máximo y el mínimo de la acción en EE. UU.' : 'La fuente no tiene máximo y mínimo');
+  const nivel = (x, nom, bajo) => x == null ? out(null, 'Pocas ruedas para el ' + nom) : out(bajo ? x <= v : x >= v, nom + ' ' + numS(x, 0), f);
+  if (t === 'adx_sobre') return nivel(R.adx[u], 'ADX');
+  if (t === 'estoc_bajo' || t === 'estoc_sobre') return nivel(R.stK[u], 'estocástico', t === 'estoc_bajo');
+  if (t === 'cci_bajo' || t === 'cci_sobre') return nivel(R.cci[u], 'CCI', t === 'cci_bajo');
+  if (t === 'wr_bajo' || t === 'wr_sobre') return nivel(R.wr[u], 'Williams %R', t === 'wr_bajo');
+  if (t === 'st_alza' || t === 'st_baja') { const d = R.stDir[u]; return d == null ? out(null, 'Pocas ruedas para el SuperTrend') : out(t === 'st_alza' ? d > 0 : d < 0, 'SuperTrend en ' + (d > 0 ? 'alza' : 'baja'), f); }
+  if (t === 'nube_sobre' || t === 'nube_bajo') {
+    const a1 = R.ichA[u], b1 = R.ichB[u]; if (a1 == null || b1 == null) return out(null, 'Pocas ruedas para la nube');
+    const top = Math.max(a1, b1), bot = Math.min(a1, b1);
+    return out(t === 'nube_sobre' ? c > top : c < bot, c > top ? 'por encima de la nube' : c < bot ? 'por debajo de la nube' : 'dentro de la nube', f);
+  }
+  if (t === 'atr_sobre') { const x = R.atr[u]; return x == null ? out(null, 'Pocas ruedas para el ATR') : out(x / c * 100 >= v, 'ATR ' + numS(x / c * 100, 1) + '% del precio', f); }
+  return out(null, 'Regla desconocida');
+}
+
+/* ───────── Recordatorios (Etapa 3) ───────── */
+/** Fijos sin confirmar: los que no tienen un movimiento del mes que los cubra (confirmado o del mismo tipo, subcategoría y persona). */
+const fijosPendientesDe = (fijos, lista) => fijos.filter(f => !lista.some(m => m.origen === 'fijo:' + f.id || (m.tipo === f.tipo && m.subcategoria === f.subcategoria && m.quien === f.quien && !/^(proyectada|cuotas)$/.test(m.origen))));
+const diasDelMes = ym => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate();
+const ymMas = (ym, n) => { const t = Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1 + n; return Math.floor(t / 12) + '-' + pad(t % 12 + 1); };
+/** La misma fecha n meses después; si ese mes es más corto, su último día (31/01 + 1 mes = 28/02). */
+const fechaMasMeses = (f, n) => { const ym = ymMas(f.slice(0, 7), n); return ym + '-' + pad(Math.min(Number(f.slice(8, 10)), diasDelMes(ym))); };
+/**
+ * Recordatorios del día f:
+ * - fijos: los del mes que pasaron su día hace 2 o más sin confirmarse, y los que queden del mes anterior si sigue abierto: [{ym, id, desc}];
+ * - vencen: resúmenes de tarjeta cargados que vencen entre hoy y dentro de 2 días: [{tarjeta, vencimiento, cierre}];
+ * - faltan: tarjetas cuyo resumen siguiente no se cargó 5 días después del cierre esperado (un mes después del último): [{tarjeta, ultimo, esperado}].
+ */
+function recordatoriosDe(d, f) {
+  const ym = f.slice(0, 7), dia = Number(f.slice(8, 10)), meses = d.meses || {}, movs = d.movs || [], fijos = [];
+  for (const k of [ymMas(ym, -1), ym]) {
+    if (meses[k] && meses[k].estado === 'cerrado') continue;
+    const dm = diasDelMes(k), lista = movs.filter(m => String(m.fecha).slice(0, 7) === k);
+    for (const x of fijosPendientesDe(d.fijos || [], lista)) if (k < ym || Math.min(Number(x.dia) || 1, dm) + 2 <= dia) fijos.push({ ym: k, id: x.id, desc: x.desc });
+  }
+  const tj = (d.cfg && d.cfg.tarjetas) || [], R = (d.resumenes || []).filter(r => tj.indexOf(r.tarjeta) >= 0 && FECHA.test(r.cierre || ''));
+  const vencen = R.filter(r => FECHA.test(r.vencimiento || '') && r.vencimiento >= f && r.vencimiento <= restarDias(f, -2))
+    .map(r => ({ tarjeta: r.tarjeta, vencimiento: r.vencimiento, cierre: r.cierre })).sort((a, b) => a.vencimiento.localeCompare(b.vencimiento));
+  const faltan = [];
+  for (const t of tj) {
+    const u = R.filter(r => r.tarjeta === t).map(r => r.cierre).sort().pop(); if (!u) continue;
+    const esp = fechaMasMeses(u, 1);
+    if (restarDias(esp, -5) <= f) faltan.push({ tarjeta: t, ultimo: u, esperado: esp });
+  }
+  return { fijos, vencen, faltan };
+}
+
+return {
+  restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, numAR, fmtP, pct1, numS, nc,
+  sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
+  tcMepDe, mepEnDe, EFECTIVO, efectoOp, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
+  cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
+  REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe,
+  fijosPendientesDe, diasDelMes, fechaMasMeses, recordatoriosDe
+};
+})();
