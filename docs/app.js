@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.20.0';
+const VERSION = '1.20.1';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2583,11 +2583,27 @@ function guardarDiario(borrar) {
 }
 
 /* ───────── Balances de empresas de EE. UU. (Etapa 2b, A3): SEC EDGAR y múltiplos con el precio del día ───────── */
+// La SEC rechaza los pedidos desde Apps Script y no deja pedirlos desde el navegador: un proceso semanal de GitHub
+// (tools/sec-balances.js) deja un resumen por empresa en docs/fund/TICKER.json, que la app lee como archivo propio.
+/** Tickers en la SEC para buscar los balances: la acción en EE. UU. (BRK.B → BRK-B) y, si no está, con guion antes de la última letra. */
+function tickersSec(a, id) {
+  const t = String(a?.subyacente || a?.idFuente || id || '').toUpperCase().replace(/\./g, '-');
+  return /^[A-Z]{4,5}$/.test(t) ? [t, t.slice(0, -1) + '-' + t.slice(-1)] : [t];
+}
 async function cargarFund(id) {
   S.fund = S.fund || {};
   if (S.fund[id] || cargarFund.en === id) return;
   cargarFund.en = id;
-  try { S.fund[id] = await api('fundamentales', id); } catch (e) { S.fund[id] = { nota: 'No se pudieron traer los balances: ' + e.message, error: true }; }
+  const T = tickersSec(activoDe(id), id);
+  try {
+    let F = null;
+    for (const tk of T) {
+      const r = await fetch('fund/' + encodeURIComponent(tk) + '.json', { cache: 'no-cache' });
+      if (r.ok) { F = await r.json(); break; }
+      if (r.status !== 404) throw new Error('respuesta ' + r.status);
+    }
+    S.fund[id] = F || { nota: `No hay balances de ${T[0]}. Puede ser un fondo (como SPY), una empresa que presenta con normas internacionales, o que la acción en EE. UU. tenga otro ticker: revisalo en la ficha del activo.` };
+  } catch (e) { S.fund[id] = { nota: 'No se pudieron traer los balances: ' + (e.message || 'sin conexión'), error: true }; }
   cargarFund.en = '';
   if (S.view === 'analisis' && S.an?.id === id) vAnalisis();
 }
@@ -2653,7 +2669,7 @@ function fundCard(id, a, D) {
     <b>Flujo libre:</b> flujo de las operaciones menos inversiones en bienes de uso. Su rendimiento es el flujo libre sobre la capitalización.<br>
     <b>Deuda financiera:</b> la que informa la empresa como deuda y papeles de corto plazo; puede no incluir arrendamientos.<br>
     Los múltiplos dependen del sector: conviene compararlos con empresas parecidas y con la historia de la misma empresa.</p></details>
-    <p class="small mut" style="margin:8px 0 0">Fuente: informes 10-K y 10-Q presentados ante la SEC (EE. UU.). La app calcula y describe; no dice si está caro o barato.</p>`;
+    <p class="small mut" style="margin:8px 0 0">Fuente: informes 10-K y 10-Q presentados ante la SEC (EE. UU.)${F.actualizado ? `, revisados el ${fechaNum(F.actualizado)}; se actualizan los lunes` : ''}. La app calcula y describe; no dice si está caro o barato.</p>`;
   return h + '</div>';
 }
 
@@ -3225,5 +3241,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
 }
