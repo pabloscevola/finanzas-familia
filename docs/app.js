@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -417,49 +417,58 @@ async function interpretar() {
   } catch (e) { out.textContent = 'Error: ' + e.message; }
 }
 
-/* ───────── Vista: Resúmenes (importar) ───────── */
+/* ───────── Vista: Resúmenes (importar, varios archivos) ───────── */
+const AUTO = 'Detectar automáticamente';
+function fuentes() { return cfg().tarjetas.concat(['Mercado Pago (extracto)', 'Cuenta bancaria (extracto)']); }
 function vImportar() {
   const I = S.imp;
   let h = '';
-  if (!I || I.estado === 'inicio' || I.estado === 'leyendo' || I.estado === 'error') {
-    const t = I?.tarjeta || cfg().tarjetas[0] || '';
-    const fuentes = cfg().tarjetas.concat(['Mercado Pago (extracto)', 'Cuenta bancaria (extracto)']);
-    h += `<div class="grid2"><div class="card"><h2>Cargar un resumen</h2>
-      <p class="mut" style="margin-top:0">Suban el PDF del resumen de la tarjeta, una foto o captura, o el extracto de Mercado Pago. Claude arma la lista ya categorizada y ustedes la revisan antes de guardar.</p>
-      <label class="f">¿De qué es?</label><div class="chips">${fuentes.map(x => `<button class="chip ${x === t ? 'on' : ''}" data-act="imp-tj" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
-      <label class="drop" id="drop" style="display:block;margin-top:16px"><input type="file" id="imp-file" accept="application/pdf,image/*,.csv,.txt" class="hide" data-on="imp-file">
-        <b>${I?.archivo ? esc(I.archivo.name) : 'Elegir archivo'}</b><span class="mut small">${I?.archivo ? Math.round(I.archivo.size / 1024) + ' KB · tocá para cambiar' : 'PDF, foto, CSV o TXT'}</span></label>
-      <label class="f" for="imp-txt">…o peguen el texto</label><textarea id="imp-txt" placeholder="Copiar y pegar desde el home banking también sirve">${esc(I?.texto || '')}</textarea>
+  if (!I || I.estado !== 'revisar') {
+    const t = I?.tarjeta ?? AUTO;
+    const arch = I?.archivos || [];
+    h += `<div class="grid2"><div class="card"><h2>Cargar resúmenes</h2>
+      <p class="mut" style="margin-top:-4px">Pueden elegir varios a la vez: PDF de las tarjetas, fotos o capturas, o el extracto de Mercado Pago. Claude los lee uno por uno y después revisan todo junto.</p>
+      <label class="f">¿De qué son?</label><div class="chips">${[AUTO].concat(fuentes()).map(x => `<button class="chip ${x === t ? 'on' : ''}" data-act="imp-tj" data-v="${esc(x)}">${esc(x === AUTO ? '✦ ' + x : x)}</button>`).join('')}</div>
+      <label class="drop" id="drop" style="display:block;margin-top:16px"><input type="file" id="imp-file" multiple accept="application/pdf,image/*,.csv,.txt" class="hide" data-on="imp-file">
+        <b>${arch.length ? arch.length + (arch.length === 1 ? ' archivo' : ' archivos') : 'Elegir archivos'}</b><span class="mut small">${arch.length ? esc(arch.map(f => f.name).join(' · ')) + ' — tocá para cambiar' : 'PDF, foto, CSV o TXT · podés elegir varios'}</span></label>
+      <label class="f" for="imp-txt">…o pegá el texto</label><textarea id="imp-txt" placeholder="Copiar y pegar desde el home banking también sirve">${esc(I?.texto || '')}</textarea>
       <div class="row"><div><label class="f" for="imp-usd">Dólar para consumos en USD</label><input id="imp-usd" type="text" inputmode="decimal" value="${esc(montoTxt(I?.usd || S.d.tc?.tarjeta || 0))}"></div>
-      <div><label class="f" for="imp-ym">Cuotas anteriores van al mes</label><input id="imp-ym" type="month" value="${esc(I?.ymCuotas || '')}"><div class="small mut">Vacío = mes del cierre del resumen</div></div></div>
-      <button class="btn full" style="margin-top:16px" data-act="imp-leer" ${S.d.iaLista ? '' : 'disabled'}>${I?.estado === 'leyendo' ? '<span class="spin" style="width:18px;height:18px;border-width:3px"></span> Leyendo… <span id="imp-seg"></span>' : 'Leer con Claude'}</button>
-      ${I?.estado === 'leyendo' ? '<p class="small mut">Un resumen largo puede tardar hasta un minuto.</p>' : ''}
+      <div><label class="f" for="imp-ym">Cuotas anteriores van al mes</label><input id="imp-ym" type="month" value="${esc(I?.ymCuotas || '')}"><div class="small mut">Vacío = mes del cierre de cada resumen</div></div></div>
+      <button class="btn full" style="margin-top:16px" data-act="imp-leer" ${S.d.iaLista && I?.estado !== 'leyendo' ? '' : 'disabled'}>${I?.estado === 'leyendo' ? `<span class="spin" style="width:16px;height:16px;border-width:2px"></span> Leyendo ${I.prog.i} de ${I.prog.n}… <span id="imp-seg"></span>` : 'Leer con Claude'}</button>
+      ${I?.estado === 'leyendo' ? `<p class="small mut">${esc(I.prog.nombre)} · cada resumen puede tardar hasta un minuto.</p>` : ''}
       ${I?.estado === 'error' ? `<p class="ko">${esc(I.error)}</p>` : ''}
-      ${S.d.iaLista ? '' : '<p class="small mut">Falta la clave de la API de Claude en el script (ver la guía).</p>'}
+      ${S.d.iaLista ? '' : '<p class="small mut">Falta la clave de la API de Claude en el script.</p>'}
       </div>
       <div class="card"><h2>Cómo conviene usarlo</h2><ol class="mut" style="padding-left:18px;margin:0;line-height:1.7">
-      <li>Cuando llega el resumen, súbanlo acá. Ya no hace falta cargar compra por compra con tarjeta.</li>
-      <li>Revisen las categorías marcadas y los posibles duplicados (lo que ya habían cargado a mano).</li>
-      <li>Las cuotas que ya vienen de meses anteriores se imputan al mes elegido arriba.</li>
-      <li>Cuando estén todos los resúmenes, cierren el mes en la pestaña Mes.</li></ol>
+      <li>Cuando llegan los resúmenes del mes, elíjanlos todos juntos. Con tarjeta ya no hace falta cargar compra por compra.</li>
+      <li>La app reconoce de qué tarjeta es cada uno; si se equivoca, lo cambian en la revisión.</li>
+      <li>Los renglones que ya estaban cargados (iguales o desglosados) quedan sin tildar.</li>
+      <li>Cuando estén todos, cierren el mes en la pestaña Mes.</li></ol>
       <p class="small mut">Lo que corrijan se aprende: la próxima vez el mismo comercio va solo a esa categoría.</p></div></div>`;
   } else {
-    const it = I.items, sel = it.filter(x => x.ok);
+    const todos = I.grupos.flatMap(g => g.items);
+    const sel = todos.filter(x => x.ok && x.clase !== 'pago');
     const sum = sel.reduce((a, x) => a + (x.tipo === 'ingreso' || x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
-    const totRes = (I.meta.totalARS || 0) + (I.meta.totalUSD || 0) * I.usd;
-    const consumos = it.filter(x => x.clase !== 'pago').reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
-    const dif = totRes ? consumos - totRes : null;
-    h += `<div class="card"><h2>${esc(I.meta.emisor || I.tarjeta)}<small>${I.meta.cierre ? 'cierre ' + esc(I.meta.cierre) : ''}</small></h2>
-      <div class="stat"><div><b>${it.length}</b><span>líneas leídas</span></div><div><b class="num">${corto(consumos)}</b><span>suma de consumos e impuestos</span></div>
-      ${totRes ? `<div><b class="num">${corto(totRes)}</b><span>total del resumen</span></div><div><b class="${Math.abs(dif) < totRes * 0.01 + 100 ? 'ok' : 'ko'}">${Math.abs(dif) < totRes * 0.01 + 100 ? '✓ coincide' : corto(dif)}</b><span>${Math.abs(dif) < totRes * 0.01 + 100 ? 'control del total' : 'diferencia: revisar'}</span></div>` : ''}</div>
-      ${it.some(x => /^ya cargado/.test(x.flag || '')) ? `<div class="alert info" style="margin-top:4px"><div><b>${it.filter(x => /^ya cargado/.test(x.flag || '')).length} renglones ya estaban cargados</b> (iguales o desglosados en varios movimientos). Quedan sin tildar para no contarlos dos veces; revisalos igual.</div></div>` : ''}
-      <div class="chk"><input type="checkbox" id="imp-fut" data-on="imp-fut" ${I.futuras ? 'checked' : ''}><label for="imp-fut">Crear las cuotas futuras de las compras en cuotas<span class="hint">Se proyectan el 1° de cada mes; si después vienen en el resumen se detectan como duplicadas</span></label></div>
-      <div>${it.map((x, i) => `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
-        <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}</div>${x.flag ? `<span class="tag">${esc(x.flag)}</span>` : ''}</div>
-        <div class="r num"><b>${x.clase === 'reintegro' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
-        ${x.clase === 'pago' ? '<div class="sel mut small">Pago del resumen anterior: no se importa</div>' : `<div class="sel"><select data-on="imp-cat" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
-          <select data-on="imp-sub" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>`).join('')}</div>
-      <div class="row" style="margin-top:14px"><button class="btn" data-act="imp-guardar">Guardar ${sel.length} movimientos · ${ars(sum)}</button><button class="btn sec" data-act="imp-cancelar">Descartar</button></div></div>`;
+    const nDup = todos.filter(x => /^ya cargado/.test(x.flag || '')).length;
+    h += `<div class="card"><h2>Revisión<small>${I.grupos.length} ${I.grupos.length === 1 ? 'resumen' : 'resúmenes'} · ${todos.length} renglones</small></h2>
+      ${I.errores?.length ? `<div class="alert"><div><b>No se pudieron leer:</b> ${esc(I.errores.join(' · '))}. Prueben de nuevo con esos solos o con una foto.</div></div>` : ''}
+      ${nDup ? `<div class="alert info"><div><b>${nDup} renglones ya estaban cargados</b> (iguales o desglosados en varios movimientos). Quedan sin tildar para no contarlos dos veces; revisalos igual.</div></div>` : ''}
+      <div class="chk"><input type="checkbox" id="imp-fut" data-on="imp-fut" ${I.futuras ? 'checked' : ''}><label for="imp-fut">Crear las cuotas futuras de las compras en cuotas<span class="hint">Se proyectan el 1° de cada mes; si después vienen en el resumen se detectan como ya cargadas</span></label></div></div>`;
+    I.grupos.forEach((g, gi) => {
+      const consumos = g.items.filter(x => x.clase !== 'pago').reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
+      const totRes = (g.meta.totalARS || 0) + (g.meta.totalUSD || 0) * I.usd;
+      const okTot = totRes && Math.abs(consumos - totRes) < totRes * 0.01 + 100;
+      h += `<div class="card"><h2 style="flex-wrap:wrap">${esc(g.nombre)}<small>${g.meta.cierre ? 'cierre ' + esc(g.meta.cierre) : ''}</small></h2>
+        <div class="row" style="margin:-4px 0 10px"><select data-on="imp-gtj" data-g="${gi}" aria-label="Tarjeta">${fuentes().map(x => `<option ${x === g.tarjeta ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
+        <div class="stat"><div><b>${g.items.length}</b><span>renglones</span></div><div><b class="num">${corto(consumos)}</b><span>consumos e impuestos</span></div>
+        ${totRes ? `<div><b class="num">${corto(totRes)}</b><span>total del resumen</span></div><div><b class="${okTot ? 'ok' : 'ko'}">${okTot ? '✓ coincide' : corto(consumos - totRes)}</b><span>${okTot ? 'control del total' : 'diferencia: revisar'}</span></div>` : ''}</div>
+        <div>${g.items.map((x, i) => `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-g="${gi}" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
+          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}</div>${x.flag ? `<span class="tag ${/^ya cargado/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
+          <div class="r num"><b>${x.clase === 'reintegro' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
+          ${x.clase === 'pago' ? '<div class="sel mut small">Pago del resumen anterior: no se importa</div>' : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
+            <select data-on="imp-sub" data-g="${gi}" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>`).join('')}</div></div>`;
+    });
+    h += `<div class="row" style="margin-top:16px"><button class="btn" data-act="imp-guardar">Guardar ${sel.length} movimientos · ${ars(sum)}</button><button class="btn sec" data-act="imp-cancelar">Descartar</button></div>`;
   }
   $('#v-importar').innerHTML = h;
 }
@@ -472,99 +481,117 @@ function leerArchivo(file) {
     r.onerror = () => rej(new Error('No se pudo leer el archivo'));
   });
 }
+const normTxt = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+function adivinarTarjeta(meta, nombre) {
+  const txt = normTxt([meta.emisor, meta.titular, nombre].join(' '));
+  let best = '', score = 0;
+  for (const t of cfg().tarjetas) {
+    const [tj, per] = t.split('·').map(x => normTxt(x).trim());
+    let sc = 0;
+    for (const w of tj.split(/\s+/).filter(w => w.length > 1)) if (txt.includes(w)) sc += 2;
+    if (per && txt.includes(per)) sc += 3;
+    if (sc > score) { score = sc; best = t; }
+  }
+  if (score >= 3) return best;
+  if (/mercado ?pago/.test(txt) && !/visa|master/.test(txt)) return 'Mercado Pago (extracto)';
+  return best || fuentes()[0];
+}
+function armarItems(g) {
+  const I = S.imp, r = g.meta;
+  const ymC = I.ymCuotas || (/^\d{4}-\d{2}/.test(r.cierre || '') ? r.cierre.slice(0, 7) : S.ym);
+  g.ymUsado = ymC;
+  const quien = tjPersona(g.tarjeta);
+  const esTj = cfg().tarjetas.includes(g.tarjeta);
+  const metodo = esTj ? 'Tarjeta de Crédito' : /mercado/i.test(g.tarjeta) ? 'Transferencia MP' : 'Transferencia Bancaria';
+  g.items = (r.items || []).filter(x => x && x.monto > 0).map(x => {
+    const tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto';
+    const ars = Math.round((x.moneda === 'USD' ? x.monto * I.usd : x.monto) * 100) / 100;
+    const cuota = /^\d+\/\d+$/.test(String(x.cuota || '').replace(/\s/g, '')) ? String(x.cuota).replace(/\s/g, '') : '';
+    let fecha = /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) ? x.fecha : ymC + '-01';
+    if (cuota && Number(cuota.split('/')[0]) > 1) fecha = ymC + '-01';
+    let cat = x.categoria, sub = x.subcategoria;
+    if (x.clase === 'impuesto') { cat = 'Servicios e Impuestos'; sub = 'Comisiones Bancarias'; }
+    const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
+    if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? 'Otros Ingresos' : 'Servicios e Impuestos'; sub = ''; }
+    if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
+    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase: x.clase || 'consumo', tipo, categoria: cat, subcategoria: sub, catIA: cat, quien, metodo, ok: x.clase !== 'pago' };
+  });
+}
+function detectarRepetidos() {
+  const todos = S.imp.grupos.flatMap(g => g.items), usados = new Set();
+  const dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+  for (const it of todos) { if (/^ya cargado|mes cerrado/.test(it.flag || '')) { it.flag = ''; it.ok = it.clase !== 'pago'; } }
+  // 1) Iguales a un movimiento ya cargado (mismo monto, ±4 días)
+  for (const it of todos) {
+    const dup = S.d.movs.find(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && Math.abs(m.monto - it.ars) < 1 && dias(m.fecha, it.fecha) <= 4);
+    if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + dup.fecha.slice(8) + '/' + dup.fecha.slice(5, 7); it.ok = false; }
+  }
+  // 2) Ya cargados desglosados: 2 a 4 filas del mismo día y persona que suman exacto
+  for (const it of todos) {
+    if (it.flag || it.clase === 'pago') continue;
+    const cand = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && m.quien === it.quien && m.monto < it.ars && dias(m.fecha, it.fecha) <= 1).slice(0, 16);
+    let hallado = null;
+    const buscar = (desde, suma, sel) => {
+      if (hallado || sel.length > 4) return;
+      if (sel.length >= 2 && Math.abs(suma - it.ars) <= 2) { hallado = sel.slice(); return; }
+      for (let j = desde; j < cand.length && !hallado; j++) if (suma + cand[j].monto <= it.ars + 2) { sel.push(cand[j]); buscar(j + 1, suma + cand[j].monto, sel); sel.pop(); }
+    };
+    buscar(0, 0, []);
+    if (hallado) { hallado.forEach(m => usados.add(m.id)); it.flag = 'ya cargado desglosado en ' + hallado.length + ': ' + hallado.map(m => (m.nota || m.subcategoria) + ' ' + corto(m.monto)).join(' + '); it.ok = false; }
+  }
+  for (const it of todos) if (!it.flag && cerrado(it.fecha.slice(0, 7))) it.flag = 'cae en un mes cerrado';
+}
 async function impLeer() {
-  const I = S.imp || (S.imp = { estado: 'inicio', tarjeta: cfg().tarjetas[0] });
+  const I = S.imp || (S.imp = { estado: 'inicio', tarjeta: AUTO });
   I.texto = $('#imp-txt').value; I.usd = parseMonto($('#imp-usd').value) || S.d.tc?.tarjeta || 0; I.ymCuotas = $('#imp-ym').value || '';
-  if (!I.archivo && !I.texto.trim()) { toast('Elegí un archivo o pegá el texto'); return; }
-  if (I.archivo && I.archivo.size > 15e6) { toast('El archivo es muy grande (máx. 15 MB)'); return; }
-  I.estado = 'leyendo'; vImportar();
+  const fuentesLectura = (I.archivos || []).map(f => ({ file: f, nombre: f.name }));
+  if (I.texto.trim()) fuentesLectura.push({ texto: I.texto, nombre: 'Texto pegado' });
+  if (!fuentesLectura.length) { toast('Elegí archivos o pegá el texto'); return; }
+  const grande = fuentesLectura.find(x => x.file && x.file.size > 15e6); if (grande) { toast(grande.nombre + ' es muy grande (máx. 15 MB)'); return; }
+  I.estado = 'leyendo'; I.grupos = []; I.errores = []; I.futuras = true;
   const t0 = Date.now(); const tick = setInterval(() => { const el = $('#imp-seg'); if (el) el.textContent = Math.round((Date.now() - t0) / 1000) + ' s'; }, 1000);
-  try {
-    const arch = I.archivo ? await leerArchivo(I.archivo) : {};
-    if (I.texto.trim()) arch.texto = (arch.texto ? arch.texto + '\n' : '') + I.texto;
-    const r = await api('iaLeerResumen', arch, Object.assign(ctxIA(), { tarjeta: I.tarjeta }));
-    I.meta = r; I.futuras = true;
-    const ymC = I.ymCuotas || (/^\d{4}-\d{2}/.test(r.cierre || '') ? r.cierre.slice(0, 7) : S.ym);
-    I.ymUsado = ymC;
-    const quien = tjPersona(I.tarjeta);
-    const esTj = cfg().tarjetas.includes(I.tarjeta);
-    const metodo = esTj ? 'Tarjeta de Crédito' : /mercado/i.test(I.tarjeta) ? 'Transferencia MP' : 'Transferencia Bancaria';
-    const usados = new Set();
-    I.items = (r.items || []).filter(x => x && x.monto > 0).map(x => {
-      const tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto';
-      const ars = Math.round((x.moneda === 'USD' ? x.monto * I.usd : x.monto) * 100) / 100;
-      const cuota = /^\d+\/\d+$/.test(String(x.cuota || '').replace(/\s/g, '')) ? String(x.cuota).replace(/\s/g, '') : '';
-      let fecha = /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) ? x.fecha : ymC + '-01';
-      if (cuota && Number(cuota.split('/')[0]) > 1) fecha = ymC + '-01';
-      let cat = x.categoria, sub = x.subcategoria;
-      if (x.clase === 'impuesto') { cat = 'Servicios e Impuestos'; sub = 'Comisiones Bancarias'; }
-      const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
-      if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? 'Otros Ingresos' : 'Servicios e Impuestos'; sub = ''; }
-      if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
-      const it = { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase: x.clase || 'consumo', tipo, categoria: cat, subcategoria: sub, catIA: cat, quien, metodo, ok: x.clase !== 'pago' };
-      return it;
-    });
-    const dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
-    // 1) Renglones idénticos a un movimiento ya cargado (mismo monto, ±4 días)
-    for (const it of I.items) {
-      const dup = S.d.movs.find(m => !usados.has(m.id) && m.tipo === it.tipo && Math.abs(m.monto - it.ars) < 1 && dias(m.fecha, it.fecha) <= 4);
-      if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + dup.fecha.slice(8) + '/' + dup.fecha.slice(5, 7); it.ok = false; }
-    }
-    // 2) Renglones que ya están cargados desglosados: varias filas del mismo día y persona que suman exacto
-    for (const it of I.items) {
-      if (it.flag || it.clase === 'pago') continue;
-      const cand = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.quien === it.quien && m.monto < it.ars && dias(m.fecha, it.fecha) <= 1).slice(0, 16);
-      let hallado = null;
-      const buscar = (desde, suma, sel) => {
-        if (hallado || sel.length > 4) return;
-        if (sel.length >= 2 && Math.abs(suma - it.ars) <= 2) { hallado = sel.slice(); return; }
-        for (let j = desde; j < cand.length && !hallado; j++) if (suma + cand[j].monto <= it.ars + 2) { sel.push(cand[j]); buscar(j + 1, suma + cand[j].monto, sel); sel.pop(); }
-      };
-      buscar(0, 0, []);
-      if (hallado) {
-        hallado.forEach(m => usados.add(m.id));
-        it.flag = 'ya cargado desglosado en ' + hallado.length + ': ' + hallado.map(m => (m.nota || m.subcategoria) + ' ' + corto(m.monto)).join(' + ');
-        it.ok = false;
-      }
-    }
-    for (const it of I.items) if (!it.flag && cerrado(it.fecha.slice(0, 7))) it.flag = 'cae en un mes cerrado';
-    I.estado = 'revisar';
-  } catch (e) { I.estado = 'error'; I.error = e.message; }
-  clearInterval(tick); render();
+  for (let k = 0; k < fuentesLectura.length; k++) {
+    const f = fuentesLectura[k];
+    I.prog = { i: k + 1, n: fuentesLectura.length, nombre: f.nombre }; vImportar();
+    try {
+      const arch = f.file ? await leerArchivo(f.file) : { texto: f.texto };
+      const tjSel = I.tarjeta && I.tarjeta !== AUTO ? I.tarjeta : '';
+      const meta = await api('iaLeerResumen', arch, Object.assign(ctxIA(), { tarjeta: tjSel }));
+      const g = { nombre: f.nombre, meta, tarjeta: tjSel || adivinarTarjeta(meta, f.nombre) };
+      armarItems(g); I.grupos.push(g);
+    } catch (e) { I.errores.push(f.nombre + ' (' + e.message + ')'); }
+  }
+  clearInterval(tick);
+  if (!I.grupos.length) { I.estado = 'error'; I.error = 'No se pudo leer ningún archivo. ' + I.errores.join(' · '); }
+  else { detectarRepetidos(); I.estado = 'revisar'; }
+  render();
 }
 async function impGuardar() {
-  const I = S.imp, sel = I.items.filter(x => x.ok && x.clase !== 'pago');
-  if (!sel.length) { toast('No hay nada seleccionado'); return; }
-  const lista = [];
-  for (const x of sel) {
-    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : ''), origen: 'resumen:' + I.tarjeta, revisar: '' };
-    if (m.monto < 0) { m.tipo = 'gasto'; }
+  const I = S.imp;
+  const lista = [], reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
+  for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && x.clase !== 'pago')) {
+    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '' };
     lista.push(m);
     if (I.futuras && x.cuota) {
       const [k, n] = x.cuota.split('/').map(Number);
       for (let c = k + 1; c <= n; c++) {
         const ym = ymAdd(x.fecha.slice(0, 7), c - k);
         if (!S.d.movs.some(o => o.fecha.startsWith(ym) && Math.abs(o.monto - x.ars) < 1 && o.cuota === c + '/' + n))
-          lista.push(Object.assign({}, m, { fecha: ym + '-01', cuota: c + '/' + n, origen: 'cuotas', nota: m.nota }));
+          lista.push(Object.assign({}, m, { fecha: ym + '-01', cuota: c + '/' + n, origen: 'cuotas' }));
       }
     }
+    const key = normTxt(x.descripcion).replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
+    if (key && x.categoria !== x.catIA) { reglas[key] = [x.categoria, x.subcategoria]; aprendidas++; }
   }
-  // Aprender: comercio → categoría cuando la corrigieron
-  const reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
-  for (const x of sel) {
-    const k = String(x.descripcion).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
-    if (k && x.categoria !== x.catIA) { reglas[k] = [x.categoria, x.subcategoria]; aprendidas++; }
-  }
-  const tj = I.tarjeta;
+  if (!lista.length) { toast('No hay nada seleccionado'); return; }
+  const grupos = I.grupos;
   S.imp = null;
   await guardarMovs(lista, lista.length + ' movimientos guardados');
   if (aprendidas) { cfg().reglas = reglas; api('saveConfig', 'reglas', reglas).catch(() => {}); }
-  // marcar el resumen como cargado en el cierre del mes
-  const ymR = I.ymUsado || S.ym, M = Object.assign({ checklist: {} }, mes(ymR));
-  if (cfg().tarjetas.includes(tj) || /mercado/i.test(tj)) {
-    M.checklist = Object.assign({}, M.checklist, { [cfg().tarjetas.includes(tj) ? 'tj:' + tj : 'mp']: true });
-    guardarMes(ymR, M);
-  }
+  // marcar cada resumen como cargado en el cierre de su mes
+  const porMes = {};
+  for (const g of grupos) { const k = cfg().tarjetas.includes(g.tarjeta) ? 'tj:' + g.tarjeta : /mercado/i.test(g.tarjeta) ? 'mp' : ''; if (k) (porMes[g.ymUsado] = porMes[g.ymUsado] || []).push(k); }
+  for (const ym in porMes) { const M = Object.assign({ checklist: {} }, mes(ym)); M.checklist = Object.assign({}, M.checklist); porMes[ym].forEach(k => M.checklist[k] = true); await guardarMes(ym, M); }
 }
 
 /* ───────── Vista: Año ───────── */
@@ -872,17 +899,18 @@ const ON = {
   'f-cuotas': () => { leerForm(); formRender(); },
   'check': el => { const M = Object.assign({}, mes(S.ym)); M.checklist = Object.assign({}, M.checklist, { [el.dataset.k]: el.checked }); guardarMes(S.ym, M); },
   'nota-mes': el => { const M = Object.assign({}, mes(S.ym)); if ((M.nota || '') === el.value) return; M.nota = el.value; guardarMes(S.ym, M); },
-  'imp-file': el => { const f = el.files[0]; if (!f) return; S.imp = Object.assign(S.imp || { estado: 'inicio', tarjeta: cfg().tarjetas[0] }, { archivo: f, texto: $('#imp-txt')?.value || '' }); vImportar(); },
-  'imp-ok': el => { S.imp.items[el.dataset.i].ok = el.checked; vImportar(); },
+  'imp-file': el => { const fs = [...(el.files || [])]; if (!fs.length) return; S.imp = Object.assign(S.imp || { estado: 'inicio', tarjeta: AUTO }, { archivos: fs, texto: $('#imp-txt')?.value || '', estado: 'inicio' }); vImportar(); },
+  'imp-ok': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].ok = el.checked; vImportar(); },
+  'imp-gtj': el => { const g = S.imp.grupos[el.dataset.g]; g.tarjeta = el.value; armarItems(g); detectarRepetidos(); vImportar(); },
   'imp-fut': el => { S.imp.futuras = el.checked; },
-  'imp-cat': el => { const x = S.imp.items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
-  'imp-sub': el => { S.imp.items[el.dataset.i].subcategoria = el.value; }
+  'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
+  'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.f) cerrarSheet(); });
 document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.preventDefault(); $('#drop').classList.add('over'); } });
-document.addEventListener('drop', e => { if (e.target.closest('#drop')) { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) ON['imp-file']({ files: [f] }); } });
+document.addEventListener('drop', e => { if (e.target.closest('#drop')) { e.preventDefault(); const fs = e.dataTransfer.files; if (fs.length) ON['imp-file']({ files: fs }); } });
 
 /* ───────── Arranque ───────── */
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
