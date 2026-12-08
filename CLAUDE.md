@@ -8,8 +8,10 @@ App de finanzas personales de una familia (dos personas). La usan todos los día
 docs/            App web instalable (PWA). HTML + CSS + JS sin dependencias ni build.
                  Se publica sola con GitHub Pages (rama main, carpeta /docs):
                  https://pabloscevola.github.io/finanzas-familia/
+                 docs/nucleo.js: cálculos que comparten la app y el servidor (indicadores, reglas, bonos, tenencias,
+                 recordatorios). Va sin "?." ni "??" para que ande en Apps Script; cambiarlo cambia los dos lados.
 privado/         NO está en git (.gitignore). Servidor, datos y notas personales.
-  backend/       Servidor en Google Apps Script (Code.gs) + configuración de clasp.
+  backend/       Servidor en Google Apps Script (Code.gs y nucleo.js, copia de docs/nucleo.js) + configuración de clasp.
   NOTAS.md       IDs, URLs, contexto de la familia, decisiones y pendientes. Leelo al empezar.
   herramientas/  Vista previa con datos reales y prueba del servidor sin Google.
 ```
@@ -25,10 +27,10 @@ privado/         NO está en git (.gitignore). Servidor, datos y notas personale
 1. **En el repositorio no van datos personales.** Nada de montos, nombres, IDs de planillas, URL del servidor, token ni claves. El repositorio es público porque GitHub Pages lo necesita.
 2. **Nunca escribir ni mostrar** el token de la app ni la clave de Anthropic. Si hace falta, se le pide a la persona que la pegue.
 3. Cada vez que cambies `docs/`, subí la versión de `VERSION` en app.js y el nombre del caché en sw.js, para que los celulares se actualicen. La excepción es `docs/fund/`: los datos que actualiza el proceso semanal, que el service worker pide primero a la red. Ese proceso hace commits en main, así que antes de trabajar corré `git pull --rebase`.
-4. El servidor se publica con clasp: primero `clasp push` y después `clasp deploy -i <ID de implementación>`. Hay que usar **siempre el mismo ID de implementación** (está en privado/NOTAS.md) para que la URL no cambie.
+4. El servidor se publica con clasp: primero `sh privado/herramientas/clasp-push.sh` (copia docs/nucleo.js al servidor y hace `clasp push`) y después `clasp deploy -i <ID de implementación>`. Si cambiás nucleo.js, publicá el servidor antes que la app. Hay que usar **siempre el mismo ID de implementación** (está en privado/NOTAS.md) para que la URL no cambie.
 5. Los cambios en el formato de las pestañas tienen que mantener compatibilidad con los datos que ya existen. Fechas y cuotas se guardan como texto (`escribir_` les pone formato `@`).
 6. La app tiene una CSP estricta en `docs/index.html`: solo archivos propios, sin scripts ni hojas de estilo en línea (se permiten los atributos `style`), y conexiones solo con Apps Script. La tipografía Inter está en `docs/fonts/` y la librería de Firebase Messaging, en `docs/vendor/`; la CSP suma a propósito los dos dominios de registro de Firebase. Si hace falta otro dominio, hay que sumarlo a la CSP a propósito; no se cargan recursos de terceros.
-7. Antes de publicar, probá: `node --check` en app.js y Code.gs, la vista previa con datos reales, la prueba del servidor y la de la app, y, si tocaste `tools/sec-balances.js`, `probar-sec.js` (ver privado/herramientas).
+7. Antes de publicar, probá: `node --check` en app.js, nucleo.js y Code.gs, la vista previa con datos reales, la prueba del servidor y la de la app, y, si tocaste `tools/sec-balances.js`, `probar-sec.js` (ver privado/herramientas).
 
 ## Diseño
 
@@ -80,10 +82,12 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - usa la búsqueda básica (`web_search_20250305`), porque la de filtrado dinámico devuelve el texto sin citas;
   - la última ficha de cada activo queda en la pestaña Fichas;
   - describe datos, riesgos y escenarios, sin recomendar.
-- **Notificaciones (fase N1):**
+- **Notificaciones (fases N1 y N2):**
   - con Firebase Cloud Messaging: la app registra el celular (`savePush`, pestaña Dispositivos) y cada uno elige sus avisos en Ajustes;
   - el servidor manda con la API HTTP v1 (`enviarPush_`, permiso `firebase.messaging`) y el service worker muestra el aviso;
-  - avisos actuales: revisión de una posición del diario, mes sin cerrar (días 5, 10 y 15) y revisión de mitad de mes; las alertas de reglas y los pagos de bonos van en la fase N2.
+  - `avisosDiarios_` corre con la cotización de las 19 h: alertas de reglas (cuando empiezan a cumplirse, con el historial del día), pagos de bonos (hasta 5 días antes), revisión del diario, mes sin cerrar (días 5, 10 y 15), fijos sin confirmar y resúmenes de tarjeta por vencer o que faltan cargar; la revisión de mitad de mes la dispara `analisisQuincena`;
+  - cada aviso sale una vez: lo avisado queda en la propiedad `AVISOS_ESTADO` (se olvida a los 120 días);
+  - dicen lo justo, sin montos, y no recomiendan.
 - **Revisión de mitad de mes:** desde el día 16, la primera app que abre pide `analisisQuincena` y el texto queda en `Config.analisisAuto`.
 - **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas, fin de mes (sueldos y débitos de ciertos comercios cobrados desde el día 25 cuentan para el mes siguiente, en `Config.mesSiguiente`), modelo de Claude por tarea y exportación a CSV.
 
@@ -100,5 +104,5 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   Las cuentas y el detalle están en privado/NOTAS.md; el diseño, en privado/ETAPA2-diseno.md. Es diagnóstico y estructura: no se dan recomendaciones de inversión.
 - **Etapa 3:**
   - escenarios: sin horas extras o con un salto del dólar;
-  - recordatorios;
+  - recordatorios (hechos: fijos sin confirmar y resúmenes de tarjeta; ver Notificaciones);
   - comparación interanual.
