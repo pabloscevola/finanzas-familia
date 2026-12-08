@@ -1,11 +1,13 @@
 // Guarda la app para que abra rápido y sin conexión. Los datos NO pasan por acá.
-const CACHE = 'finanzas-v1.8.0';
+const CACHE = 'finanzas-v1.9.0';
 const ARCHIVOS = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'icon.svg'];
-self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS))); self.skipWaiting(); });
+// Al instalar baja todo del servidor ('reload'), nunca del caché del navegador, para no quedar con un archivo viejo.
+self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
-  // Red primero (para recibir actualizaciones), caché si no hay conexión
-  e.respondWith(fetch(e.request).then(r => { const copia = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copia)); return r; }).catch(() => caches.match(e.request)));
+  // Caché primero: la app abre al instante aun con mala señal. Las versiones nuevas llegan con un sw.js nuevo
+  // (otro nombre de CACHE), que vuelve a bajar todos los archivos al instalarse; la app avisa para recargar.
+  e.respondWith(caches.open(CACHE).then(c => c.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request).then(res => { if (res.ok) c.put(e.request, res.clone()); return res; }))));
 });

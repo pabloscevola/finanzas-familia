@@ -260,3 +260,5 @@ textarea{min-height:80px;resize:vertical}
 .cat-ed summary{cursor:pointer;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;list-style-position:outside}
 .cat-ed summary b{font-weight:500;font-size:14px}
 .cat-ed textarea{min-height:0;font-size:14px}
+.toast:not(.on){pointer-events:none}
+.toast-btn{background:none;border:0;color:inherit;font-weight:600;text-decoration:underline;margin-left:8px;padding:4px 2px}

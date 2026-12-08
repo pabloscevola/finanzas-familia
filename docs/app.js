@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -50,28 +50,37 @@ const S = {
   filtro: { q: '', tipo: '', cat: '', quien: '', metodo: '', alcance: 'mes' },
   imp: (i => i && i.estado === 'revisar' ? Object.assign(i, { guardando: false }) : null)(store.get('imp', null)), // importación en curso (la revisión se guarda en el celular)
   analisis: {},
-  verMas: 300
+  verMas: 300,
+  cola: store.get('cola', []),         // cambios guardados en el celular que todavía no llegaron al servidor
+  recientes: [],                       // cambios subidos hace poco (para no perderlos si llega una descarga vieja)
+  cargadoEn: 0
 };
 
 /* ───────── Servidor ───────── */
+/** Error de conexión (no llegó al servidor o no contestó a tiempo): se reintenta solo. */
+const errRed = msg => Object.assign(new Error(msg), { red: true });
 async function api(accion, ...args) {
   if (window.FF_MOCK) return window.FF_MOCK(accion, args);
   if (!S.conf?.url) throw new Error('Falta conectar la app');
   setSync('busy');
+  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), /^ia/.test(accion) ? 180000 : 45000);
   try {
-    const r = await fetch(S.conf.url, {
-      method: 'POST', redirect: 'follow',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ token: S.conf.token, accion, args, persona: S.conf.persona })
-    });
-    const j = await r.json();
+    let r, j;
+    try {
+      r = await fetch(S.conf.url, {
+        method: 'POST', redirect: 'follow', signal: ctrl.signal,
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ token: S.conf.token, accion, args, persona: S.conf.persona })
+      });
+      j = await r.json();
+    } catch (e) { throw errRed(ctrl.signal.aborted ? 'el servidor tardó demasiado' : 'sin conexión'); }
     if (!j.ok) throw new Error(j.error === 'no_autorizado' ? 'Token incorrecto: revisalo en Ajustes' : j.error);
     setSync('ok');
     return j.data;
   } catch (e) {
     setSync('err', e.message);
     throw e;
-  }
+  } finally { clearTimeout(tm); }
 }
 function setSync(st, msg) {
   const el = $('#sync'); if (!el) return;
@@ -79,16 +88,98 @@ function setSync(st, msg) {
   el.lastElementChild.textContent = st === 'busy' ? 'Sincronizando…' : st === 'err' ? 'Sin conexión: ' + (msg || '') : 'Sincronizado ' + new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
 }
 async function cargar(silencioso) {
+  const t0 = Date.now();
+  if (S.cola.length) await procesarCola();
   try {
     const d = await api('getData');
-    S.d = d; reindex(); store.set('data', d);
-    render();
+    // Lo que se guardó en el celular y todavía no estaba en el servidor cuando armó esta respuesta, se vuelve a aplicar.
+    for (const op of S.recientes.filter(r => r.t >= t0).map(r => r.op).concat(S.cola)) aplicarOp(d, op);
+    S.d = d; S.cargadoEn = Date.now(); reindex(); store.set('data', d);
+    // Al refrescar solo, no se redibujan pantallas con campos que la persona puede estar escribiendo.
+    if (!silencioso || ['mes', 'movs', 'anio'].includes(S.view)) render(); else pintarCola();
     if (!silencioso) toast('Datos actualizados');
   } catch (e) {
     if (!S.d) { $('#cargando').innerHTML = '<div><b>No se pudo conectar.</b><br><span class="mut">' + esc(e.message) + '</span></div><button class="btn" data-act="setup">Revisar conexión</button>'; }
     else toast('Sin conexión: se muestran los últimos datos guardados');
   }
 }
+/* ───────── Cola de cambios: nada de lo que se carga se pierde por falta de señal ───────── */
+const guardarCola = () => store.set('cola', S.cola);
+/** Aplica un cambio sobre los datos (en pantalla, o sobre una descarga nueva del servidor). Repetirlo no cambia nada. */
+function aplicarOp(d, op) {
+  const [a0, a1] = op.args;
+  if (op.accion === 'patchMovs') {
+    for (const p of a0) {
+      const m = d.movs.find(x => x.id === p.id);
+      if (m) Object.assign(m, p.cambios || p.alta);
+      else if (p.alta) d.movs.push(Object.assign({ id: p.id }, p.alta));
+    }
+  } else if (op.accion === 'deleteMovs') { const ids = new Set(a0); d.movs = d.movs.filter(m => !ids.has(m.id)); }
+  else if (op.accion === 'restaurarMovs') { for (const m of op.local || []) if (!d.movs.some(x => x.id === m.id)) d.movs.push(Object.assign({}, m)); }
+  else if (op.accion === 'patchMes') {
+    const M = d.meses[a0] = Object.assign({ estado: 'abierto', checklist: {}, nota: '' }, d.meses[a0]);
+    M.checklist = Object.assign({}, M.checklist, a1.checklist);
+    for (const k of ['estado', 'excluir', 'mep', 'nota', 'cerradoPor', 'cerradoEl']) if (a1[k] !== undefined) M[k] = a1[k];
+  } else if (op.accion === 'aprenderReglas') {
+    const r = d.cfg.reglas = Object.assign({}, d.cfg.reglas);
+    Object.assign(r, a0.poner || {}); (a0.quitar || []).forEach(k => delete r[k]);
+  }
+}
+/** Guarda el cambio en el celular, lo muestra y trata de subirlo. Devuelve true si ya llegó al servidor. */
+async function encolar(accion, args, o = {}) {
+  const op = { op: nuevoId(), accion, args, local: o.local, intentos: 0, t: Date.now() };
+  aplicarOp(S.d, op); S.cola.push(op); guardarCola(); store.set('data', S.d); reindex(); render();
+  await procesarCola();
+  const subido = !S.cola.includes(op);
+  if (!subido) toast(op.error ? 'No se pudo subir: ' + op.error : 'Guardado en el celular: se sube solo cuando haya conexión');
+  else if (o.msg) toast(o.msg, o.accion);
+  return subido;
+}
+let procesando = null, esperaCola = 0, timerCola = null;
+/** Sube los cambios en orden. Sin conexión, reintenta solo cada vez más espaciado; un error del servidor se reintenta 4 veces. */
+function procesarCola() {
+  if (procesando) return procesando;
+  procesando = (async () => {
+    clearTimeout(timerCola);
+    try {
+      for (let op; (op = S.cola.find(x => !x.error));) {
+        try {
+          const res = await api(op.accion, ...op.args);
+          S.cola = S.cola.filter(x => x !== op); guardarCola();
+          S.recientes = S.recientes.filter(r => Date.now() - r.t < 300000).concat([{ op, t: Date.now() }]);
+          esperaCola = 0;
+          // Si otro celular ya lo había borrado, se saca de la pantalla en lugar de revivirlo.
+          if (op.accion === 'patchMovs' && res?.borrados?.length) {
+            const b = new Set(res.borrados); S.d.movs = S.d.movs.filter(m => !b.has(m.id)); store.set('data', S.d); reindex(); render();
+            toast(res.borrados.length === 1 ? 'Ese movimiento ya lo había borrado otro celular' : res.borrados.length + ' movimientos ya los había borrado otro celular');
+          }
+        } catch (e) {
+          if (!e.red && ++op.intentos >= 4) op.error = e.message;
+          guardarCola();
+          if (!op.error) { esperaCola = Math.min(300000, (esperaCola || 2500) * 2); timerCola = setTimeout(procesarCola, esperaCola); break; }
+        }
+      }
+    } finally { procesando = null; pintarCola(); }
+  })();
+  return procesando;
+}
+/** Estado de la cola en el menú y en la pantalla Mes. */
+function pintarCola() {
+  const n = S.cola.length, nErr = S.cola.filter(o => o.error).length;
+  const firma = n + '|' + nErr;
+  if (n) { setSync('err'); const t = $('#sync')?.lastElementChild; if (t) t.textContent = nErr ? nErr + ' sin poder subir' : n + (n === 1 ? ' cambio sin subir' : ' cambios sin subir'); }
+  else if (pintarCola.firma && pintarCola.firma !== firma) setSync('ok');
+  if (pintarCola.firma !== undefined && pintarCola.firma !== firma && S.view === 'mes' && S.d) vMes();
+  pintarCola.firma = firma;
+}
+function colaCard() {
+  const n = S.cola.length, err = S.cola.filter(o => o.error);
+  if (err.length) return `<div class="alert"><div><b>${err.length === 1 ? 'Un cambio no se pudo subir' : err.length + ' cambios no se pudieron subir'}.</b> ${esc(err[0].error)}</div>
+    <button class="btn sec" data-act="cola-reintentar">Reintentar</button>${S.confDescartar ? '<button class="btn dan" data-act="cola-descartar-si">Sí, descartar</button>' : '<button class="btn sec" data-act="cola-descartar">Descartar</button>'}</div>`;
+  if (n) return `<div class="alert info"><div><b>${n === 1 ? 'Un cambio guardado' : n + ' cambios guardados'} en este celular.</b> Se suben solos cuando vuelva la conexión.</div><button class="btn sec" data-act="cola-reintentar">Subir ahora</button></div>`;
+  return '';
+}
+
 function reindex() {
   S.idx = {};
   for (const m of S.d.movs) { const k = String(m.fecha).slice(0, 7); (S.idx[k] = S.idx[k] || []).push(m); }
@@ -150,7 +241,13 @@ function render() {
   $$('.nav button[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === S.view));
   ({ mes: vMes, movs: vMovs, importar: vImportar, anio: vAnio, patrimonio: vPatrimonio, ajustes: vAjustes })[S.view]?.();
 }
-function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2600); }
+/** Aviso abajo. Con accion ({txt, fn}) muestra un botón (por ejemplo "Deshacer") y dura más. */
+function toast(t, accion) {
+  const el = $('#toast');
+  el.innerHTML = esc(t) + (accion ? ` <button class="toast-btn" data-act="toast-accion">${esc(accion.txt)}</button>` : '');
+  toast.fn = accion?.fn || null; el.classList.add('on'); clearTimeout(toast.t);
+  toast.t = setTimeout(() => { el.classList.remove('on'); toast.fn = null; }, accion ? 6000 : 2600);
+}
 
 /* ───────── Vista: Mes ───────── */
 function vMes() {
@@ -164,6 +261,8 @@ function vMes() {
 
   let h = '';
   if (abiertosAntes.length) h += `<div class="alert"><div><b>${abiertosAntes.length === 1 ? 'Falta cerrar ' : 'Faltan cerrar '}${abiertosAntes.reverse().map(ymNom).join(', ')}.</b> Hasta que se cierren no entran en los promedios.</div><button class="btn sec" data-act="ir-mes" data-ym="${abiertosAntes[0]}">Ir</button></div>`;
+  h += colaCard();
+  if (S.versionNueva) h += `<div class="alert info"><div><b>Hay una versión nueva de la app.</b></div><button class="btn sec" data-act="actualizar-app">Actualizar</button></div>`;
   if (S.imp?.estado === 'revisar') h += `<div class="alert"><div><b>Hay una revisión de resúmenes sin guardar.</b> Quedó guardada en este celular.</div><button class="btn sec" data-act="ir" data-v="importar">Seguir</button></div>`;
   if (M.nota) h += `<div class="alert info"><div>${esc(M.nota)}</div></div>`;
 
@@ -312,7 +411,7 @@ function vMovs() {
 /* ───────── Hoja de carga / edición ───────── */
 function abrirForm(m, extra) {
   const yo = cfg().personas.includes(S.conf?.persona) ? S.conf.persona : cfg().personas[0];
-  S.f = m ? Object.assign({}, m, { cuotas: 1, devol: m.monto < 0, monto: Math.abs(m.monto) }) : Object.assign({ tipo: 'gasto', monto: 0, categoria: '', subcategoria: '', metodo: 'Efectivo', quien: yo, para: '', fecha: S.ym === hoy().slice(0, 7) ? hoy() : S.ym + '-01', cuotas: 1, nota: '', origen: 'app' }, extra || {});
+  S.f = m ? Object.assign({}, m, { cuotas: 1, devol: m.monto < 0, monto: Math.abs(m.monto) }) : Object.assign({ tipo: 'gasto', monto: 0, categoria: '', subcategoria: '', metodo: cfg().metodos.includes(rol('efectivo')) ? rol('efectivo') : cfg().metodos[0], quien: yo, para: '', fecha: S.ym === hoy().slice(0, 7) ? hoy() : S.ym + '-01', cuotas: 1, nota: '', origen: 'app' }, extra || {});
   S.f.multi = null; S.f.dicta = '';
   formRender(); abrirSheet();
   if (!m) setTimeout(() => $('#f-monto')?.focus(), 250);
@@ -352,7 +451,7 @@ function formRender() {
     <label class="f">Quién</label><div class="chips">${chips(cfg().personas, f.quien, 'f-quien')}</div>
     ${f.tipo === 'gasto' && cfg().etiquetas.length ? `<label class="f">Para (opcional)</label><div class="chips">${chips(cfg().etiquetas, f.para, 'f-para')}</div>` : ''}
     <div class="row"><div><label class="f" for="f-fecha">Fecha</label><input id="f-fecha" type="date" value="${esc(f.fecha)}" data-on="f-fecha"></div>
-    ${nuevo && f.tipo === 'gasto' && !f.devol && f.metodo === 'Tarjeta de Crédito' ? `<div><label class="f" for="f-cuotas">Cuotas</label><select id="f-cuotas" data-on="f-cuotas">${[1, 2, 3, 4, 5, 6, 9, 12, 18, 24].map(n => `<option ${n == f.cuotas ? 'selected' : ''} value="${n}">${n === 1 ? 'Sin cuotas' : n + ' cuotas'}</option>`).join('')}</select></div>` : ''}
+    ${nuevo && f.tipo === 'gasto' && !f.devol && f.metodo === rol('tarjeta') ? `<div><label class="f" for="f-cuotas">Cuotas</label><select id="f-cuotas" data-on="f-cuotas">${[1, 2, 3, 4, 5, 6, 9, 12, 18, 24].map(n => `<option ${n == f.cuotas ? 'selected' : ''} value="${n}">${n === 1 ? 'Sin cuotas' : n + ' cuotas'}</option>`).join('')}</select></div>` : ''}
     ${!nuevo && f.cuota ? `<div><label class="f">Cuota</label><input type="text" value="${esc(f.cuota)}" data-on="f-cuota"></div>` : ''}</div>
     ${nuevo && !f.devol && f.cuotas > 1 && f.monto ? `<p class="small mut">Total ${ars(f.monto)} en ${f.cuotas} cuotas de ${ars(f.monto / f.cuotas)}. La 1ª va en la fecha de compra y las demás el 1° de cada mes siguiente.</p>` : ''}
     <label class="f" for="f-nota">Detalle (opcional)</label><input id="f-nota" type="text" placeholder="Comercio o detalle" value="${esc(f.nota)}" data-on="f-nota">
@@ -382,21 +481,29 @@ function armarMovs(f) {
   return out;
 }
 const nuevoId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-/** Guarda en pantalla y en el servidor. Devuelve true si el servidor lo guardó; si no, revierte y devuelve false. */
+const CAMPOS_MOV = ['fecha', 'tipo', 'categoria', 'subcategoria', 'monto', 'metodo', 'quien', 'para', 'cuota', 'nota', 'origen', 'revisar'];
+/**
+ * Guarda en pantalla y en el celular, y lo sube. De un movimiento que ya existía se manda solo lo que cambió,
+ * así no se pisa lo que el otro celular cambió en otros campos. Nunca se pierde: si no hay señal, queda en la cola.
+ */
 async function guardarMovs(lista, msg) {
-  lista.forEach(m => { if (!m.id) m.id = nuevoId(); });
-  const ids = new Set(lista.map(m => m.id));
-  const antes = S.d.movs;
-  S.d.movs = S.d.movs.filter(m => !ids.has(m.id)).concat(lista.map(m => Object.assign({}, m)));
-  reindex(); render(); store.set('data', S.d);
-  try { await api('saveMovs', lista); toast(msg || 'Guardado'); return true; }
-  catch (e) { S.d.movs = antes; reindex(); render(); store.set('data', S.d); toast('No se pudo guardar: ' + e.message); return false; }
+  const parches = [];
+  for (const m of lista) {
+    if (!m.id) m.id = nuevoId();
+    const ant = S.d.movs.find(x => x.id === m.id);
+    if (!ant) { const alta = {}; for (const k of CAMPOS_MOV) alta[k] = m[k] ?? ''; parches.push({ id: m.id, alta }); continue; }
+    const cambios = {};
+    for (const k of CAMPOS_MOV) if (k in m && (m[k] ?? '') !== (ant[k] ?? '')) cambios[k] = m[k] ?? '';
+    if (Object.keys(cambios).length) parches.push({ id: m.id, cambios });
+  }
+  if (!parches.length) { toast(msg || 'Guardado'); return true; }
+  await encolar('patchMovs', [parches], { msg: msg || 'Guardado' });
+  return true;
 }
+/** Borrado recuperable, con "Deshacer". */
 async function borrarMovs(ids) {
-  const antes = S.d.movs, set = new Set(ids);
-  S.d.movs = S.d.movs.filter(m => !set.has(m.id)); reindex(); render(); store.set('data', S.d);
-  try { await api('deleteMovs', ids); toast('Eliminado'); }
-  catch (e) { S.d.movs = antes; reindex(); render(); store.set('data', S.d); toast('No se pudo eliminar: ' + e.message); }
+  const set = new Set(ids), quitados = S.d.movs.filter(m => set.has(m.id)).map(m => Object.assign({}, m));
+  await encolar('deleteMovs', [ids], { msg: quitados.length > 1 ? quitados.length + ' eliminados' : 'Eliminado', accion: { txt: 'Deshacer', fn: () => encolar('restaurarMovs', [ids], { local: quitados, msg: 'Restaurado' }) } });
 }
 function leerForm() {
   const f = S.f; if (!f) return;
@@ -408,7 +515,7 @@ function leerForm() {
   if (g('f-cuotas')) f.cuotas = Number(g('f-cuotas').value);
 }
 function ctxIA() {
-  return { hoy: hoy(), gastos: cfg().gastos.filter(c => c.grupo !== 'otro'), ingresos: cfg().ingresos, metodos: cfg().metodos, personas: cfg().personas, etiquetas: cfg().etiquetas, reglas: cfg().reglas || {}, yo: S.conf?.persona || cfg().personas[0] };
+  return { roles: roles(), hoy: hoy(), gastos: cfg().gastos.filter(c => c.grupo !== 'otro'), ingresos: cfg().ingresos, metodos: cfg().metodos, personas: cfg().personas, etiquetas: cfg().etiquetas, reglas: cfg().reglas || {}, yo: S.conf?.persona || cfg().personas[0] };
 }
 /** Lo que devuelve Claude se acepta solo si existe en la configuración; si no, queda vacío para que la persona elija. */
 function validarIA(m) {
@@ -464,13 +571,22 @@ async function interpretar() {
 const AUTO = 'Detectar automáticamente';
 const NO_IMPORTA = { pago: 'Pago de la tarjeta: no se importa', ajuste: 'Movimiento interno: no se importa' };
 const importable = x => !NO_IMPORTA[x.clase];
-const SUELDO = 'Sueldo Neto';
+/** Métodos y categorías con un papel especial. Se guardan en Config.roles y se actualizan al renombrar. */
+const ROLES_DEF = { tarjeta: 'Tarjeta de Crédito', transferencia: 'Transferencia Bancaria', billetera: 'Transferencia MP', efectivo: 'Efectivo', catImpuestos: 'Servicios e Impuestos', subImpuestos: 'Comisiones Bancarias', subSueldo: 'Sueldo Neto', catOtrosIngresos: 'Otros Ingresos' };
+const roles = () => Object.assign({}, ROLES_DEF, cfg().roles);
+const rol = k => roles()[k];
+/** Al renombrar métodos o categorías, los roles que usaban el nombre viejo pasan al nuevo. */
+async function renombrarRoles(ren) {
+  const r = roles(); let ch = false;
+  for (const x of ren) for (const k in r) if (r[k] === x.o) { r[k] = x.v; ch = true; }
+  if (ch) { cfg().roles = r; store.set('data', S.d); await api('saveConfig', 'roles', r).catch(e => toast('No se pudieron guardar los roles: ' + e.message)); }
+}
 const mesSig = () => Object.assign({ desde: 25, comercios: [] }, cfg().mesSiguiente);
 const palabras = t => normTxt(t).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
 /** ¿La descripción menciona alguno de los comercios? (todas las palabras de la clave, como palabras enteras) */
 const deComercio = (desc, comercios) => { const w = palabras(desc); return comercios.some(c => { const k = palabras(c); return k.length && k.every(p => w.includes(p)); }); };
 /** Sueldos y débitos de fin de mes que cuentan para el mes siguiente. */
-const correMesSiguiente = (tipo, sub, desc, cuota, fecha) => { const ms = mesSig(); return !cuota && Number(fecha.slice(8, 10)) >= ms.desde && ((tipo === 'ingreso' && sub === SUELDO) || (tipo === 'gasto' && deComercio(desc, ms.comercios))); };
+const correMesSiguiente = (tipo, sub, desc, cuota, fecha) => { const ms = mesSig(); return !cuota && Number(fecha.slice(8, 10)) >= ms.desde && ((tipo === 'ingreso' && sub === rol('subSueldo')) || (tipo === 'gasto' && deComercio(desc, ms.comercios))); };
 const ddmm = f => f.slice(8, 10) + '/' + f.slice(5, 7);
 const usd2 = n => (n < 0 ? '−' : '') + 'US$ ' + Math.abs(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** Control del resumen, en cada moneda por separado: saldo anterior + cargos − créditos = total a pagar. */
@@ -589,7 +705,7 @@ function armarItems(g) {
   const quien = g.quien;
   // Dólar: el que pusieron para todo el lote, o el MEP del día del cierre (se puede cambiar por resumen).
   if (!(g.usd > 0)) { const f = /^\d{4}-\d{2}-\d{2}$/.test(r.cierre || '') ? r.cierre : hoy(); g.usd = I.usd || mepEn(f); g.usdFuente = I.usd ? '' : 'MEP del ' + ddmm(f); }
-  const metodo = esTj ? 'Tarjeta de Crédito' : /mercado/i.test(g.tarjeta) ? 'Transferencia MP' : 'Transferencia Bancaria';
+  const metodo = esTj ? rol('tarjeta') : /mercado/i.test(g.tarjeta) ? rol('billetera') : rol('transferencia');
   g.items = (r.items || []).filter(x => x && x.monto > 0).map(x => {
     const tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto';
     const ars = Math.round((x.moneda === 'USD' ? x.monto * g.usd : x.monto) * 100) / 100;
@@ -597,16 +713,16 @@ function armarItems(g) {
     let fecha = /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) ? x.fecha : ymC + '-01';
     if (cuota && Number(cuota.split('/')[0]) > 1) fecha = ymC + '-01';
     let cat = x.categoria, sub = x.subcategoria;
-    if (x.clase === 'impuesto') { cat = 'Servicios e Impuestos'; sub = 'Comisiones Bancarias'; }
+    if (x.clase === 'impuesto') { cat = rol('catImpuestos'); sub = rol('subImpuestos'); }
     const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
-    if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? 'Otros Ingresos' : 'Servicios e Impuestos'; sub = ''; }
+    if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? rol('catOtrosIngresos') : rol('catImpuestos'); sub = ''; }
     if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
     // Sueldos y débitos de fin de mes (Ajustes → Fin de mes) cuentan para el mes siguiente: son la plata o el gasto de ese mes.
     let cobrado = '', quienIt = quien, quienFijo = false;
     if (correMesSiguiente(tipo, sub, x.descripcion, cuota, fecha)) { cobrado = fecha; fecha = ymAdd(fecha.slice(0, 7), 1) + '-01'; }
-    if (tipo === 'ingreso' && sub === SUELDO) {
+    if (tipo === 'ingreso' && sub === rol('subSueldo')) {
       // En una misma cuenta pueden entrar los sueldos de los dos: la persona sale del fijo con el monto más parecido.
-      const f = S.d.fijos.filter(f => f.tipo === 'ingreso' && f.subcategoria === SUELDO).sort((a, b) => Math.abs(a.monto - ars) - Math.abs(b.monto - ars))[0];
+      const f = S.d.fijos.filter(f => f.tipo === 'ingreso' && f.subcategoria === rol('subSueldo')).sort((a, b) => Math.abs(a.monto - ars) - Math.abs(b.monto - ars))[0];
       if (f && Math.abs(f.monto - ars) <= f.monto * 0.3) { quienIt = f.quien; quienFijo = true; }
     }
     const clase = x.clase || 'consumo';
@@ -718,7 +834,7 @@ async function impGuardar() {
   // Si el servidor no lo guardó, la revisión queda como estaba para reintentar: sin reglas ni lista de cierre.
   if (!ok) { render(); impPersistir(); setTimeout(() => toast('No se guardó nada. La revisión sigue acá: probá de nuevo.'), 2700); return; }
   S.imp = null; impPersistir(); render();
-  if (aprendidas) { cfg().reglas = reglas; api('saveConfig', 'reglas', reglas).catch(() => {}); }
+  if (aprendidas) { const poner = {}; for (const k in reglas) if (JSON.stringify(reglas[k]) !== JSON.stringify((cfg().reglas || {})[k])) poner[k] = reglas[k]; await encolar('aprenderReglas', [{ poner }]); }
   // marcar cada resumen como cargado en el cierre de su mes
   const porMes = {};
   for (const g of grupos) { const k = cfg().tarjetas.includes(g.tarjeta) ? 'tj:' + g.tarjeta : /mercado/i.test(g.tarjeta) ? 'mp' : ''; if (k) (porMes[g.ymUsado] = porMes[g.ymUsado] || []).push(k); }
@@ -847,9 +963,18 @@ function vAjustes() {
     <button class="btn full" style="margin-top:12px" data-act="etiquetas-guardar">Guardar etiquetas</button></div>
   ${catsCard()}
   <div class="card"><h2>Reglas aprendidas<small>${Object.keys(c.reglas || {}).length}</small></h2><div class="chips">${Object.entries(c.reglas || {}).map(([k, v]) => `<button class="chip" data-act="regla-del" data-k="${esc(k)}" title="Tocar para borrar">${esc(k)} → ${esc(v[1] || v[0])} ✕</button>`).join('')}</div></div>
-  <div class="card"><h2>Exportar</h2><button class="btn sec full" data-act="csv">Descargar todos los movimientos (CSV)</button><p class="small mut">Versión de la app ${VERSION}</p></div>
+  ${respaldoCard()}
   </div></div>`;
   $('#v-ajustes').innerHTML = h;
+}
+
+function respaldoCard() {
+  const rs = cfg().respaldos || [], u = rs[rs.length - 1];
+  return `<div class="card"><h2>Respaldo y exportación</h2>
+    <p class="small mut" style="margin-top:0">${u ? `Copia automática de la base todos los domingos, en la carpeta “Finanzas Familia — respaldos” de Drive. Última: ${esc(u.fecha)} · <a href="https://docs.google.com/spreadsheets/d/${esc(u.id)}" target="_blank" rel="noopener">abrir</a>` : 'El respaldo semanal automático todavía no está activado (se activa desde el editor del script).'}</p>
+    <button class="btn sec full" data-act="json">Descargar respaldo completo (JSON)</button>
+    <button class="btn sec full" style="margin-top:8px" data-act="csv">Descargar los movimientos (CSV)</button>
+    <p class="small mut">Versión de la app ${VERSION}</p></div>`;
 }
 
 /* ───────── Categorías de gasto (editables) ───────── */
@@ -922,9 +1047,13 @@ function vSetup() {
 }
 
 /* ───────── Acciones ───────── */
+/** Guarda solo lo que cambió del mes: la lista de cierre se fusiona tilde por tilde con lo del otro celular. */
 async function guardarMes(ym, M) {
-  S.d.meses[ym] = M; store.set('data', S.d); render();
-  try { await api('saveMes', ym, M); } catch (e) { toast('No se pudo guardar el mes: ' + e.message); }
+  const ant = mes(ym), c = {}, ck = {}, a = ant.checklist || {}, n = M.checklist || {};
+  for (const k of new Set(Object.keys(a).concat(Object.keys(n)))) if (!!n[k] !== !!a[k]) ck[k] = !!n[k];
+  if (Object.keys(ck).length) c.checklist = ck;
+  for (const k of ['estado', 'excluir', 'mep', 'nota', 'cerradoPor', 'cerradoEl']) if (M[k] !== undefined && M[k] !== ant[k]) c[k] = M[k];
+  if (Object.keys(c).length) await encolar('patchMes', [ym, c]);
 }
 const ACT = {
   'ir': b => { if (b.dataset.v === 'ajustes') { S.ed = null; S.edCats = null; } S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
@@ -936,10 +1065,10 @@ const ACT = {
   'nuevo': () => abrirForm(null),
   'editar': b => { const m = S.d.movs.find(x => x.id === b.dataset.id); if (m) abrirForm(m); },
   'cerrar': () => { if (rec) rec.stop(); cerrarSheet(); },
-  'f-tipo': b => { leerForm(); S.f.tipo = b.dataset.v; S.f.categoria = ''; S.f.subcategoria = ''; S.f.metodo = b.dataset.v === 'ingreso' ? 'Transferencia Bancaria' : S.f.metodo; formRender(); },
+  'f-tipo': b => { leerForm(); S.f.tipo = b.dataset.v; S.f.categoria = ''; S.f.subcategoria = ''; S.f.metodo = b.dataset.v === 'ingreso' ? rol('transferencia') : S.f.metodo; formRender(); },
   'f-cat': b => { leerForm(); S.f.categoria = b.dataset.v; const subs = subsDe(S.f.tipo, b.dataset.v); S.f.subcategoria = subs.length === 1 ? subs[0] : subFrecuente(S.f.tipo, b.dataset.v, S.f.quien); formRender(); },
   'f-sub': b => { leerForm(); S.f.subcategoria = b.dataset.v; formRender(); },
-  'f-met': b => { leerForm(); S.f.metodo = b.dataset.v; if (b.dataset.v !== 'Tarjeta de Crédito') S.f.cuotas = 1; formRender(); },
+  'f-met': b => { leerForm(); S.f.metodo = b.dataset.v; if (b.dataset.v !== rol('tarjeta')) S.f.cuotas = 1; formRender(); },
   'f-quien': b => { leerForm(); S.f.quien = b.dataset.v; formRender(); },
   'f-para': b => { leerForm(); S.f.para = S.f.para === b.dataset.v ? '' : b.dataset.v; formRender(); },
   'mic': b => dictar(b),
@@ -1058,6 +1187,7 @@ const ACT = {
     cfg().gastos = nuevas; S.edCats = null; store.set('data', S.d);
     try {
       await api('saveConfig', 'gastos', nuevas);
+      if (ren.length) await renombrarRoles(ren);
       if (ren.length) {
         const r = Object.assign({}, cfg().reglas); let chR = false;
         for (const k in r) { const x = ren.find(z => z.o === r[k][0]); if (x) { r[k] = [x.v, r[k][1]]; chR = true; } }
@@ -1080,13 +1210,15 @@ const ACT = {
     cfg().metodos = E.metodos.map(x => x.v).filter(Boolean); cfg().tarjetas = E.tarjetas.map(x => x.v).filter(Boolean);
     try {
       await api('saveConfig', 'metodos', cfg().metodos); await api('saveConfig', 'tarjetas', cfg().tarjetas);
+      if (renM.length) await renombrarRoles(renM);
       const cambios = [];
       for (const m of S.d.movs) {
         const rm = renM.find(x => x.o === m.metodo), rt = renT.find(x => m.origen === 'resumen:' + x.o);
         if (rm || rt) cambios.push(Object.assign({}, m, rm ? { metodo: rm.v } : {}, rt ? { origen: 'resumen:' + rt.v } : {}));
       }
       if (renM.length && S.d.fijos.some(f => renM.some(x => x.o === f.metodo))) { S.d.fijos.forEach(f => { const x = renM.find(z => z.o === f.metodo); if (x) f.metodo = x.v; }); api('saveFijos', S.d.fijos).catch(() => {}); }
-      if (renT.length) for (const ym in S.d.meses) { const ck = S.d.meses[ym].checklist || {}; let ch = false; for (const x of renT) if (ck['tj:' + x.o] != null) { ck['tj:' + x.o.replace(x.o, x.v)] = ck['tj:' + x.o]; delete ck['tj:' + x.o]; ch = true; } if (ch) api('saveMes', ym, S.d.meses[ym]).catch(() => {}); }
+      // La lista de cierre usa el nombre de la tarjeta: el tilde pasa al nombre nuevo.
+      if (renT.length) for (const ym in S.d.meses) { const ck = S.d.meses[ym].checklist || {}, c = {}; for (const x of renT) if (ck['tj:' + x.o] != null) { c['tj:' + x.v] = ck['tj:' + x.o]; c['tj:' + x.o] = false; } if (Object.keys(c).length) encolar('patchMes', [ym, { checklist: c }]); }
       S.ed = null;
       if (cambios.length) await guardarMovs(cambios, 'Guardado: ' + cambios.length + ' movimientos actualizados'); else { toast('Medios de pago guardados'); render(); }
     } catch (e) { toast('No se pudo guardar: ' + e.message); }
@@ -1098,7 +1230,17 @@ const ACT = {
     if (!l.length) { toast('No hay movimientos con ese método'); return; }
     guardarMovs(l, l.length + ' movimientos cambiados a ' + a);
   },
-  'regla-del': b => { const r = Object.assign({}, cfg().reglas); delete r[b.dataset.k]; cfg().reglas = r; api('saveConfig', 'reglas', r).catch(() => {}); vAjustes(); },
+  'regla-del': b => { encolar('aprenderReglas', [{ quitar: [b.dataset.k] }]); },
+  'toast-accion': () => { const f = toast.fn; toast.fn = null; $('#toast').classList.remove('on'); f?.(); },
+  'cola-reintentar': () => { S.cola.forEach(o => { o.error = ''; o.intentos = 0; }); guardarCola(); S.confDescartar = false; procesarCola().then(() => { if (!S.cola.length) toast('Todo subido'); }); },
+  'cola-descartar': () => { S.confDescartar = true; vMes(); },
+  'cola-descartar-si': () => { S.cola = S.cola.filter(o => !o.error); guardarCola(); S.confDescartar = false; toast('Descartados'); cargar(true); },
+  'actualizar-app': () => location.reload(),
+  'json': () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'Finanzas Familia', version: VERSION, fecha: new Date().toISOString(), datos: S.d }, null, 1)], { type: 'application/json' }));
+    a.download = 'finanzas-respaldo-' + hoy() + '.json'; a.click();
+  },
   'csv': () => {
     const cols = ['fecha', 'tipo', 'categoria', 'subcategoria', 'monto', 'metodo', 'quien', 'para', 'cuota', 'nota', 'origen'];
     const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
@@ -1162,11 +1304,23 @@ document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.
 document.addEventListener('drop', e => { if (e.target.closest('#drop')) { e.preventDefault(); const fs = e.dataTransfer.files; if (fs.length) ON['imp-file']({ files: fs }); } });
 
 /* ───────── Arranque ───────── */
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  const habia = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // La app abre desde el caché: cuando se instala una versión nueva, se avisa para recargar.
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!habia || S.versionNueva) return; S.versionNueva = true; if (S.view === 'mes') render(); toast('Hay una versión nueva de la app', { txt: 'Actualizar', fn: () => location.reload() }); });
+}
+// Al volver a la app (o al recuperar la señal): subir lo pendiente y traer lo que cargó el otro celular.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !S.conf || !S.d) return;
+  navigator.serviceWorker?.getRegistration?.().then(r => r?.update()).catch(() => {});
+  if (Date.now() - S.cargadoEn > 60000) cargar(true); else if (S.cola.length) procesarCola();
+});
+window.addEventListener?.('online', () => { if (S.d) cargar(true); });
 const cache = store.get('data', null);
 if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 'Demo' }; }
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar });
 }
