@@ -107,6 +107,7 @@ main{max-width:1200px;margin:auto;padding:20px}
 .alert::before{content:"!";flex:none;width:20px;height:20px;border-radius:50%;background:var(--warn);color:#fff;font-weight:700;font-size:12px;display:grid;place-items:center}
 .alert b{font-weight:600}
 .alert button{margin-left:auto;flex:none}
+.alert.dan{background:var(--neg-soft);border-color:color-mix(in srgb,var(--neg) 25%,transparent)}
 .alert.info{background:var(--surface);border-color:var(--line);box-shadow:var(--shadow)}
 .alert.info::before{content:"i";background:var(--acc)}
 

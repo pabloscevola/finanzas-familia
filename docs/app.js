@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.15.0';
+const VERSION = '1.16.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -128,6 +128,7 @@ function aplicarOp(d, op) {
     for (const p of a0) { const i = d.pn.findIndex(x => x.id === p.id); if (p.activo === false) { if (i >= 0) d.pn.splice(i, 1); } else if (i >= 0) Object.assign(d.pn[i], p); else d.pn.push(Object.assign({}, p)); }
   } else if (op.accion === 'saveResumenes') {
     d.resumenes = (d.resumenes || []).filter(r => !a0.some(n => n.tarjeta === r.tarjeta && n.cierre === r.cierre)).concat(a0.map(r => Object.assign({ id: r.tarjeta + '|' + r.cierre }, r)));
+  } else if (op.accion === 'saveConfig') { d.cfg[a0] = JSON.parse(JSON.stringify(a1));
   } else if (['saveInvCuentas', 'saveActivos', 'saveOps', 'deleteOps', 'saveSaldos', 'savePrecios'].includes(op.accion)) {
     const I = invDe(d);
     if (op.accion === 'saveInvCuentas') for (const c of a0) { const i = I.cuentas.findIndex(x => x.id === c.id); if (c.activa === false) { if (i >= 0) I.cuentas.splice(i, 1); } else if (i >= 0) Object.assign(I.cuentas[i], c); else I.cuentas.push(Object.assign({ activa: true, orden: 0 }, c)); }
@@ -1110,7 +1111,7 @@ function vPatrimonio() {
   const b = balance(ym), mep = b.mep, V = b.V, Vp = S.d.pnv[ymAdd(ym, -1)] || {}, ctl = controlPN(ym);
   const u = n => usd(n / mep), fin = finMes(ym);
   const comp = comparables(ym, 3), esen = promedio(y => tot(y).ess, comp) || 0;
-  const nMeta = cfg().metas?.emergenciaMeses || 6, meta = esen * nMeta, liqN = b.liqNeta;
+  const nMeta = cfg().metas?.emergenciaMeses || 6, meta = esen * nMeta, emM = (evalMetas(ym, b) || []).find(m => m.tipo === 'emergencia'), liqN = emM ? emM.actual : b.liqNeta;
   let h = `<div class="grid2"><div><div class="hero"><span class="est${b.hay && !b.faltan.length ? ' ok' : ' open'}">Balance al ${fechaNum(fin)}</span><div class="lbl0">Patrimonio neto</div>
     <div class="big num">${b.hay ? u(b.neto) : '—'}</div><div class="lbl">${b.hay ? ars(b.neto) + ' · ' : ''}MEP ${ars(mep)}</div>
     <div class="kpis"><div><span>Patrimonio financiero</span><b>${b.hay ? u(b.fin) : '—'}</b></div><div><span>Liquidez neta</span><b>${b.hay ? u(liqN) : '—'}</b></div>
@@ -1139,8 +1140,8 @@ function vPatrimonio() {
   } else h += `<p class="mut small" style="margin-top:8px">${desde && ymAdd(ym, -1) < desde ? 'Este es el primer balance. Desde ' + esc(ymNom(ymAdd(desde, 1))) + ', cada mes se compara la variación del patrimonio con el ahorro del mes, y se explican las diferencias (tipo de cambio, cuotas, cobros de fin de mes).' : 'Para el control hacen falta los saldos de ' + esc(ymNom(ymAdd(ym, -1))) + ' y de ' + esc(ymNom(ym)) + '.'}</p>`;
   h += `</div>`;
   if (esen) h += `<div class="card" style="margin-top:16px"><h2>Fondo de emergencia</h2><p class="mut" style="margin-top:0">Meta: ${nMeta} meses de gastos esenciales (${ars(esen)} por mes, promedio de los últimos meses cerrados).</p>
-    <div class="brow" style="cursor:default"><span class="n">Liquidez neta</span><span class="v num">${u(liqN)} <span class="mut">/ ${u(meta)}</span></span><span class="track"><i class="${liqN < esen * 3 ? 'w' : ''}" style="width:${Math.max(0, Math.min(100, liqN / (meta || 1) * 100))}%"></i><b style="left:${3 / nMeta * 100}%"></b></span></div>
-    <p class="small mut">Disponibilidades menos lo que hay que pagar de tarjetas. ${!b.hay ? '' : liqN >= meta ? 'Meta cumplida: lo que exceda puede ir a metas de más largo plazo.' : liqN >= esen * 3 ? 'Cubre más de 3 meses; falta ' + u(meta - liqN) + ' para la meta.' : 'Por debajo de 3 meses: conviene priorizar completarlo.'}</p></div>`;
+    <div class="brow" style="cursor:default"><span class="n">Asignado al fondo</span><span class="v num">${u(liqN)} <span class="mut">/ ${u(meta)}</span></span><span class="track"><i class="${liqN < esen * 3 ? 'w' : ''}" style="width:${Math.max(0, Math.min(100, liqN / (meta || 1) * 100))}%"></i><b style="left:${3 / nMeta * 100}%"></b></span></div>
+    <p class="small mut">Lo asignado al fondo (en Inversiones → Metas; si no se eligió, todas las disponibilidades) menos lo que hay que pagar de tarjetas. ${!b.hay ? '' : liqN >= meta ? 'Meta cumplida: lo que exceda puede ir a metas de más largo plazo.' : liqN >= esen * 3 ? 'Cubre más de 3 meses; falta ' + u(meta - liqN) + ' para la meta.' : 'Por debajo de 3 meses: conviene priorizar completarlo.'}</p></div>`;
   h += `</div><div class="card"><h2>Balance al ${fechaNum(fin)}</h2>`;
   const ant = (id, mon) => Vp[id] != null ? ' · mes anterior ' + (mon === 'USD' ? usd(Vp[id]) : ars(Vp[id])) : '';
   const inp = (id, mon) => `<input type="text" inputmode="decimal" data-pn="${esc(id)}" data-tenia="${V[id] != null ? 1 : ''}" placeholder="${mon === 'USD' ? 'US$' : '$'}" aria-label="${mon === 'USD' ? 'En dólares' : 'En pesos'}" value="${V[id] != null ? esc(V[id] ? montoTxt(V[id]) : '0') : ''}">`;
@@ -1442,7 +1443,8 @@ function vInversiones() {
   if (viejos.length) h += `<div class="alert" style="margin-top:16px"><div><b>Precios de hace más de 4 días:</b> ${esc(viejos.join(', '))}. Probá "Actualizar ahora" o revisá la fuente.</div></div>`;
   if (faltan.length && (!K.esHoy || Number(hoy().slice(8)) >= 25)) h += `<div class="alert" style="margin-top:16px"><div><b>Faltan los saldos de ${esc(ymNom(ym))}:</b> ${esc(faltan.join(', '))}. Si una cuenta está vacía, guardala en cero.</div></div>`;
   h += `<p class="small mut" style="margin:12px 2px 0">${K.hayR ? 'Resultado = valor al cierre − valor al cierre anterior − aportes netos, en US$ (cada aporte al MEP de su día). Incluye precios, rentas, dividendos, comisiones y el efecto del dólar en lo que está en pesos.' : 'El resultado del mes se calcula desde el segundo cierre: hace falta el valor al cierre anterior.'} Es una medición: no es una recomendación.</p>`;
-  h += rendCard(ym) + precioCard(K) + cuentasInvCard() + `</div><div>`;
+  const bR = balanceReciente(ym), M = evalMetas(ym, bR);
+  h += (hay ? alertasCard(alertasInv(ym, K, M, bR)) : '') + metasCard(ym, M, bR, K) + rendCard(ym) + (hay ? diagCard(ym) : '') + precioCard(K) + cuentasInvCard() + `</div><div>`;
   for (const x of K.filas) h += cuentaInvCard(x, K);
   el.innerHTML = h + '</div></div>';
 }
@@ -1478,6 +1480,196 @@ function rendCard(ym) {
     <tr><th>Mes</th><th class="r">Aportes</th><th class="r">Resultado</th><th class="r">TWR</th></tr>
     ${todo.meses.slice().reverse().map(m => `<tr><td>${esc(ymAbrev(m.ym))}<div class="small mut">${usd(m.B)}</div></td><td class="r num">${usd(m.ap)}</td><td class="r num ${clSigno(m.gan)}">${usd(m.gan)}</td><td class="r num">${pct1(m.r)}</td></tr>`).join('')}</table></details>`;
   return h + `<p class="small mut" style="margin:10px 0 0"><b>TWR:</b> rendimiento de la cartera, sin el efecto de cuándo se aportó (Modified Dietz por mes, encadenado); sirve para comparar. <b>TIR:</b> rendimiento de la plata de la familia, con el efecto de cuándo y cuánto se aportó; en menos de un año no se anualiza. Es una medición: no es una recomendación.</p></div>`;
+}
+/* ───────── Metas, alertas y diagnóstico (Etapa 2, F5) ───────── */
+const UMBRALES_DEF = { activo: 0.2, plataforma: 0.3, cripto: 0.25, deudaAR: 0.4 };
+const umbrales = () => Object.assign({}, UMBRALES_DEF, cfg().inversiones?.umbrales || {});
+const NOM_CLASE = Object.fromEntries(CLASES.concat([['efectivo', 'Efectivo']]));
+const metasCfg = () => cfg().metas || {};
+/** Renglones del balance que pueden respaldar una meta: disponibilidades e inversiones. */
+const pnAsignables = () => S.d.pn.filter(p => p.tipo === 'liquidez' || p.tipo === 'inversion').sort((a, b) => (a.orden || 0) - (b.orden || 0));
+/** Metas guardadas; si todavía no hay, el fondo de emergencia (con todas las disponibilidades) y los gastos previsibles. */
+function metasLista() {
+  const L = (metasCfg().lista || []).slice();
+  if (!L.some(m => m.tipo === 'emergencia')) L.unshift({ id: 'emergencia', tipo: 'emergencia', nombre: 'Fondo de emergencia' });
+  if (!L.some(m => m.tipo === 'previsibles')) L.splice(1, 0, { id: 'previsibles', tipo: 'previsibles', nombre: 'Gastos previsibles', asig: {} });
+  return L.map(m => m.tipo === 'emergencia' && !m.asig ? Object.assign({}, m, { asig: Object.fromEntries(S.d.pn.filter(p => p.tipo === 'liquidez').map(p => [p.id, 100])) }) : m);
+}
+/** Último balance con saldos hasta ym (mira hasta 3 meses atrás). */
+function balanceReciente(ym) { for (let y = ym, i = 0; i < 4; i++, y = ymAdd(y, -1)) { const b = balance(y); if (b.hay) return b; } return null; }
+const mesesHasta = (ym, f) => (Number(f.slice(0, 4)) * 12 + Number(f.slice(5, 7))) - (Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)));
+/** Aporte mensual para llegar a "falta" en n meses: sin rendimiento, o con una tasa real anual de escenario. */
+function aporteMensual(actual, objetivo, n, tasa) {
+  if (!(n > 0)) return null;
+  if (!tasa) return Math.max(0, objetivo - actual) / n;
+  const i = Math.pow(1 + tasa, 1 / 12) - 1, k = Math.pow(1 + i, n);
+  return Math.max(0, (objetivo - actual * k) * i / (k - 1));
+}
+/** Cuánto vale cada meta con el balance b: lo asignado de cada renglón (en la moneda de la meta), avance y aporte mensual necesario. */
+function evalMetas(ym, b) {
+  b = b || balanceReciente(ym); if (!b) return null;
+  const comp = comparables(ym, 3), esen = promedio(y => tot(y).ess, comp) || 0, nE = metasCfg().emergenciaMeses || 6;
+  const fondos = fondosHasta(ym).reduce((s, x) => s + Math.max(0, x.apartado - x.anio), 0);
+  const enMon = (v, de, a) => de === a ? v : a === 'USD' ? v / b.mep : v * b.mep;
+  return metasLista().map(m => {
+    const mon = m.tipo === 'emergencia' || m.tipo === 'previsibles' ? 'ARS' : m.moneda === 'ARS' ? 'ARS' : 'USD';
+    const fuentes = Object.entries(m.asig || {}).map(([id, pc]) => { const p = S.d.pn.find(x => x.id === id), v = b.V[id]; return p && Number(pc) > 0 ? { id, nombre: p.nombre, pc: Number(pc), valor: v == null ? 0 : enMon(v, p.moneda === 'USD' ? 'USD' : 'ARS', mon) * Number(pc) / 100 } : null; }).filter(Boolean);
+    let actual = fuentes.reduce((s, f) => s + f.valor, 0), objetivo = Number(m.objetivo) || 0;
+    if (m.tipo === 'emergencia') { actual -= b.tj; objetivo = esen * nE; }
+    if (m.tipo === 'previsibles') objetivo = fondos;
+    const n = m.fecha ? mesesHasta(ym, m.fecha) : null, falta = Math.max(0, objetivo - actual);
+    return Object.assign({}, m, { mon, fuentes, actual, objetivo, falta, avance: objetivo > 0 ? actual / objetivo : null, n, esen, nE,
+      mensual: m.fecha && falta > 0 ? aporteMensual(actual, objetivo, n, 0) : null, mensualTasa: m.fecha && falta > 0 && Number(m.tasa) ? aporteMensual(actual, objetivo, n, Number(m.tasa) / 100) : null });
+  });
+}
+/** Escenario de la venta del lote: su valor del balance va todo a inversión (decidido el 08/12/2026). */
+function loteEscenario(b, M, K) {
+  const L = metasCfg().lote || {}, p = S.d.pn.find(x => x.id === (L.pn || '')) || S.d.pn.find(x => x.tipo === 'bien' && /lote/i.test(x.nombre));
+  if (!p || !b || b.V[p.id] == null) return p ? { p, sinValor: true } : null;
+  const usdL = p.moneda === 'USD' ? b.V[p.id] : b.V[p.id] / b.mep, meta = (M || []).find(m => m.id === L.meta) || null;
+  return { p, usd: usdL, meta, cartera: K ? K.tot : null, metaCon: meta && meta.objetivo > 0 ? (meta.actual + (meta.mon === 'USD' ? usdL : usdL * b.mep)) / meta.objetivo : null };
+}
+const fmtMon = (v, mon) => mon === 'USD' ? usd(v) : ars(v);
+function metasCard(ym, M, b, K) {
+  if (!M) return `<div class="card" style="margin-top:16px"><h2>Metas</h2><p class="small mut" style="margin-top:0">Hacen falta los saldos del balance (Patrimonio) para medir las metas.</p></div>`;
+  const usado = {};
+  for (const m of M) for (const f of m.fuentes) usado[f.id] = (usado[f.id] || 0) + f.pc;
+  const exceso = Object.keys(usado).filter(id => usado[id] > 100.0001).map(id => S.d.pn.find(p => p.id === id)?.nombre || id);
+  let h = `<div class="card" style="margin-top:16px"><h2>Metas<small>según el balance de ${esc(ymNom(b.ym).toLowerCase())}</small></h2>`;
+  if (exceso.length) h += `<div class="alert" style="margin-bottom:10px"><div>Asignado por más del 100%: ${esc(exceso.join(', '))}. Revisá las metas que usan ese renglón.</div></div>`;
+  for (const m of M) {
+    const sinObj = !(m.objetivo > 0), w = m.avance == null ? 0 : Math.max(0, Math.min(100, m.avance * 100));
+    const det = m.tipo === 'emergencia' ? `${m.nE} meses de gastos esenciales (${ars(m.esen)} por mes)${m.esen > 0 ? ' · cubre ' + (m.actual / m.esen).toFixed(1).replace('.', ',') + ' meses' : ''}. Lo asignado menos las tarjetas a pagar.`
+      : m.tipo === 'previsibles' ? 'Lo apartado y no gastado de los fondos anuales del presupuesto. Conviene que esté en algo líquido.'
+      : (m.fecha ? 'Para ' + esc(ymNom(m.fecha).toLowerCase()) + (m.n > 0 ? ' (faltan ' + m.n + ' meses)' : ' (la fecha ya pasó)') : 'Sin fecha');
+    h += `<div class="brow" data-act="meta-ed" data-id="${esc(m.id)}"><span class="n">${esc(m.nombre)}</span><span class="v num">${fmtMon(m.actual, m.mon)} <span class="mut">/ ${sinObj ? (m.tipo === 'previsibles' ? 'sin fondos' : 'sin objetivo') : fmtMon(m.objetivo, m.mon)}</span></span>
+      <span class="track"><i class="${m.tipo === 'emergencia' && m.esen && m.actual < m.esen * 3 ? 'w' : ''}" style="width:${w}%"></i></span></div>
+      <p class="small mut" style="margin:-4px 0 10px">${det}${m.avance != null ? ' · ' + pct(m.avance) : ''}${m.falta > 0 && !sinObj ? ' · falta ' + fmtMon(m.falta, m.mon) : ''}${m.mensual != null ? ' · aporte necesario ' + fmtMon(m.mensual, m.mon) + ' por mes sin rendimiento' + (m.mensualTasa != null ? ' (' + fmtMon(m.mensualTasa, m.mon) + ' con ' + String(m.tasa).replace('.', ',') + '% real anual, escenario)' : '') : ''}${m.fuentes.length ? '' : ' · <b>sin cuentas asignadas</b>'}</p>`;
+  }
+  h += `<button class="btn sec full" data-act="meta-ed" data-id="">Agregar meta</button>`;
+  const E = loteEscenario(b, M, K);
+  if (E) {
+    const largas = M.filter(m => m.tipo === 'largo' || m.tipo === 'otra');
+    h += `<h3 style="margin:16px 0 4px">Venta de ${esc(E.p.nombre)} (escenario)</h3>`;
+    if (E.sinValor) h += `<p class="small mut" style="margin:0">Falta el valor del lote en el balance.</p>`;
+    else h += `<p class="small" style="margin:0">Destino decidido: todo a inversión. Con el valor del balance (${usd(E.usd)}), la cartera de inversiones pasaría de ${usd(E.cartera || 0)} a <b>${usd((E.cartera || 0) + E.usd)}</b>${E.meta && E.metaCon != null ? ` y la meta "${esc(E.meta.nombre)}" de ${pct(E.meta.avance)} a <b>${pct(E.metaCon)}</b>` : ''}.</p>
+      ${largas.length ? `<label class="f" for="lote-meta">Meta que respalda</label><select id="lote-meta" data-on="lote-meta"><option value="">Ninguna</option>${largas.map(m => `<option value="${esc(m.id)}" ${E.meta?.id === m.id ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('')}</select>` : '<p class="small mut">Agregá una meta de largo plazo para ver cómo la cambia la venta.</p>'}`;
+  }
+  return h + `<p class="small mut" style="margin:10px 0 0">El aporte necesario no supone rendimiento (criterio conservador); el de la tasa elegida es solo un escenario. Tocá una meta para editarla.</p></div>`;
+}
+/** Composición de la cartera de inversiones y alertas de concentración y liquidez: dato y umbral, nunca qué hacer. */
+function alertasInv(ym, K, M, b) {
+  const U = umbrales(), A = [], T = K.tot, porAct = {}, porClase = {}, porMon = { ARS: 0, USD: 0 };
+  for (const x of K.filas) if (x.v) for (const i of x.v.items) if (i.usd != null) {
+    const cl = EFECTIVO[i.id] ? 'efectivo' : i.a.clase || 'otro';
+    porClase[cl] = (porClase[cl] || 0) + i.usd; porMon[i.a.moneda === 'USD' ? 'USD' : 'ARS'] += i.usd;
+    if (!EFECTIVO[i.id]) porAct[i.id] = (porAct[i.id] || 0) + i.usd;
+  }
+  const pc = x => pct(x), sup = (n, x, u, que) => A.push({ nivel: 'w', txt: `${n} es el ${pc(x)} de la cartera de inversiones; el umbral configurado${que ? ' para ' + que : ''} es ${pc(u)}.` });
+  if (T > 0) {
+    for (const [id, v] of Object.entries(porAct)) if (v / T > U.activo) sup(id, v / T, U.activo, 'un activo');
+    for (const x of K.filas) if (x.v && x.v.totUSD / T > U.plataforma) sup(x.c.nombre, x.v.totUSD / T, U.plataforma, 'una plataforma');
+    if ((porClase.cripto || 0) / T > U.cripto) sup('Cripto (sin stablecoins)', porClase.cripto / T, U.cripto);
+    const dAR = ['bono', 'on', 'letra'].reduce((s, k) => s + (porClase[k] || 0), 0);
+    if (dAR / T > U.deudaAR) sup('La deuda argentina (bonos, ON y letras)', dAR / T, U.deudaAR);
+  }
+  const em = (M || []).find(m => m.tipo === 'emergencia'), pv = (M || []).find(m => m.tipo === 'previsibles');
+  if (em && em.esen > 0) { const mc = em.actual / em.esen; if (mc < 3) A.unshift({ nivel: 'x', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses de gastos esenciales: menos de 3.` }); else if (mc < em.nE) A.unshift({ nivel: 'w', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses; la meta es ${em.nE}.` }); }
+  if (b && pv && b.liq < b.tj + pv.objetivo) A.unshift({ nivel: 'w', txt: `Las disponibilidades (${ars(b.liq)}) no cubren las tarjetas a pagar (${ars(b.tj)}) más lo apartado y no gastado de los fondos anuales (${ars(pv.objetivo)}).` });
+  return { A, T, porClase, porMon, porAct, U };
+}
+function alertasCard(R) {
+  const { A, T, porClase, porMon, U } = R;
+  let h = `<div class="card" style="margin-top:16px"><h2>Composición y alertas</h2>`;
+  h += A.length ? A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : ''}" style="margin-bottom:8px"><div>${a.txt}</div></div>`).join('') : '<p class="small c-pos" style="margin-top:0">Sin alertas con los umbrales configurados.</p>';
+  if (T > 0) h += `<table class="tbl inv" style="margin-top:8px"><tr><th>Clase</th><th class="r">US$</th><th class="r">%</th></tr>
+    ${Object.entries(porClase).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(NOM_CLASE[k] || k)}</td><td class="r num">${usd(v)}</td><td class="r num">${pct(v / T)}</td></tr>`).join('')}</table>
+    <p class="small mut" style="margin:6px 0 0">Por moneda de cotización: dólares ${pct(porMon.USD / T)} · pesos ${pct(porMon.ARS / T)}.</p>`;
+  h += `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">Umbrales</summary><div class="row" style="margin-top:8px">
+    ${[['activo', 'Un activo'], ['plataforma', 'Una plataforma'], ['cripto', 'Cripto'], ['deudaAR', 'Deuda argentina']].map(([k, n]) => `<div><label class="f" for="um-${k}">${n} (%)</label><input id="um-${k}" data-um="${k}" type="text" inputmode="decimal" value="${Math.round(U[k] * 100)}"></div>`).join('')}</div>
+    <p class="small mut">Valores estándar: 20, 30, 25 y 40. Son señales para mirar, no reglas.</p><button class="btn sec full" data-act="umbrales-guardar">Guardar umbrales</button></details>`;
+  return h + `<p class="small mut" style="margin:10px 0 0">Las alertas dicen el dato y el umbral: no son recomendaciones.</p></div>`;
+}
+/** Resumen de la cartera, las metas y las alertas para Claude (diagnóstico y párrafo del análisis del mes). */
+function resumenInv(ym) {
+  const K = carteraDe(ym); if (!K.filas.some(x => x.v)) return null;
+  const b = balanceReciente(ym), M = evalMetas(ym, b), R = alertasInv(ym, K, M, b), T = K.tot, d = invDesde(), ini = ymAdd(d, 1);
+  const rp = (x, y) => { const r = ym >= ini ? rendPeriodo(x, y) : null; return r && { resultadoUSD: Math.round(r.gan), aportesUSD: Math.round(r.ap), twr: pct1(r.twr), tir: pct1(r.tir), enPesos: pct1(r.twrArs), inflacion: r.infl == null ? null : pct1(r.infl), pesosReales: r.real == null ? null : pct1(r.real), dolarMEP: pct1(r.mep) }; };
+  const anio = ym.slice(0, 4) + '-01', E = loteEscenario(b, M, K);
+  return { fecha: K.fecha, totalUSD: Math.round(T), mep: K.mep,
+    cuentas: K.filas.filter(x => x.v).map(x => ({ cuenta: x.c.nombre, usd: Math.round(x.v.totUSD), pct: pct(x.v.totUSD / T) })),
+    clases: Object.entries(R.porClase).map(([k, v]) => ({ clase: NOM_CLASE[k] || k, pct: pct(v / T) })), monedas: { dolares: pct(R.porMon.USD / T), pesos: pct(R.porMon.ARS / T) },
+    activosPrincipales: Object.entries(R.porAct).sort((a, c) => c[1] - a[1]).slice(0, 8).map(([id, v]) => ({ activo: id, clase: activoDe(id)?.clase, pct: pct(v / T) })),
+    alertas: R.A.map(a => a.txt), umbrales: Object.fromEntries(Object.entries(R.U).map(([k, v]) => [k, pct(v)])),
+    rendimiento: { mes: rp(ym, ym), anio: rp(anio > ini ? anio : ini, ym) },
+    metas: (M || []).map(m => ({ meta: m.nombre, tipo: m.tipo, moneda: m.mon, objetivo: Math.round(m.objetivo), actual: Math.round(m.actual), avance: m.avance == null ? null : pct(m.avance), fecha: m.fecha || null, aporteMensualNecesario: m.mensual == null ? null : Math.round(m.mensual) })),
+    ventaLote: E && !E.sinValor ? { valorUSD: Math.round(E.usd), destino: 'todo a inversión (decidido)', carteraConLoteUSD: Math.round(T + E.usd), metaQueRespalda: E.meta?.nombre || null } : null,
+    faltanDatos: [...new Set(K.filas.flatMap(x => x.v ? x.v.sinPrecio : []))].concat(K.filas.filter(x => x.c.modo === 'saldos' && !ymSaldo(x.c, ym, true) && !K.esHoy).map(x => 'saldos de ' + x.c.nombre)) };
+}
+function diagCard(ym) {
+  const D = cfg().diagnosticoInv;
+  let h = `<div class="card" style="margin-top:16px"><h2>Diagnóstico con Claude${D?.texto ? `<small>${esc(ymNom(D.ym || ym).toLowerCase())} · ${esc(ddmm(fechaLocal(D.fecha)))}</small>` : ''}</h2>`;
+  if (D?.texto) h += `<div class="claude">${esc(D.texto)}</div>`;
+  else h += `<p class="small mut" style="margin-top:0">Claude describe la composición, los riesgos, el resultado y las metas. No recomienda comprar ni vender.</p>`;
+  return h + (S.d.iaLista ? `<button class="btn sec full" style="margin-top:10px" data-act="inv-diag" data-ym="${esc(ym)}">${D?.texto ? 'Pedir uno nuevo' : 'Pedir diagnóstico'}</button>` : '') + '</div>';
+}
+/* Formulario de una meta (en la hoja de abajo). */
+function abrirMeta(id) {
+  const m = metasLista().find(x => x.id === id);
+  S.fi = m ? Object.assign({ k: 'meta' }, JSON.parse(JSON.stringify(m)), { asig: Object.assign({}, m.asig) }) : { k: 'meta', id: '', tipo: 'largo', nombre: '', objetivo: '', moneda: 'USD', fecha: '', tasa: '', asig: {} };
+  S.fi.nE = metasCfg().emergenciaMeses || 6;
+  fiRender(); abrirSheet();
+}
+function metaFormHtml(f) {
+  const otras = {};
+  for (const m of metasLista()) if (m.id !== f.id) for (const [id, pc] of Object.entries(m.asig || {})) otras[id] = (otras[id] || 0) + Number(pc || 0);
+  const fija = f.tipo === 'emergencia' || f.tipo === 'previsibles';
+  let h = `<div class="hd"><h2>${f.id ? 'Meta: ' + esc(f.nombre) : 'Nueva meta'}</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>`;
+  if (!fija) h += `<label class="f" for="mt-n">Nombre</label><input id="mt-n" type="text" value="${esc(f.nombre)}" placeholder="Ej.: largo plazo, auto nuevo">
+    <div class="row"><div><label class="f" for="mt-t">Tipo</label><select id="mt-t">${optsDe([['largo', 'Largo plazo'], ['otra', 'Otra']], f.tipo)}</select></div>
+    <div><label class="f" for="mt-m">Moneda</label><select id="mt-m">${optsDe([['USD', 'US$'], ['ARS', 'Pesos']], f.moneda || 'USD')}</select></div></div>
+    <div class="row"><div><label class="f" for="mt-o">Objetivo</label><input id="mt-o" type="text" inputmode="decimal" value="${esc(f.objetivo)}" placeholder="0"></div>
+    <div><label class="f" for="mt-f">Para (mes)</label><input id="mt-f" type="month" value="${esc(f.fecha || '')}"></div></div>
+    <label class="f" for="mt-r">Tasa real anual para el escenario, en % (opcional)</label><input id="mt-r" type="text" inputmode="decimal" value="${esc(f.tasa || '')}" placeholder="Ej.: 3">`;
+  else if (f.tipo === 'emergencia') h += `<label class="f" for="mt-e">Meses de gastos esenciales</label><input id="mt-e" type="text" inputmode="numeric" value="${esc(f.nE)}">`;
+  else h += `<p class="small mut" style="margin-top:0">El objetivo sale solo: lo apartado y no gastado de los fondos anuales del presupuesto.</p>`;
+  h += `<h3 style="margin:16px 0 4px">Qué la respalda</h3><p class="small mut" style="margin-top:0">Porcentaje de cada renglón del balance asignado a esta meta. Entre todas las metas, un renglón no puede pasar del 100%.</p>
+    ${pnAsignables().map(p => `<div class="pn"><div>${esc(p.nombre)}<div class="d mut">${p.tipo === 'liquidez' ? 'Disponibilidad' : 'Inversión'} · en otras metas ${Math.round(otras[p.id] || 0)}%</div></div>
+      <input type="text" inputmode="decimal" data-mt="${esc(p.id)}" value="${f.asig[p.id] ? esc(f.asig[p.id]) : ''}" placeholder="0" aria-label="Porcentaje de ${esc(p.nombre)}" style="max-width:80px"></div>`).join('')}
+    <div class="row" style="margin-top:18px"><button class="btn" data-act="meta-guardar">Guardar</button>${f.id && !fija ? '<button class="btn sec" data-act="meta-borrar">Borrar</button>' : ''}</div>`;
+  return h;
+}
+function guardarMeta(borrar) {
+  const f = S.fi; if (!f || f.k !== 'meta') return;
+  const v = s => $(s)?.value;
+  const M = metasCfg(), lista = metasLista().map(m => Object.assign({}, m));
+  if (borrar) {
+    if (!f.confBorrar) { f.confBorrar = true; const b2 = $('[data-act="meta-borrar"]'); if (b2) { b2.textContent = 'Sí, borrar'; b2.classList.add('dan'); } return; }
+    const nueva = Object.assign({}, M, { lista: lista.filter(m => m.id !== f.id) });
+    if (nueva.lote?.meta === f.id) nueva.lote = Object.assign({}, nueva.lote, { meta: '' });
+    encolar('saveConfig', ['metas', nueva], { msg: 'Meta borrada' }); cerrarSheet(); return;
+  }
+  const asig = {};
+  for (const el of $$('[data-mt]')) { const x = String(el.value).trim() === '' ? 0 : parseMonto(el.value); if (isNaN(x) || x < 0 || x > 100) { toast('Revisá el porcentaje de ' + (S.d.pn.find(p => p.id === el.dataset.mt)?.nombre || '')); return; } if (x) asig[el.dataset.mt] = x; }
+  const otras = {};
+  for (const m of lista) if (m.id !== f.id) for (const [id, pc] of Object.entries(m.asig || {})) otras[id] = (otras[id] || 0) + Number(pc || 0);
+  const pasa = Object.keys(asig).find(id => asig[id] + (otras[id] || 0) > 100.0001);
+  if (pasa) { toast((S.d.pn.find(p => p.id === pasa)?.nombre || pasa) + ' quedaría asignado por más del 100%'); return; }
+  const m = { id: f.id || 'mt' + Date.now().toString(36), tipo: f.tipo, nombre: f.nombre, asig };
+  let nE = M.emergenciaMeses || 6;
+  if (f.tipo === 'emergencia') { nE = Number(v('#mt-e')); if (!(nE >= 1 && nE <= 24)) { toast('Los meses van de 1 a 24'); return; } }
+  else if (f.tipo !== 'previsibles') {
+    Object.assign(m, { nombre: String(v('#mt-n') || '').trim(), tipo: v('#mt-t') === 'otra' ? 'otra' : 'largo', moneda: v('#mt-m') === 'ARS' ? 'ARS' : 'USD', objetivo: parseMonto(v('#mt-o')), fecha: v('#mt-f') || '' });
+    const t = String(v('#mt-r') || '').trim(); m.tasa = t ? parseMonto(t) : '';
+    if (!m.nombre) { toast('Falta el nombre'); return; }
+    if (!(m.objetivo > 0)) { toast('Falta el objetivo'); return; }
+    if (m.fecha && !/^\d{4}-\d{2}$/.test(m.fecha)) { toast('Revisá el mes'); return; }
+    if (m.tasa !== '' && !(m.tasa > -10 && m.tasa < 30)) { toast('Revisá la tasa'); return; }
+  }
+  const i = lista.findIndex(x => x.id === m.id);
+  if (i >= 0) lista[i] = m; else lista.push(m);
+  encolar('saveConfig', ['metas', Object.assign({}, M, { emergenciaMeses: nE, lista })], { msg: 'Meta guardada' });
+  cerrarSheet();
 }
 function cuentaInvCard(x, K) {
   const { c, v, r } = x, saldos = c.modo === 'saldos', ops = INV().ops.filter(o => o.cuenta === c.id).sort((a, b) => b.fecha.localeCompare(a.fecha) || String(b.creado || '').localeCompare(String(a.creado || '')));
@@ -1591,6 +1783,8 @@ function fiRender() {
       <button class="btn sec full" style="margin-top:8px" data-act="fi-fila">Agregar renglón</button>
       <div class="row" style="margin-top:18px"><button class="btn" data-act="fi-guardar">Guardar saldos</button><button class="btn sec" data-act="fi-cero">La cuenta está en cero</button></div>
       <p class="small mut">Un activo nuevo se agrega como cripto con precio de Coinbase; si no lo es, cambialo en Precios.</p>`;
+  } else if (f.k === 'meta') {
+    h = metaFormHtml(f);
   } else if (f.k === 'activo') {
     h = hd('Activo ' + esc(f.id)) + campoActivoNuevo(f).replace(/<b>Activo nuevo: [^<]*<\/b>/, '<b>Cómo cotiza</b>') + `<div class="row" style="margin-top:18px"><button class="btn" data-act="fi-guardar">Guardar</button></div>`;
   }
@@ -1651,7 +1845,7 @@ function guardarFi() {
 }
 
 /* ───────── Vista: Ajustes ───────── */
-const TAREAS_IA = [['carga', 'Carga rápida (voz o texto)'], ['resumenes', 'Lectura de resúmenes'], ['analisis', 'Análisis del mes']];
+const TAREAS_IA = [['carga', 'Carga rápida (voz o texto)'], ['resumenes', 'Lectura de resúmenes'], ['analisis', 'Análisis del mes'], ['inversiones', 'Diagnóstico de inversiones']];
 const MODELOS_IA = [['claude-haiku-5-5', 'Haiku 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-opus-5-5', 'Opus 5.5']];
 const ESFUERZOS_IA = [['low', 'Bajo'], ['medium', 'Medio'], ['high', 'Alto']];
 function finDeMesCard() {
@@ -1832,6 +2026,7 @@ function resumenIA(ym, dia) {
     categorias: cfg().gastos.filter(c => pc[c.n] || presuDe(ym).tope(c.n)).map(c => ({ categoria: c.n, grupo: c.grupo, gasto: Math.round(pc[c.n] || 0), presupuesto: presuDe(ym).tope(c.n), promedio: Math.round(promedio(y => porCat(y)[c.n] || 0, comp) || 0) })),
     fondosAnuales: fondosHasta(ym).map(x => ({ fondo: x.f.n, delAnio: Math.round(x.anual), apartadoHastaEsteMes: Math.round(x.apartado), gastadoEnElAnio: Math.round(x.anio) })),
     fijosSinConfirmar: fijosPendientes(ym).map(f => f.desc), dolarMEP: tcMep() };
+  if (!dia && invDesde() && ym >= invDesde() && S.d.inv) { try { const ri = resumenInv(ym); if (ri) r.inversiones = ri; } catch (e) { /* sin inversiones */ } }
   if (dia) {
     const tj = rol('tarjeta'), conTj = y => movs(y).filter(m => m.tipo === 'gasto' && m.metodo === tj).reduce((a, m) => a + m.monto, 0);
     Object.assign(r, { dia, diasDelMes: diasMes(ym), gastoProyectadoLineal: Math.round(t.gas / dia * diasMes(ym)),
@@ -1925,6 +2120,20 @@ const ACT = {
     const L = []; $$('[data-precio]').forEach(i => { const v = parseMonto(i.value); if (v > 0) L.push({ fecha: b.dataset.f, activo: i.dataset.precio, precio: v, moneda: activoDe(i.dataset.precio)?.moneda || '', fuente: 'manual' }); });
     if (!L.length) { toast('No hay precios cargados'); return; }
     encolar('savePrecios', [L], { msg: L.length === 1 ? 'Precio guardado' : L.length + ' precios guardados' });
+  },
+  'meta-ed': b => abrirMeta(b.dataset.id),
+  'meta-guardar': () => guardarMeta(false),
+  'meta-borrar': () => guardarMeta(true),
+  'umbrales-guardar': () => {
+    const u = {};
+    for (const el of $$('[data-um]')) { const x = parseMonto(el.value); if (!(x > 0 && x <= 100)) { toast('Los umbrales van de 1 a 100%'); return; } u[el.dataset.um] = x / 100; }
+    encolar('saveConfig', ['inversiones', Object.assign({}, cfg().inversiones, { umbrales: Object.assign({}, cfg().inversiones?.umbrales, u) })], { msg: 'Umbrales guardados' });
+  },
+  'inv-diag': async b => {
+    const ym = b.dataset.ym, r0 = resumenInv(ym); if (!r0) { toast('Todavía no hay datos de inversiones'); return; }
+    b.disabled = true; b.textContent = 'Claude está mirando la cartera…';
+    try { const r = await api('iaDiagnosticoInv', ym, r0); S.d.cfg.diagnosticoInv = r; store.set('data', S.d); render(); }
+    catch (e) { toast('No se pudo: ' + e.message); b.disabled = false; b.textContent = 'Pedir diagnóstico'; }
   },
   'inv-precios-act': async b => {
     b.disabled = true; b.textContent = 'Buscando precios…';
@@ -2116,6 +2325,7 @@ const ON = {
   'f-monto': () => { const prev = S.f.cuotas; leerForm(); if (prev > 1) formRender(); },
   'f-cuotas': () => { leerForm(); formRender(); },
   'fd-cat': () => { leerPres(); const i = S.edPres; i.fondos.forEach(f => { if (f.subcategoria && !(catG(f.categoria)?.subs || []).includes(f.subcategoria)) f.subcategoria = ''; }); vAjustes(); },
+  'lote-meta': el => encolar('saveConfig', ['metas', Object.assign({}, metasCfg(), { lista: metasCfg().lista || metasLista(), lote: Object.assign({}, metasCfg().lote, { meta: el.value }) })], { msg: 'Guardado' }),
   'fi-activo': () => { leerFi(); fiRender(); setTimeout(() => $('#fi-q')?.focus(), 50); },
   'fi-clase': () => { leerFi(); const n = S.fi.k === 'activo' ? S.fi : S.fi.nuevo; if (n) Object.assign(n, activoSugerido(n.id, n.clase), { nombre: n.nombre }); fiRender(); },
   'check': el => { const M = Object.assign({}, mes(S.ym)); M.checklist = Object.assign({}, M.checklist, { [el.dataset.k]: el.checked }); guardarMes(S.ym, M); },
@@ -2147,7 +2357,7 @@ const ON = {
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
   'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && (S.f || S.fi)) cerrarSheet(); });
 document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.preventDefault(); $('#drop').classList.add('over'); } });
@@ -2181,5 +2391,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
 }
