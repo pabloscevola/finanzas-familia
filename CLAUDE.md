@@ -38,9 +38,14 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
 
 - **Carga rápida:** a mano, por voz (Web Speech API, es-AR) o con texto libre que interpreta Claude. Las cuotas se generan solas.
 - **Resúmenes:** se pueden subir varios archivos juntos y la tarjeta se detecta sola. Se controla que cierre cada resumen (saldo anterior + cargos − créditos = total, en pesos y en dólares por separado) con una aclaración de Claude cuando hace falta, se detectan repetidos (iguales o desglosados en 2 a 4 movimientos) y se aprenden reglas de comercio → categoría.
-- **Mes:** presupuesto por categoría con semáforo, fijos para confirmar, lista de cierre, ítems para revisar y análisis con Claude.
+- **Mes:** presupuesto por categoría con semáforo (desde 2027 por año en `Config.presupuestos`: topes por mes y fondos anuales con provisión de 1/12; las cuotas de compras anteriores al presupuesto quedan fuera del tope), fijos para confirmar, lista de cierre, ítems para revisar y análisis con Claude.
 - **Año:** gráfico de ingresos contra gastos, ahorro acumulado y tabla por categoría. Los promedios usan solo meses cerrados que no estén excluidos.
-- **Patrimonio:** saldos por cuenta al cierre de cada mes, patrimonio neto en US$ MEP y avance del fondo de emergencia (meta en `Config.metas`).
+- **Patrimonio:** balance al cierre de cada mes (desde `Config.patrimonio.desde`):
+  - activo: disponibilidades, inversiones, créditos y bienes;
+  - pasivo: saldo a pagar de cada tarjeta en $ y US$, sugerido con la pestaña Resumenes; cuotas a vencer calculadas con los movimientos; otras deudas;
+  - patrimonio neto y financiero en pesos y US$ MEP;
+  - control cruzado contra el ahorro del mes (diferencia de cambio, cuotas y cobros de fin de mes);
+  - fondo de emergencia medido con la liquidez neta (meta en `Config.metas`).
 - **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas, fin de mes (sueldos y débitos de ciertos comercios cobrados desde el día 25 cuentan para el mes siguiente, en `Config.mesSiguiente`), modelo de Claude por tarea y exportación a CSV.
 
 ## Próximas etapas
@@ -53,7 +58,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - metas de ahorro: emergencia, gastos previsibles, largo plazo y venta de un lote;
   - alertas de liquidez y concentración.
 
-  Las cuentas y el detalle están en privado/NOTAS.md. Es diagnóstico y estructura: no se dan recomendaciones de inversión.
+  Las cuentas y el detalle están en privado/NOTAS.md; el diseño, en privado/ETAPA2-diseno.md. Es diagnóstico y estructura: no se dan recomendaciones de inversión.
 - **Etapa 3:**
   - escenarios: sin horas extras o con un salto del dólar;
   - recordatorios;
