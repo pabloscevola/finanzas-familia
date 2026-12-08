@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -337,7 +337,7 @@ function formRender() {
     ${!nuevo && f.cuota ? `<div><label class="f">Cuota</label><input type="text" value="${esc(f.cuota)}" data-on="f-cuota"></div>` : ''}</div>
     ${nuevo && f.cuotas > 1 && f.monto ? `<p class="small mut">Total ${ars(f.monto)} en ${f.cuotas} cuotas de ${ars(f.monto / f.cuotas)}. La 1ª va en la fecha de compra y las demás el 1° de cada mes siguiente.</p>` : ''}
     <label class="f" for="f-nota">Detalle (opcional)</label><input id="f-nota" type="text" placeholder="Comercio o detalle" value="${esc(f.nota)}" data-on="f-nota">
-    ${f.revisar ? `<p class="alert" style="margin-top:12px">${esc(f.revisar)}</p>` : ''}
+    ${f.revisar ? `<div class="alert" style="margin-top:12px"><div>${esc(f.revisar)}</div>${f.id ? '<button class="btn sec" data-act="f-resuelto">Ya lo revisé</button>' : ''}</div>` : ''}
     <div class="row" style="margin-top:18px">
       <button class="btn" data-act="guardar">${nuevo ? 'Guardar' : 'Guardar cambios'}</button>
       ${nuevo ? '<button class="btn sec" data-act="guardar-otro">Guardar y cargar otro</button>' : '<button class="btn sec" data-act="eliminar">Eliminar</button>'}
@@ -825,6 +825,11 @@ const ACT = {
     const f = S.d.fijos.find(x => x.id === b.dataset.id); const v = parseMonto($('#fj-' + f.id).value);
     const d = Math.min(f.dia, diasMes(S.ym));
     guardarMovs([{ tipo: f.tipo, fecha: S.ym + '-' + pad(d), categoria: f.categoria, subcategoria: f.subcategoria, metodo: f.metodo, quien: f.quien, para: '', monto: v, cuota: '', nota: f.desc, origen: 'fijo:' + f.id, revisar: '' }], f.desc + ' confirmado');
+  },
+  'f-resuelto': () => {
+    leerForm(); const m = S.d.movs.find(x => x.id === S.f.id);
+    S.f.revisar = ''; formRender();
+    if (m) guardarMovs([Object.assign({}, m, { revisar: '' })], 'Marcado como revisado');
   },
   'resuelto': b => { const m = S.d.movs.find(x => x.id === b.dataset.id); if (m) guardarMovs([Object.assign({}, m, { revisar: '' })], 'Marcado como resuelto'); },
   'ver-cat': b => { S.filtro = Object.assign({}, S.filtro, { cat: b.dataset.cat, tipo: '', q: '', alcance: 'mes' }); S.view = 'movs'; render(); scrollTo(0, 0); },
