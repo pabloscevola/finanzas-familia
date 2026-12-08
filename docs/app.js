@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.9.2';
+const VERSION = '1.10.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -399,7 +399,7 @@ function vMovs() {
     const ini = m.categoria.split(/\s+/).filter(w => w.length > 2).slice(0, 2).map(w => w[0]).join('');
     h += `<div class="mv" data-act="editar" data-id="${esc(m.id)}">
       <span class="ic" style="${g === 'in' ? 'background:var(--pos-soft);color:var(--pos);border-color:transparent' : g === 'discrecional' ? 'background:var(--acc-soft);color:var(--acc);border-color:transparent' : ''}">${esc(ini)}</span>
-      <span class="t">${esc(m.nota || m.subcategoria)}${m.cuota ? `<span class="tag g">${esc(m.cuota)}</span>` : ''}${m.para ? `<span class="tag">${esc(m.para)}</span>` : ''}${m.revisar ? '<span class="tag w">revisar</span>' : ''}</span>
+      <span class="t">${esc(m.nota || m.subcategoria)}${m.cuota ? `<span class="tag g">${esc(m.cuota)}</span>` : ''}${m.fechaReal ? `<span class="tag" title="Fecha real">${m.tipo === 'ingreso' ? 'cobrado' : 'compra'} ${esc(ddmm(m.fechaReal))}</span>` : ''}${m.para ? `<span class="tag">${esc(m.para)}</span>` : ''}${m.revisar ? '<span class="tag w">revisar</span>' : ''}</span>
       <span class="a num ${m.tipo === 'ingreso' ? 'in' : ''}">${m.tipo === 'ingreso' ? '+' : '−'}${ars(m.monto).replace(/^−?\$ /, '$ ')}</span>
       <span class="s">${esc(m.categoria)} · ${esc(m.metodo)} · ${esc(m.quien)}</span></div>`;
   }
@@ -450,7 +450,7 @@ function formRender() {
     <label class="f">${f.tipo === 'ingreso' ? 'Cobro' : 'Pago'}</label><div class="chips">${chips(cfg().metodos, f.metodo, 'f-met')}</div>
     <label class="f">Quién</label><div class="chips">${chips(cfg().personas, f.quien, 'f-quien')}</div>
     ${f.tipo === 'gasto' && cfg().etiquetas.length ? `<label class="f">Para (opcional)</label><div class="chips">${chips(cfg().etiquetas, f.para, 'f-para')}</div>` : ''}
-    <div class="row"><div><label class="f" for="f-fecha">Fecha</label><input id="f-fecha" type="date" value="${esc(f.fecha)}" data-on="f-fecha"></div>
+    <div class="row"><div><label class="f" for="f-fecha">Fecha</label><input id="f-fecha" type="date" value="${esc(f.fecha)}" data-on="f-fecha">${f.fechaReal ? `<div class="small mut" style="margin-top:4px">${f.tipo === 'ingreso' ? 'Cobrado' : 'Compra'} el ${esc(ddmm(f.fechaReal))}; cuenta en el mes de esta fecha.</div>` : ''}</div>
     ${nuevo && f.tipo === 'gasto' && !f.devol && f.metodo === rol('tarjeta') ? `<div><label class="f" for="f-cuotas">Cuotas</label><select id="f-cuotas" data-on="f-cuotas">${[1, 2, 3, 4, 5, 6, 9, 12, 18, 24].map(n => `<option ${n == f.cuotas ? 'selected' : ''} value="${n}">${n === 1 ? 'Sin cuotas' : n + ' cuotas'}</option>`).join('')}</select></div>` : ''}
     ${!nuevo && f.cuota ? `<div><label class="f">Cuota</label><input type="text" value="${esc(f.cuota)}" data-on="f-cuota"></div>` : ''}</div>
     ${nuevo && !f.devol && f.cuotas > 1 && f.monto ? `<p class="small mut">Total ${ars(f.monto)} en ${f.cuotas} cuotas de ${ars(f.monto / f.cuotas)}. La 1ª va en la fecha de compra y las demás el 1° de cada mes siguiente.</p>` : ''}
@@ -481,7 +481,7 @@ function armarMovs(f) {
   return out;
 }
 const nuevoId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const CAMPOS_MOV = ['fecha', 'tipo', 'categoria', 'subcategoria', 'monto', 'metodo', 'quien', 'para', 'cuota', 'nota', 'origen', 'revisar'];
+const CAMPOS_MOV = ['fecha', 'tipo', 'categoria', 'subcategoria', 'monto', 'metodo', 'quien', 'para', 'cuota', 'nota', 'origen', 'revisar', 'fechaReal'];
 /**
  * Guarda en pantalla y en el celular, y lo sube. De un movimiento que ya existía se manda solo lo que cambió,
  * así no se pisa lo que el otro celular cambió en otros campos. Nunca se pierde: si no hay señal, queda en la cola.
@@ -657,7 +657,7 @@ function vImportar() {
         ${ctl ? `<div><b class="num">${totTxt}</b><span>total a pagar</span></div><div><b class="${ctl.ok ? 'ok' : 'ko'}">${ctl.ok ? '✓ cierra' : esc(ctl.txt)}</b><span>${ctl.ok ? 'control del resumen' : 'no cierra: revisar'}</span></div>` : ''}</div>
         ${acl ? `<div class="alert ${ctl && !ctl.ok ? '' : 'info'}" style="margin:0 0 12px"><div>${esc(acl)}</div></div>` : ctl && !ctl.ok ? '<div class="alert" style="margin:0 0 12px"><div>Lo leído no coincide con el total a pagar. Compará con el PDF: puede faltar o sobrar un renglón.</div></div>' : ''}
         <div>${g.items.map((x, i) => `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-g="${gi}" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
-          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · ' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${x.flag ? `<span class="tag ${/^(ya cargado|hay uno igual)/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
+          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(ddmm(x.fechaReal || x.fecha))}${x.fechaReal && !x.cobrado ? ' · cuenta en ' + esc(ymNom(x.fecha.slice(0, 7))) : ''}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · ' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${x.flag ? `<span class="tag ${/^(ya cargado|hay uno igual)/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
           <div class="r num"><b>${x.tipo === 'ingreso' ? '+' : x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
           ${NO_IMPORTA[x.clase] ? `<div class="sel mut small">${NO_IMPORTA[x.clase]}</div>` : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
             <select data-on="imp-sub" data-g="${gi}" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>`).join('')}</div></div>`;
@@ -732,8 +732,10 @@ function armarItems(g) {
     const tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto';
     const ars = Math.round((x.moneda === 'USD' ? x.monto * g.usd : x.monto) * 100) / 100;
     const cuota = /^\d+\/\d+$/.test(String(x.cuota || '').replace(/\s/g, '')) ? String(x.cuota).replace(/\s/g, '') : '';
-    let fecha = /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) ? x.fecha : ymC + '-01';
-    if (cuota && Number(cuota.split('/')[0]) > 1) fecha = ymC + '-01';
+    let fecha = /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) ? x.fecha : ymC + '-01', real = '';
+    // Resumen de tarjeta: todo cuenta para el mes del resumen (decisión del 08/12/2026). La fecha de compra queda en fechaReal.
+    if (esTj && fecha.slice(0, 7) !== ymC) { real = fecha; fecha = ymC + '-01'; }
+    else if (!esTj && cuota && Number(cuota.split('/')[0]) > 1) fecha = ymC + '-01';
     let cat = x.categoria, sub = x.subcategoria;
     if (x.clase === 'impuesto') { cat = rol('catImpuestos'); sub = rol('subImpuestos'); }
     const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
@@ -749,7 +751,7 @@ function armarItems(g) {
     }
     const clase = x.clase || 'consumo';
     const sentido = x.sentido === 'credito' || x.sentido === 'cargo' ? x.sentido : clase === 'pago' || clase === 'reintegro' ? 'credito' : 'cargo';
-    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, quien: quienIt, quienFijo, metodo, cobrado, ok: !NO_IMPORTA[clase] };
+    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, quien: quienIt, quienFijo, metodo, cobrado, fechaReal: real || cobrado, ok: !NO_IMPORTA[clase] };
   });
 }
 /** Tipos de cambio con los que la planilla vieja pasaba a pesos los consumos en dólares. */
@@ -767,16 +769,19 @@ function mismoImporte(m, it) {
 }
 function detectarRepetidos() {
   const todos = S.imp.grupos.flatMap(g => g.items), usados = new Set();
-  const dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+  const dias0 = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+  // Se compara la fecha real de compra (y también la del mes en que cuenta, para lo cargado antes de que existiera fechaReal).
+  const fr = o => o.fechaReal || o.fecha;
+  const dias = (m, it) => Math.min(dias0(fr(m), fr(it)), dias0(m.fecha, it.fecha));
   for (const it of todos) { if (/^(ya cargado|hay uno igual)|mes cerrado/.test(it.flag || '')) { it.flag = ''; it.ok = importable(it); } }
   // 1) Iguales a un movimiento ya cargado (mismo importe, ±4 días). Primero de la misma persona;
   //    si solo coincide con uno de otra persona (dos gimnasios iguales), queda tildado con un aviso.
   for (const it of todos) {
     if (!importable(it)) continue;
-    const cands = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && dias(m.fecha, it.fecha) <= 4 && mismoImporte(m, it));
+    const cands = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && dias(m, it) <= 4 && mismoImporte(m, it));
     const dup = cands.find(m => m.quien === it.quien);
-    if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + ddmm(dup.fecha); it.ok = false; }
-    else if (cands.length) it.flag = 'hay uno igual de ' + (cands[0].quien || 'otra persona') + ' el ' + ddmm(cands[0].fecha) + ': ¿es el mismo?';
+    if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + ddmm(fr(dup)); it.ok = false; }
+    else if (cands.length) it.flag = 'hay uno igual de ' + (cands[0].quien || 'otra persona') + ' el ' + ddmm(fr(cands[0])) + ': ¿es el mismo?';
   }
   // 1b) Ingresos ya cargados en el mismo mes con la misma subcategoría y un monto parecido (±15%)
   for (const it of todos) {
@@ -788,7 +793,7 @@ function detectarRepetidos() {
   // 2) Ya cargados desglosados: 2 a 4 filas del mismo día y persona que suman exacto
   for (const it of todos) {
     if (it.flag || !importable(it)) continue;
-    const cand = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && m.quien === it.quien && m.monto < it.ars && dias(m.fecha, it.fecha) <= 1).slice(0, 16);
+    const cand = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && m.quien === it.quien && m.monto < it.ars && dias(m, it) <= 1).slice(0, 16);
     let hallado = null;
     const buscar = (desde, suma, sel) => {
       if (hallado || sel.length > 4) return;
@@ -830,7 +835,7 @@ async function impGuardar() {
   const lista = [], reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
   const cuotasFut = [];
   for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && importable(x))) {
-    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.cobrado ? ' (' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '' };
+    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.cobrado ? ' (' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '', fechaReal: x.fechaReal || '' };
     // El id queda fijo en el renglón: si hay que reintentar, se actualiza la misma fila en vez de duplicarla.
     m.id = x.id || (x.id = nuevoId());
     lista.push(m);
