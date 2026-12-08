@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.17.0';
+const VERSION = '1.18.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1574,6 +1574,7 @@ function alertasInv(ym, K, M, b) {
     const dAR = ['bono', 'on', 'letra'].reduce((s, k) => s + (porClase[k] || 0), 0);
     if (dAR / T > U.deudaAR) sup('La deuda argentina (bonos, ON y letras)', dAR / T, U.deudaAR);
   }
+  for (const x of pagosProximos(15)) A.push({ nivel: 'i', txt: `${x.id} paga el ${fechaNum(x.f)} (o el día hábil siguiente): ${x.moneda === 'USD' ? usd2(x.monto) : ars(x.monto)} por ${cant(x.vn)} nominales (renta ${x.moneda === 'USD' ? usd2(x.renta) : ars(x.renta)}${x.amort > 0.005 ? ', amortización ' + (x.moneda === 'USD' ? usd2(x.amort) : ars(x.amort)) : ''}).` });
   const em = (M || []).find(m => m.tipo === 'emergencia'), pv = (M || []).find(m => m.tipo === 'previsibles');
   if (em && em.esen > 0) { const mc = em.actual / em.esen; if (mc < 3) A.unshift({ nivel: 'x', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses de gastos esenciales: menos de 3.` }); else if (mc < em.nE) A.unshift({ nivel: 'w', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses; la meta es ${em.nE}.` }); }
   if (b && pv && b.liq < b.tj + pv.objetivo) A.unshift({ nivel: 'w', txt: `Las disponibilidades (${ars(b.liq)}) no cubren las tarjetas a pagar (${ars(b.tj)}) más lo apartado y no gastado de los fondos anuales (${ars(pv.objetivo)}).` });
@@ -1582,7 +1583,7 @@ function alertasInv(ym, K, M, b) {
 function alertasCard(R) {
   const { A, T, porClase, porMon, U } = R;
   let h = `<div class="card" style="margin-top:16px"><h2>Composición y alertas</h2>`;
-  h += A.length ? A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : ''}" style="margin-bottom:8px"><div>${a.txt}</div></div>`).join('') : '<p class="small c-pos" style="margin-top:0">Sin alertas con los umbrales configurados.</p>';
+  h += A.length ? A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : a.nivel === 'i' ? ' info' : ''}" style="margin-bottom:8px"><div>${a.txt}</div></div>`).join('') : '<p class="small c-pos" style="margin-top:0">Sin alertas con los umbrales configurados.</p>';
   if (T > 0) h += `<table class="tbl inv" style="margin-top:8px"><tr><th>Clase</th><th class="r">US$</th><th class="r">%</th></tr>
     ${Object.entries(porClase).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(NOM_CLASE[k] || k)}</td><td class="r num">${usd(v)}</td><td class="r num">${pct(v / T)}</td></tr>`).join('')}</table>
     <p class="small mut" style="margin:6px 0 0">Por moneda de cotización: dólares ${pct(porMon.USD / T)} · pesos ${pct(porMon.ARS / T)}.</p>`;
@@ -1790,6 +1791,8 @@ function fiRender() {
     h = metaFormHtml(f);
   } else if (f.k === 'seg') {
     h = segFormHtml(f);
+  } else if (f.k === 'bono') {
+    h = bonoFormHtml(f);
   } else if (f.k === 'activo') {
     h = hd('Activo ' + esc(f.id)) + campoActivoNuevo(f).replace(/<b>Activo nuevo: [^<]*<\/b>/, '<b>Cómo cotiza</b>') + `<div class="row" style="margin-top:18px"><button class="btn" data-act="fi-guardar">Guardar</button></div>`;
   }
@@ -1996,7 +1999,8 @@ function analisisDetalle(el, A) {
   const usaSub = a.clase === 'cedear' && A.vista === 'sub' && D.sub?.serie?.length > 30;
   const serie = usaSub ? D.sub.serie.map(([f, c]) => [f, c, c, c, c, 0]) : D.serie || [];
   const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
-  if (serie.length < 2) { el.innerHTML = h + `<div class="card"><p class="mut">${esc(D.nota || 'No hay historial para este activo.')}</p>${segHtml(A.id, seg)}</div>`; return; }
+  const esBono = ['bono', 'on', 'letra'].includes(a.clase) || !!familiaSob(A.id);
+  if (serie.length < 2) { el.innerHTML = h + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p></div>${esBono ? bonoCard(A.id, a) : ''}</div><div>${segHtml(A.id, seg)}</div></div>`; return; }
   const R = indicadores(serie), B = a.clase === 'cedear' ? brechaCedear(D.serie || [], D.sub, Number(a.ratio)) : null;
   h += `<div class="grid2"><div><div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><div><div class="big num" style="font-size:26px">${mon} ${fmtP(R.ultimo.c)}</div>
     <div class="small mut">${fechaNum(R.ultimo.fecha)} · día <span class="${clSigno(R.var.d)}">${pct1(R.var.d)}</span> · mes <span class="${clSigno(R.var.m)}">${pct1(R.var.m)}</span> · año <span class="${clSigno(R.var.a)}">${pct1(R.var.a)}</span></div></div></div>
@@ -2020,6 +2024,7 @@ function analisisDetalle(el, A) {
     ${fila('Caída desde el máximo', `<span class="${clSigno(R.caida)}">${pct1(R.caida)}</span>`)}
     ${fila('Volatilidad anualizada', R.vol == null ? '—' : pct(R.vol))}
     ${R.volRel != null ? fila('Volumen relativo (20 ruedas)', R.volRel.toFixed(1).replace('.', ',') + ' ×') : ''}</table></div>`;
+  if (esBono) h += bonoCard(A.id, a);
   if (a.clase === 'cedear') h += `<div class="card" style="margin-top:16px"><h2>Brecha del cedear</h2>${B ? `<table class="tbl inv">
     ${fila('Cedear en pesos', '$ ' + fmtP(B.ced))}${fila('Acción en EE. UU.', 'US$ ' + fmtP(B.sub))}${fila('Ratio', cant(Number(a.ratio)) + ' cedears por acción')}
     ${fila('Dólar implícito', ars(B.ccl))}${fila('Dólar MEP', ars(B.mep))}${fila('<b>Brecha</b>', `<b>${pct1(B.brecha)}</b>`)}</table>
@@ -2091,6 +2096,153 @@ function segFormHtml(f) {
     <label class="f" for="sg-m">Motivo (opcional)</label><input id="sg-m" type="text" value="${esc(f.motivo)}" placeholder="Por qué lo mirás">
     <label class="f" for="sg-n">Nota (opcional)</label><input id="sg-n" type="text" value="${esc(f.nota)}">
     <div class="row" style="margin-top:18px"><button class="btn" data-act="fi-guardar">Guardar</button></div>`;
+}
+
+/* ───────── Bonos (Etapa 2b, A2): cronogramas, TIR, duration, paridad y próximos pagos ───────── */
+// Soberanos en dólares del canje 2020 (Bonares AL/AE y Globales GD, mismos flujos), cada 100 nominales originales.
+// Pagan el 9 de enero y el 9 de julio (o el día hábil siguiente); interés 30/360 sobre el saldo, por semestre.
+// Verificado el 08/12/2026 contra los flujos publicados (cupones y amortizaciones desde enero de 2027).
+const cuotasIguales = (n, desde, pc) => Array.from({ length: n }, (_, i) => [addMeses(desde, 6 * i), pc != null ? pc : 100 / n]);
+function addMeses(f, m) { const y = +f.slice(0, 4), mo = +f.slice(5, 7) - 1 + m, d = f.slice(8, 10); return (y + Math.floor(mo / 12)) + '-' + pad(((mo % 12) + 12) % 12 + 1) + '-' + d; }
+const BONOS_SOB = {
+  '29': { nombre: 'Bonar / Global 2029 (1%)', venc: '2029-07-09', tasas: [['2020-09-04', 1]], amort: cuotasIguales(10, '2025-01-09', 10) },
+  '30': { nombre: 'Bonar / Global 2030 step-up', venc: '2030-07-09', tasas: [['2024-07-09', 0.75], ['2027-07-09', 1.75]], amort: [['2024-07-09', 4]].concat(cuotasIguales(12, '2025-01-09', 8)) },
+  '35': { nombre: 'Bonar / Global 2035 step-up', venc: '2035-07-09', tasas: [['2024-07-09', 4.125], ['2027-07-09', 4.75], ['2028-07-09', 5]], amort: cuotasIguales(10, '2031-01-09', 10) },
+  '38': { nombre: 'Bonar / Global 2038 step-up', venc: '2038-01-09', tasas: [['2024-07-09', 5]], amort: cuotasIguales(22, '2027-07-09') },
+  '41': { nombre: 'Bonar / Global 2041 step-up', venc: '2041-07-09', tasas: [['2024-07-09', 3.5], ['2029-07-09', 4.875]], amort: cuotasIguales(28, '2028-01-09') },
+  '46': { nombre: 'Global 2046 step-up', venc: '2046-07-09', tasas: [['2024-07-09', 4.125], ['2027-07-09', 4.375], ['2028-07-09', 5]], amort: cuotasIguales(44, '2025-01-09') }
+};
+/** Familia de un ticker: AL30, AL30D, AL30C, GD30, GD30D… → '30' (si es un soberano conocido). */
+const familiaSob = id => { const m = /^(AL|GD|AE)(29|30|35|38|41|46)[DC]?$/.exec(id); return m && !(m[1] === 'AL' && m[2] === '46') && !(m[1] === 'AE' && m[2] !== '38') ? m[2] : null; };
+/** Condiciones de un bono: las de un soberano conocido o las cargadas a mano (Config.bonos). */
+function condBono(id) {
+  const f = familiaSob(id);
+  if (f) return Object.assign({ moneda: 'USD', freq: 2, final: 0, fuente: 'soberano' }, BONOS_SOB[f]);
+  const c = cfg().bonos?.[id];
+  if (!c || !c.venc) return null;
+  return Object.assign({ moneda: 'USD', freq: 2, final: 0, fuente: 'manual' }, c);
+}
+/** Días entre dos fechas en base 30/360 (convención de los bonos). */
+function dias30(a, b) {
+  let [y1, m1, d1] = a.split('-').map(Number), [y2, m2, d2] = b.split('-').map(Number);
+  if (d1 === 31) d1 = 30; if (d2 === 31 && d1 >= 30) d2 = 30;
+  return (y2 - y1) * 360 + (m2 - m1) * 30 + (d2 - d1);
+}
+/** Fechas de pago del bono, de la primera a la última, contando hacia atrás desde el vencimiento. */
+function fechasPago(c) { const L = [], paso = 12 / (c.freq || 2); for (let f = c.venc; f > '2000-01-01' && L.length < 400; f = addMeses(f, -paso)) L.unshift(f); return L; }
+const tasaEn = (c, f) => { let t = 0; for (const [d, r] of c.tasas || []) if (d <= f) t = Number(r) || 0; return t; };
+/**
+ * Flujos futuros (después de "desde") cada 100 nominales originales: [{f, renta, amort, resid}], donde resid es el saldo
+ * antes del pago. La renta de cada período es saldo × tasa / frecuencia; si hay pago final (letras), va al vencimiento.
+ */
+function flujosBono(c, desde) {
+  const F = fechasPago(c), am = {}, out = []; let resid = 100;
+  for (const [f, pc] of c.amort || []) am[f] = (am[f] || 0) + Number(pc);
+  for (let i = 0; i < F.length; i++) {
+    const f = F[i], ini = i ? F[i - 1] : addMeses(f, -12 / (c.freq || 2)), renta = resid * tasaEn(c, ini) / 100 / (c.freq || 2);
+    let a = am[f] || 0; if (f === c.venc) a = resid;
+    if (f > desde) out.push({ f, ini, renta, amort: a, final: f === c.venc ? Number(c.final) || 0 : 0, resid });
+    resid = Math.max(0, resid - a);
+  }
+  return out;
+}
+const sigHabil = f => { let d = new Date(f + 'T12:00:00Z'); do d = new Date(d.getTime() + 864e5); while ([0, 6].includes(d.getUTCDay())); return d.toISOString().slice(0, 10); };
+/**
+ * Métricas de un bono con un precio cada 100 nominales (limpio, como cotiza en BYMA), liquidando el día hábil siguiente:
+ * saldo, intereses corridos, valor técnico, paridad, TIR anual efectiva, duration de Macaulay y modificada, y próximo pago.
+ */
+function metricasBono(c, precio, fechaPrecio) {
+  const liq = sigHabil(fechaPrecio), fl = flujosBono(c, liq);
+  if (!fl.length || !(precio > 0)) return null;
+  const p = fl[0], ic = p.resid * tasaEn(c, p.ini) / 100 * Math.max(0, dias30(p.ini, liq)) / 360, vt = p.resid + ic, sucio = precio + ic;
+  const cf = [[liq, -sucio]].concat(fl.map(x => [x.f, x.renta + x.amort + x.final]));
+  const y = tir(cf);
+  let pv = 0, tw = 0;
+  if (y != null) for (const x of fl) { const t = diasEntre(liq, x.f) / 365, v = (x.renta + x.amort + x.final) / Math.pow(1 + y, t); pv += v; tw += t * v; }
+  const dur = pv > 0 ? tw / pv : null;
+  return { liq, resid: p.resid, ic, vt, sucio, paridad: precio / vt, tir: y, dur, durMod: dur != null ? dur / (1 + y) : null, prox: fl[0], flujos: fl };
+}
+/** Precio del bono cada 100 nominales en la moneda de sus flujos (un ticker en pesos se pasa a dólares al MEP del día). */
+function precioBono(id, c, fecha) {
+  const a = activoDe(id), p = precioEn(id, fecha || hoy()); if (!p) return null;
+  const enUSD = a?.moneda === 'USD', v = c.moneda === 'USD' && !enUSD ? p[1] / mepEn(p[0]) : c.moneda === 'ARS' && enUSD ? p[1] * mepEn(p[0]) : p[1];
+  return { precio: v, fecha: p[0], convertido: (c.moneda === 'USD') !== enUSD };
+}
+/** Pagos de los bonos en cartera en los próximos n días: [{id, f, monto, moneda, renta, amort}]. */
+function pagosProximos(n = 15) {
+  const out = [], f = hoy(), lim = restarDias(f, -n);
+  let K; try { K = carteraDe(f.slice(0, 7)); } catch (e) { return out; }
+  const q = {};
+  for (const x of K.filas) if (x.v) for (const i of x.v.items) if (['bono', 'on', 'letra'].includes(i.a.clase)) q[i.id] = (q[i.id] || 0) + i.q;
+  for (const id in q) {
+    const c = condBono(id); if (!c) continue;
+    const p = flujosBono(c, restarDias(f, 1))[0];
+    if (p && p.f <= lim) { const k = q[id] / 100; out.push({ id, f: p.f, monto: (p.renta + p.amort + p.final) * k, renta: p.renta * k, amort: p.amort * k, moneda: c.moneda, vn: q[id] }); }
+  }
+  return out.sort((a, b) => a.f.localeCompare(b.f));
+}
+function bonoCard(id, a) {
+  const c = condBono(id), fila = (n, v) => `<tr><td>${n}</td><td class="r num">${v}</td></tr>`;
+  if (!c) return `<div class="card" style="margin-top:16px"><h2>Condiciones del bono</h2><p class="small mut" style="margin-top:0">Para calcular TIR, duration y paridad hacen falta las condiciones de emisión (vencimiento, tasa y amortización), que figuran en el prospecto. Los soberanos en dólares (AL y GD) ya están cargados.</p>
+    <button class="btn sec full" data-act="bono-ed" data-id="${esc(id)}">Cargar condiciones</button></div>`;
+  const P = precioBono(id, c), m = P ? metricasBono(c, P.precio, P.fecha) : null, mon = c.moneda === 'USD' ? 'US$' : '$';
+  let h = `<div class="card" style="margin-top:16px"><h2>Bono<small>${esc(c.nombre || id)}</small></h2>`;
+  if (!m) h += `<p class="small mut" style="margin-top:0">${P ? 'El bono ya no tiene pagos futuros.' : 'Falta el precio para calcular.'}</p>`;
+  else h += `<table class="tbl inv">
+    ${fila('Precio (cada 100 VN)', mon + ' ' + fmtP(P.precio) + `<div class="small mut">${fechaNum(P.fecha)}${P.convertido ? ' · pasado al MEP' : ''}</div>`)}
+    ${fila('TIR anual', m.tir == null ? '—' : `<b>${pct1(m.tir)}</b>`)}
+    ${fila('Duration modificada', m.durMod == null ? '—' : m.durMod.toFixed(2).replace('.', ',') + ' años')}
+    ${fila('Paridad', pct(m.paridad))}
+    ${fila('Valor técnico', fmtP(m.vt) + `<div class="small mut">saldo ${fmtP(m.resid)} + corridos ${fmtP(m.ic)}</div>`)}
+    ${fila('Próximo pago', fechaNum(m.prox.f) + `<div class="small mut">renta ${fmtP(m.prox.renta)} + amortización ${fmtP(m.prox.amort + m.prox.final)}</div>`)}
+    ${fila('Vencimiento', fechaNum(c.venc))}</table>
+    <p class="small mut" style="margin:8px 0 0">Liquidación ${fechaNum(m.liq)}, con el precio como limpio (sin intereses corridos). La duration modificada es cuánto cambia el precio, en %, por cada punto que se mueve la TIR.</p>
+    <details style="margin-top:8px"><summary class="small" style="cursor:pointer">Flujo de pagos (${m.flujos.length})</summary><table class="tbl inv" style="margin-top:6px"><tr><th>Fecha</th><th class="r">Renta</th><th class="r">Amort.</th><th class="r">Total</th></tr>
+    ${m.flujos.map(x => `<tr><td>${esc(fechaNum(x.f))}</td><td class="r num">${fmtP(x.renta)}</td><td class="r num">${fmtP(x.amort + x.final)}</td><td class="r num">${fmtP(x.renta + x.amort + x.final)}</td></tr>`).join('')}</table>
+    <p class="small mut">Cada 100 nominales originales, en ${c.moneda === 'USD' ? 'dólares' : 'pesos'}. Se paga el día hábil siguiente si la fecha cae en feriado o fin de semana.</p></details>`;
+  return h + `<p class="small mut" style="margin:8px 0 0">${c.fuente === 'soberano' ? 'Condiciones del canje 2020 cargadas en la app.' : 'Condiciones cargadas a mano.'}</p>${c.fuente === 'manual' ? `<button class="btn sec full" style="margin-top:8px" data-act="bono-ed" data-id="${esc(id)}">Editar condiciones</button>` : ''}</div>`;
+}
+/* Formulario de condiciones de un bono (ON, letra u otro). */
+function abrirBono(id) {
+  const c = cfg().bonos?.[id] || {}, am = c.amort || [];
+  S.fi = { k: 'bono', id, nombre: c.nombre || id, venc: c.venc || '', freq: String(c.freq || 2), tasa: c.tasas?.[0]?.[1] ?? '', moneda: c.moneda || (activoDe(id)?.moneda === 'ARS' ? 'ARS' : 'USD'),
+    tipoAm: am.length > 1 ? 'cuotas' : 'final', nAm: am.length > 1 ? am.length : '', desdeAm: am.length > 1 ? am[0][0] : '', final: c.final || '' };
+  fiRender(); abrirSheet();
+}
+function bonoFormHtml(f) {
+  return `<div class="hd"><h2>Condiciones de ${esc(f.id)}</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>
+    <p class="small mut" style="margin-top:0">Del prospecto o del aviso de emisión. Cada 100 nominales. No sirve para bonos ajustados por CER o por tasa variable.</p>
+    <label class="f" for="bo-n">Nombre</label><input id="bo-n" type="text" value="${esc(f.nombre)}">
+    <div class="row"><div><label class="f" for="bo-v">Vencimiento</label><input id="bo-v" type="date" value="${esc(f.venc)}"></div>
+    <div><label class="f" for="bo-m">Paga en</label><select id="bo-m">${optsDe([['USD', 'Dólares'], ['ARS', 'Pesos']], f.moneda)}</select></div></div>
+    <div class="row"><div><label class="f" for="bo-t">Tasa anual (%)</label><input id="bo-t" type="text" inputmode="decimal" value="${esc(f.tasa)}" placeholder="Ej.: 7,5 (0 si no paga renta)"></div>
+    <div><label class="f" for="bo-fr">Paga renta</label><select id="bo-fr">${optsDe([['1', 'Anual'], ['2', 'Semestral'], ['4', 'Trimestral'], ['12', 'Mensual']], f.freq)}</select></div></div>
+    <label class="f" for="bo-am">Amortización</label><select id="bo-am">${optsDe([['final', 'Todo al vencimiento'], ['cuotas', 'En cuotas iguales']], f.tipoAm)}</select>
+    <div class="row"><div><label class="f" for="bo-na">Cantidad de cuotas</label><input id="bo-na" type="text" inputmode="numeric" value="${esc(f.nAm)}" placeholder="Solo en cuotas"></div>
+    <div><label class="f" for="bo-da">Primera cuota</label><input id="bo-da" type="date" value="${esc(f.desdeAm)}"></div></div>
+    <label class="f" for="bo-fi">Pago extra al vencimiento cada 100 VN (opcional)</label><input id="bo-fi" type="text" inputmode="decimal" value="${esc(f.final)}" placeholder="Letras capitalizables: lo que pagan de más sobre 100">
+    <div class="small mut" style="margin-top:4px">Las cuotas van con la misma frecuencia que la renta. Si una fecha no coincide con las de pago, revisá el vencimiento.</div>
+    <div class="row" style="margin-top:18px"><button class="btn" data-act="bono-guardar">Guardar</button>${cfg().bonos?.[f.id] ? '<button class="btn sec" data-act="bono-borrar">Borrar</button>' : ''}</div>`;
+}
+function guardarBono(borrar) {
+  const f = S.fi; if (!f || f.k !== 'bono') return;
+  const B = Object.assign({}, cfg().bonos);
+  if (borrar) { delete B[f.id]; encolar('saveConfig', ['bonos', B], { msg: 'Condiciones borradas' }); cerrarSheet(); return; }
+  const v = s => $(s)?.value ?? '';
+  const venc = v('#bo-v'), freq = Number(v('#bo-fr')) || 2, tasa = String(v('#bo-t')).trim() === '' ? 0 : parseMonto(v('#bo-t')), fin = String(v('#bo-fi')).trim() === '' ? 0 : parseMonto(v('#bo-fi'));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(venc)) { toast('Falta el vencimiento'); return; }
+  if (!(tasa >= 0 && tasa < 100)) { toast('Revisá la tasa'); return; }
+  if (!(fin >= 0)) { toast('Revisá el pago extra'); return; }
+  const c = { nombre: String(v('#bo-n')).trim() || f.id, venc, freq, moneda: v('#bo-m') === 'ARS' ? 'ARS' : 'USD', tasas: [['1900-01-01', tasa]], amort: [], final: fin };
+  if (v('#bo-am') === 'cuotas') {
+    const n = Math.round(Number(v('#bo-na'))), d = v('#bo-da');
+    if (!(n >= 2 && n <= 200) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) { toast('Faltan las cuotas o la fecha de la primera'); return; }
+    c.amort = Array.from({ length: n }, (_, i) => [addMeses(d, 12 / freq * i), 100 / n]);
+    if (c.amort[n - 1][0] !== venc) { toast('La última cuota (' + fechaNum(c.amort[n - 1][0]) + ') no coincide con el vencimiento'); return; }
+    if (!fechasPago(c).includes(d)) { toast('La primera cuota no cae en una fecha de pago'); return; }
+  }
+  B[f.id] = c;
+  encolar('saveConfig', ['bonos', B], { msg: 'Condiciones guardadas' }); cerrarSheet();
 }
 
 /* ───────── Vista: Ajustes ───────── */
@@ -2364,6 +2516,9 @@ const ACT = {
   'an-lista': () => { S.an.id = ''; vAnalisis(); },
   'an-op': b => { S.an[b.dataset.k] = b.dataset.k === 'bb' ? !!b.dataset.v : b.dataset.v; vAnalisis(); },
   'an-seg': b => abrirSeg(b.dataset.id),
+  'bono-ed': b => abrirBono(b.dataset.id),
+  'bono-guardar': () => guardarBono(false),
+  'bono-borrar': b => { if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Sí, borrar'; b.classList.add('dan'); return; } guardarBono(true); },
   'an-quitar': b => {
     if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Sí, quitar'; b.classList.add('dan'); return; }
     encolar('saveSeguimiento', [[{ activo: b.dataset.id, quitado: true }]], { msg: b.dataset.id + ' salió de la lista' });
@@ -2648,5 +2803,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
 }
