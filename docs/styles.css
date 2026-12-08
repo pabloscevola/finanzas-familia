@@ -133,6 +133,7 @@ textarea{min-height:84px;resize:vertical}
 .veil{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:40;opacity:0;pointer-events:none;transition:opacity .2s}
 .veil.on{opacity:1;pointer-events:auto}
 .sheet{position:fixed;left:0;right:0;bottom:0;z-index:41;background:var(--bg);border-radius:20px 20px 0 0;max-height:94vh;overflow:auto;transform:translateY(105%);transition:transform .25s ease;padding:8px 16px calc(20px + env(safe-area-inset-bottom))}
+.sheet:not(.on){visibility:hidden;transition:transform .25s ease,visibility 0s .25s}
 .sheet.on{transform:none}
 @media(min-width:760px){.sheet{left:50%;right:auto;width:620px;margin-left:-310px;bottom:24px;border-radius:20px;max-height:90vh}}
 .sheet .grab{width:44px;height:5px;border-radius:3px;background:var(--line);margin:4px auto 10px}
