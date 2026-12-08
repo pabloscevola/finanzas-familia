@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.18.0';
+const VERSION = '1.19.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -129,13 +129,14 @@ function aplicarOp(d, op) {
   } else if (op.accion === 'saveResumenes') {
     d.resumenes = (d.resumenes || []).filter(r => !a0.some(n => n.tarjeta === r.tarjeta && n.cierre === r.cierre)).concat(a0.map(r => Object.assign({ id: r.tarjeta + '|' + r.cierre }, r)));
   } else if (op.accion === 'saveConfig') { d.cfg[a0] = JSON.parse(JSON.stringify(a1));
-  } else if (['saveInvCuentas', 'saveActivos', 'saveOps', 'deleteOps', 'saveSaldos', 'savePrecios', 'saveSeguimiento'].includes(op.accion)) {
+  } else if (['saveInvCuentas', 'saveActivos', 'saveOps', 'deleteOps', 'saveSaldos', 'savePrecios', 'saveSeguimiento', 'saveDiario'].includes(op.accion)) {
     const I = invDe(d);
     if (op.accion === 'saveInvCuentas') for (const c of a0) { const i = I.cuentas.findIndex(x => x.id === c.id); if (c.activa === false) { if (i >= 0) I.cuentas.splice(i, 1); } else if (i >= 0) Object.assign(I.cuentas[i], c); else I.cuentas.push(Object.assign({ activa: true, orden: 0 }, c)); }
     else if (op.accion === 'saveActivos') for (const a of a0) { const x = Object.assign({}, a, { id: idAct(a.id) }), i = I.activos.findIndex(y => y.id === x.id); if (i >= 0) I.activos[i] = x; else I.activos.push(x); }
     else if (op.accion === 'saveOps') for (const o of a0) { const i = I.ops.findIndex(x => x.id === o.id); if (i >= 0) I.ops[i] = Object.assign({}, I.ops[i], o); else I.ops.push(Object.assign({}, o)); }
     else if (op.accion === 'deleteOps') { const ids = new Set(a0); I.ops = I.ops.filter(o => !ids.has(o.id)); }
     else if (op.accion === 'saveSeguimiento') for (const x of a0) { const id = idAct(x.activo); I.seguimiento = (I.seguimiento || []).filter(y => y.activo !== id); if (!x.quitado) I.seguimiento.push(Object.assign({ desde: hoy(), horizonte: '', motivo: '', nota: '' }, x, { activo: id })); }
+    else if (op.accion === 'saveDiario') for (const x of a0) { const L = I.diario || [], prev = L.find(y => y.id === x.id); I.diario = L.filter(y => y.id !== x.id); if (!x.borrado) I.diario.push(Object.assign({}, prev, x)); }
     else if (op.accion === 'saveSaldos') {
       const its = op.args[2] || [];
       I.saldos = I.saldos.filter(s => !(s.ym === a0 && s.cuenta === a1 && its.some(x => idAct(x.activo) === s.activo)));
@@ -1177,7 +1178,7 @@ function vPatrimonio() {
 // Las tenencias se calculan, no se guardan. Cuentas "por operaciones": con el libro de Operaciones (el efectivo de la
 // cuenta son los activos ARS y USD). Cuentas "por saldos": con los saldos de cada activo al cierre del mes.
 // Es diagnóstico: la app mide y ordena; no recomienda qué comprar ni vender.
-const invDe = d => d.inv || (d.inv = { cuentas: [], activos: [], ops: [], saldos: [], precios: {}, seguimiento: [] });
+const invDe = d => d.inv || (d.inv = { cuentas: [], activos: [], ops: [], saldos: [], precios: {}, seguimiento: [], diario: [] });
 const INV = () => invDe(S.d);
 const invDesde = () => cfg().inversiones?.desde || '';
 const CLASES = [['cedear', 'Cedear'], ['accion', 'Acción argentina'], ['bono', 'Bono'], ['on', 'Obligación negociable'], ['letra', 'Letra'], ['fci', 'FCI'], ['pf', 'Plazo fijo'], ['caucion', 'Caución'], ['cripto', 'Cripto'], ['stable', 'Stablecoin'], ['otro', 'Otro']];
@@ -1429,6 +1430,7 @@ function vInversiones() {
       <button class="btn" data-act="pn-ir" data-ym="${esc(d)}">Ir a ${esc(ymNom(d))}</button></div>`;
     return;
   }
+  pedirSeries(idsSeries());
   const K = carteraDe(ym), { fecha, mep } = K, hay = K.filas.some(x => x.v);
   const sinPrecio = [...new Set(K.filas.flatMap(x => x.v ? x.v.sinPrecio : []))];
   const viejos = K.esHoy ? [...new Set(K.filas.flatMap(x => x.v ? x.v.items.filter(i => i.pr && !EFECTIVO[i.id] && (new Date(fecha) - new Date(i.pr[0])) / 864e5 > 4).map(i => i.id) : []))] : [];
@@ -1575,6 +1577,7 @@ function alertasInv(ym, K, M, b) {
     if (dAR / T > U.deudaAR) sup('La deuda argentina (bonos, ON y letras)', dAR / T, U.deudaAR);
   }
   for (const x of pagosProximos(15)) A.push({ nivel: 'i', txt: `${x.id} paga el ${fechaNum(x.f)} (o el día hábil siguiente): ${x.moneda === 'USD' ? usd2(x.monto) : ars(x.monto)} por ${cant(x.vn)} nominales (renta ${x.moneda === 'USD' ? usd2(x.renta) : ars(x.renta)}${x.amort > 0.005 ? ', amortización ' + (x.moneda === 'USD' ? usd2(x.amort) : ars(x.amort)) : ''}).` });
+  A.push(...avisosReglas());
   const em = (M || []).find(m => m.tipo === 'emergencia'), pv = (M || []).find(m => m.tipo === 'previsibles');
   if (em && em.esen > 0) { const mc = em.actual / em.esen; if (mc < 3) A.unshift({ nivel: 'x', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses de gastos esenciales: menos de 3.` }); else if (mc < em.nE) A.unshift({ nivel: 'w', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses; la meta es ${em.nE}.` }); }
   if (b && pv && b.liq < b.tj + pv.objetivo) A.unshift({ nivel: 'w', txt: `Las disponibilidades (${ars(b.liq)}) no cubren las tarjetas a pagar (${ars(b.tj)}) más lo apartado y no gastado de los fondos anuales (${ars(pv.objetivo)}).` });
@@ -1793,6 +1796,10 @@ function fiRender() {
     h = segFormHtml(f);
   } else if (f.k === 'bono') {
     h = bonoFormHtml(f);
+  } else if (f.k === 'regla') {
+    h = reglaFormHtml(f);
+  } else if (f.k === 'diario') {
+    h = diarioFormHtml(f);
   } else if (f.k === 'activo') {
     h = hd('Activo ' + esc(f.id)) + campoActivoNuevo(f).replace(/<b>Activo nuevo: [^<]*<\/b>/, '<b>Cómo cotiza</b>') + `<div class="row" style="margin-top:18px"><button class="btn" data-act="fi-guardar">Guardar</button></div>`;
   }
@@ -1807,6 +1814,9 @@ function leerFi() {
   if (n && $('#fi-an')) { n.nombre = v('#fi-an'); n.clase = v('#fi-ac'); n.moneda = v('#fi-am'); n.base = Number(v('#fi-ab')) || 1; n.fuente = v('#fi-af'); n.idFuente = v('#fi-ai').trim(); }
   if (n && $('#fi-arat')) { n.subyacente = idAct(v('#fi-asub')); const r = parseCant(v('#fi-arat')); n.ratio = r > 0 ? r : ''; }
   if (f.k === 'seg') { set('horizonte', '#sg-h'); set('motivo', '#sg-m'); set('nota', '#sg-n'); }
+  if (f.k === 'regla') { set('activo', '#rg-a'); set('tipo', '#rg-t'); set('valor', '#rg-v'); set('nota', '#rg-n'); set('estado', '#rg-e'); }
+  if (f.k === 'diario') for (const [k, sel] of [['activo', '#di-a'], ['fEntrada', '#di-fe'], ['moneda', '#di-m'], ['pEntrada', '#di-pe'], ['cantidad', '#di-q'], ['comisiones', '#di-c'], ['horizonte', '#di-h'], ['estrategia', '#di-es'], ['tesis', '#di-t'], ['stop', '#di-s'], ['objetivo', '#di-o'], ['revisar', '#di-r'],
+    ['fSalida', '#di-fs'], ['pSalida', '#di-ps'], ['qSalida', '#di-qs'], ['comSalida', '#di-cs'], ['cumplida', '#di-cu'], ['notaSalida', '#di-ns']]) set(k, sel);
   if (f.k === 'saldos') $$('[data-fs]').forEach(el => { const r = f.filas[Number(el.dataset.fs)]; if (r) r[el.dataset.k] = el.value; });
 }
 const nuevoIdOp = () => 'op' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -1969,14 +1979,18 @@ function listaAnalisis() {
 function vAnalisis() {
   const el = $('#v-analisis');
   if (!S.d.inv) { el.innerHTML = '<div class="card"><h2>Análisis</h2><p class="mut" style="margin-top:8px">Falta actualizar el servidor.</p></div>'; return; }
-  const A = S.an || (S.an = { id: '', rango: '1A', panel: 'rsi', vista: 'sub', bb: false });
+  const A = S.an || (S.an = { id: '', rango: '1A', panel: 'rsi', vista: 'sub', bb: false, tab: 'activos' });
+  pedirSeries(idsSeries());
   if (A.id) { analisisDetalle(el, A); return; }
-  const L = listaAnalisis(), f = hoy();
-  el.innerHTML = `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
+  const tabs = `<div class="chips" style="margin-bottom:12px">${[['activos', 'Activos'], ['alertas', 'Alertas'], ['diario', 'Diario']].map(([k, n]) => `<button class="chip ${(A.tab || 'activos') === k ? 'on' : ''}" data-act="an-op" data-k="tab" data-v="${k}">${n}</button>`).join('')}</div>`;
+  if (A.tab === 'alertas') { el.innerHTML = tabs + alertasRegHtml(); return; }
+  if (A.tab === 'diario') { el.innerHTML = tabs + diarioHtml(); return; }
+  const L = listaAnalisis(), f = hoy(), hit = new Set(reglasInv().map(evalRegla).filter(x => x.cumple).map(x => x.r.activo));
+  el.innerHTML = tabs + `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
     <p class="small mut" style="margin-top:0">Los activos de la cartera y los que sumes para mirar. Tocá uno para ver el gráfico y los indicadores. Todo es descriptivo: no son señales de compra o venta.</p>
     ${L.map(x => { const p = precioEn(x.id, f); return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> <span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
       <span class="v num">${p ? precioTxt(p[1], x.a.moneda) : '—'}</span></div>
-      <p class="small mut" style="margin:-4px 0 10px">${esc(NOM_CLASE[x.a.clase] || x.a.clase)}${x.tiene ? ' · en cartera' : ''}${x.seg?.horizonte ? ' · ' + esc((HORIZONTES.find(h => h[0] === x.seg.horizonte) || ['', ''])[1].toLowerCase()) : ''}${x.seg?.motivo ? ' · ' + esc(x.seg.motivo) : ''}${p ? ' · precio del ' + ddmm(p[0]) : ''}</p>`; }).join('') || '<p class="small mut">Todavía no hay activos en la cartera ni en seguimiento.</p>'}
+      <p class="small mut" style="margin:-4px 0 10px">${esc(NOM_CLASE[x.a.clase] || x.a.clase)}${x.tiene ? ' · en cartera' : ''}${x.seg?.horizonte ? ' · ' + esc((HORIZONTES.find(h => h[0] === x.seg.horizonte) || ['', ''])[1].toLowerCase()) : ''}${x.seg?.motivo ? ' · ' + esc(x.seg.motivo) : ''}${p ? ' · precio del ' + ddmm(p[0]) : ''}${hit.has(x.id) ? ' · <b style="color:var(--acc)">alerta</b>' : ''}</p>`; }).join('') || '<p class="small mut">Todavía no hay activos en la cartera ni en seguimiento.</p>'}
     <button class="btn sec full" data-act="an-seg" data-id="">Sumar un activo para mirar</button></div></div>
     <div><div class="card"><h2>Qué muestra</h2><p class="small mut" style="margin-top:0">
     <b>Gráfico:</b> precio con medias móviles de 20, 50 y 200 ruedas, bandas de Bollinger opcionales y volumen; abajo, RSI o MACD.<br>
@@ -2000,7 +2014,7 @@ function analisisDetalle(el, A) {
   const serie = usaSub ? D.sub.serie.map(([f, c]) => [f, c, c, c, c, 0]) : D.serie || [];
   const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
   const esBono = ['bono', 'on', 'letra'].includes(a.clase) || !!familiaSob(A.id);
-  if (serie.length < 2) { el.innerHTML = h + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p></div>${esBono ? bonoCard(A.id, a) : ''}</div><div>${segHtml(A.id, seg)}</div></div>`; return; }
+  if (serie.length < 2) { el.innerHTML = h + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p></div>${esBono ? bonoCard(A.id, a) : ''}</div><div>${alertasActivoHtml(A.id)}${segHtml(A.id, seg)}</div></div>`; return; }
   const R = indicadores(serie), B = a.clase === 'cedear' ? brechaCedear(D.serie || [], D.sub, Number(a.ratio)) : null;
   h += `<div class="grid2"><div><div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><div><div class="big num" style="font-size:26px">${mon} ${fmtP(R.ultimo.c)}</div>
     <div class="small mut">${fechaNum(R.ultimo.fecha)} · día <span class="${clSigno(R.var.d)}">${pct1(R.var.d)}</span> · mes <span class="${clSigno(R.var.m)}">${pct1(R.var.m)}</span> · año <span class="${clSigno(R.var.a)}">${pct1(R.var.a)}</span></div></div></div>
@@ -2031,7 +2045,7 @@ function analisisDetalle(el, A) {
     <p class="small mut" style="margin:8px 0 0">Al ${fechaNum(B.f)}. Positiva: el cedear cuesta más que comprar la acción con dólares MEP; negativa, menos.</p>`
     : `<p class="small mut" style="margin-top:0">${Number(a.ratio) > 0 ? 'Falta el historial de la acción en EE. UU.' + (D.nota ? ' (' + esc(D.nota) + ')' : '') : 'Cargá el ratio del cedear (cuántos cedears equivalen a una acción; lo publica BYMA) para ver la brecha.'}</p>`}
     <button class="btn sec full" style="margin-top:8px" data-act="inv-activo" data-id="${esc(A.id)}">Editar ratio y subyacente</button></div>`;
-  h += segHtml(A.id, seg) + '</div></div>';
+  h += alertasActivoHtml(A.id) + segHtml(A.id, seg) + '</div></div>';
   el.innerHTML = h;
   dibujarAnalisis(R, A);
 }
@@ -2243,6 +2257,327 @@ function guardarBono(borrar) {
   }
   B[f.id] = c;
   encolar('saveConfig', ['bonos', B], { msg: 'Condiciones guardadas' }); cerrarSheet();
+}
+
+/* ───────── Alertas con reglas y diario de operaciones (Etapa 2b, A4) ───────── */
+// Las reglas las define la persona (Config.reglasInv) y la app solo dice si se cumplen: no inventa umbrales de compra o venta.
+// Se evalúan en la app con el último precio (pestaña Precios, 19 h) y con el historial de serieActivo (caché de 6 h).
+const TIPOS_REGLA = [
+  ['precio_bajo', 'Precio igual o menor a', 'precio'], ['precio_sobre', 'Precio igual o mayor a', 'precio'],
+  ['var_dia', 'Variación del día (suba o baja) de al menos', 'pct'], ['caida_max', 'Caída desde el máximo de 52 semanas de al menos', 'pct'],
+  ['rsi_bajo', 'RSI de 14 ruedas igual o menor a', 'rsi'], ['rsi_sobre', 'RSI de 14 ruedas igual o mayor a', 'rsi'],
+  ['media_bajo', 'Cotiza debajo de su media de', 'media'], ['media_sobre', 'Cotiza sobre su media de', 'media'],
+  ['tir_sobre', 'TIR del bono igual o mayor a', 'tir'], ['tir_bajo', 'TIR del bono igual o menor a', 'tir']
+];
+const nc = x => x === '' || x == null ? '' : String(x).replace('.', ',');
+const numS = (x, d) => (x < 0 ? '−' : '') + Math.abs(x).toFixed(d).replace('.', ',');
+const usdS = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + (Math.abs(x) < 1000 ? usd2(Math.abs(x)) : usd(Math.abs(x)));
+const reglasInv = () => (cfg().reglasInv || []).filter(r => r && r.id && r.activo);
+const usaSerie = t => ['var_dia', 'caida_max', 'rsi_bajo', 'rsi_sobre', 'media_bajo', 'media_sobre'].includes(t);
+const diarioL = () => INV().diario || [];
+/** Serie para indicadores: en un cedear, la acción en EE. UU. en US$ (como en Análisis); si no, la del activo. */
+function serieIndic(id) {
+  const D = S.series?.[id], a = activoDe(id);
+  if (!D) return null;
+  if (a?.clase === 'cedear' && D.sub?.serie?.length > 30) return { serie: D.sub.serie.map(([f, c]) => [f, c, c, c, c, 0]), sub: true };
+  return { serie: D.serie || [], sub: false };
+}
+function txtRegla(r) {
+  const a = activoDe(r.activo), mon = a?.moneda === 'USD' ? 'US$' : '$', v = nc(r.valor), sub = a?.clase === 'cedear' && usaSerie(r.tipo) ? ' (acción en EE. UU.)' : '';
+  return ({ precio_bajo: `precio de ${mon} ${fmtP(Number(r.valor))} o menos`, precio_sobre: `precio de ${mon} ${fmtP(Number(r.valor))} o más`, var_dia: `se mueve ${v}% o más en el día`, caida_max: `cae ${v}% o más desde el máximo de 52 semanas`,
+    rsi_bajo: `RSI de 14 ruedas en ${v} o menos`, rsi_sobre: `RSI de 14 ruedas en ${v} o más`, media_bajo: `cotiza debajo de su media de ${v} ruedas`, media_sobre: `cotiza sobre su media de ${v} ruedas`,
+    tir_sobre: `TIR de ${v}% o más`, tir_bajo: `TIR de ${v}% o menos` }[r.tipo] || r.tipo) + sub;
+}
+/** Estado de una regla: {r, cumple (true, false o null si faltan datos), desc (el dato actual), fecha, cargando}. */
+function evalRegla(r) {
+  const out = (cumple, desc, fecha, extra) => Object.assign({ r, cumple, desc, fecha: fecha || null }, extra);
+  if (r.activa === false) return out(null, 'En pausa');
+  const a = activoDe(r.activo), v = Number(r.valor), t = r.tipo, mon = a?.moneda === 'USD' ? 'US$' : '$';
+  if (t === 'precio_bajo' || t === 'precio_sobre') {
+    const p = precioEn(r.activo, hoy()); if (!p) return out(null, 'Sin precio');
+    return out(t === 'precio_bajo' ? p[1] <= v : p[1] >= v, `${mon} ${fmtP(p[1])}`, p[0]);
+  }
+  if (t === 'tir_sobre' || t === 'tir_bajo') {
+    const c = condBono(r.activo), P = c && precioBono(r.activo, c), m = P && metricasBono(c, P.precio, P.fecha);
+    if (!m || m.tir == null) return out(null, c ? 'Sin precio para calcular la TIR' : 'Faltan las condiciones del bono');
+    return out(t === 'tir_sobre' ? m.tir * 100 >= v : m.tir * 100 <= v, 'TIR ' + pct1(m.tir).replace('+', ''), P.fecha);
+  }
+  const s = serieIndic(r.activo);
+  if (!s) return out(null, 'Buscando el historial…', null, { cargando: true });
+  if (s.serie.length < 2) return out(null, 'Sin historial');
+  const R = indicadores(s.serie), u = R.n - 1, f = R.ultimo.fecha;
+  if (t === 'var_dia') return R.var.d == null ? out(null, 'Sin datos') : out(Math.abs(R.var.d) * 100 >= v, 'día ' + pct1(R.var.d), f);
+  if (t === 'caida_max') return out(-R.caida * 100 >= v, pct1(R.caida) + ' desde el máximo', f);
+  if (t === 'rsi_bajo' || t === 'rsi_sobre') { const x = R.rsi[u]; return x == null ? out(null, 'Pocas ruedas para el RSI') : out(t === 'rsi_bajo' ? x <= v : x >= v, 'RSI ' + Math.round(x), f); }
+  if (t === 'media_bajo' || t === 'media_sobre') {
+    const m = (R['s' + v] || [])[u]; if (m == null) return out(null, 'Menos de ' + v + ' ruedas de historial');
+    return out(t === 'media_bajo' ? R.C[u] < m : R.C[u] > m, `${s.sub ? 'US$' : mon} ${fmtP(R.C[u])}, ${pct1(R.C[u] / m - 1)} contra la media`, f);
+  }
+  return out(null, 'Regla desconocida');
+}
+/* Historial que necesitan las alertas y el diario: se pide una vez por sesión, de a uno, y después se redibuja. */
+const idsSeries = () => [...new Set(reglasInv().filter(r => r.activa !== false && usaSerie(r.tipo)).map(r => r.activo).concat(diarioL().length ? ['SPY'] : []))];
+async function pedirSeries(ids) {
+  const H = pedirSeries.hechos || (pedirSeries.hechos = new Set());
+  ids = ids.filter(id => !S.series?.[id] && !H.has(id));
+  if (!ids.length || pedirSeries.en) return;
+  pedirSeries.en = true;
+  for (const id of ids) { H.add(id); await cargarSerie(id); }
+  pedirSeries.en = false;
+  const ae = document.activeElement;
+  if (['inversiones', 'analisis'].includes(S.view) && !(ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || ''))) render();
+}
+/** S&P 500 en US$ como [[fecha, cierre]]: SPY en EE. UU. (si SPY es un cedear de la cartera, su subyacente). */
+function serieSPY() {
+  const D = S.series?.SPY; if (!D) return null;
+  const L = D.sub?.serie?.length ? D.sub.serie : (D.serie || []).map(x => [x[0], x[4]]);
+  return L.length ? { F: L.map(x => x[0]), C: L.map(x => x[1]) } : null;
+}
+const refEn = (ref, f) => { const i = idxHasta(ref.F, f); return i >= 0 ? ref.C[i] : null; };
+const PLAZO_HZ = { corto: 90, mediano: 365, largo: 1095 };
+const NOM_CUMPLIDA = { si: 'se cumplió', parcial: 'se cumplió en parte', no: 'no se cumplió' };
+/**
+ * Resultado de una posición del diario. En la moneda de la posición y en US$ (lo en pesos, al MEP de cada fecha).
+ * Abierta: contra el último precio. R: resultado sobre el riesgo anotado (entrada − stop). Referencia: SPY en US$ en las mismas fechas.
+ */
+function evalDiario(e, ref) {
+  const a = activoDe(e.activo), base = Number(a?.base) || 1, q = Number(e.cantidad) || 0, pE = Number(e.pEntrada) || 0, com = Number(e.comisiones) || 0;
+  const r = { e, a, abierta: !e.fSalida, q, base, pS: null, fS: null };
+  if (r.abierta) {
+    const p = precioEn(e.activo, hoy());
+    if (p) { const am = a?.moneda === 'USD' ? 'USD' : 'ARS'; r.fS = p[0]; r.pS = am === e.moneda ? p[1] : am === 'USD' ? p[1] * mepEn(p[0]) : p[1] / mepEn(p[0]); }
+  } else { r.pS = Number(e.pSalida) || null; r.fS = e.fSalida; }
+  const aUSD = (x, f) => e.moneda === 'USD' ? x : x / mepEn(f);
+  r.capital = q * pE / base; r.capUSD = aUSD(r.capital, e.fEntrada);
+  if (r.pS == null) return r;
+  r.res = q * (r.pS - pE) / base - com; r.ret = r.capital > 0 ? r.res / r.capital : null;
+  r.comUSD = aUSD(com, r.fS);
+  r.resUSD = q * (aUSD(r.pS, r.fS) - aUSD(pE, e.fEntrada)) / base - r.comUSD; r.retUSD = r.capUSD > 0 ? r.resUSD / r.capUSD : null;
+  const st = Number(e.stop) || 0, ob = Number(e.objetivo) || 0;
+  if (st > 0 && st < pE) { r.riesgo = q * (pE - st) / base; r.R = r.res / r.riesgo; }
+  if (r.abierta) { r.tocaStop = st > 0 && r.pS <= st; r.tocaObj = ob > 0 && r.pS >= ob; r.revisar = !!e.revisar && hoy() >= e.revisar; }
+  else r.pasoStop = st > 0 && st < pE && r.pS < st * 0.99;
+  r.dias = diasEntre(e.fEntrada, r.fS);
+  if (ref) { const x0 = refEn(ref, e.fEntrada), x1 = refEn(ref, r.fS); if (x0 && x1 && r.retUSD != null) { r.spy = x1 / x0 - 1; r.resSPY = r.capUSD * r.spy; r.exceso = r.retUSD - r.spy; } }
+  return r;
+}
+/** Métricas de las posiciones cerradas (en US$): aciertos, promedios, relación ganancia/pérdida, factor, esperanza, R y contra el S&P 500. */
+function resumenDiario(E) {
+  const C = E.filter(r => !r.abierta && r.resUSD != null), g = C.filter(r => r.resUSD > 0), p = C.filter(r => r.resUSD < 0);
+  const sum = (L, k) => L.reduce((s, r) => s + (r[k] || 0), 0), prom = (L, k) => L.length ? sum(L, k) / L.length : null;
+  const conR = C.filter(r => r.R != null), conRef = C.filter(r => r.resSPY != null), sG = sum(g, 'resUSD'), sP = sum(p, 'resUSD');
+  return { n: C.length, gan: g.length, per: p.length, aciertos: C.length ? g.length / C.length : null,
+    promG: prom(g, 'resUSD'), promP: prom(p, 'resUSD'), promGp: prom(g, 'retUSD'), promPp: prom(p, 'retUSD'),
+    payoff: g.length && p.length ? (sG / g.length) / (-sP / p.length) : null, factor: sP < 0 ? sG / -sP : null,
+    total: sum(C, 'resUSD'), esperanza: prom(C, 'resUSD'), com: sum(C, 'comUSD'), dias: prom(C, 'dias'),
+    rProm: prom(conR, 'R'), nR: conR.length, vsSPY: conRef.length ? sum(conRef, 'resUSD') - sum(conRef, 'resSPY') : null, nRef: conRef.length,
+    pasaron: p.filter(r => r.pasoStop).length, tesis: ['si', 'parcial', 'no'].map(k => C.filter(r => r.e.cumplida === k).length) };
+}
+const ppTxt = x => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '−') + Math.abs(x * 100).toFixed(1).replace('.', ',') + ' pp';
+function reglaFila(x) {
+  const [n, st] = x.r.activa === false ? ['En pausa', 'color:var(--mut)'] : x.cumple ? ['Se cumple', 'color:var(--acc);font-weight:600'] : x.cumple === false ? ['No se cumple', 'color:var(--mut)'] : ['Sin datos', 'color:var(--mut)'];
+  return `<div class="brow" data-act="rg-ed" data-id="${esc(x.r.id)}"><span class="n"><b>${esc(x.r.activo)}</b> <span class="small">${esc(txtRegla(x.r))}</span></span><span class="v small" style="${st}">${n}</span></div>
+    <p class="small mut" style="margin:-4px 0 10px">${x.cargando ? '<span class="spin"></span> ' : ''}${esc(x.desc || '')}${x.fecha ? ' · ' + fechaNum(x.fecha) : ''}${x.r.nota ? ' · ' + esc(x.r.nota) : ''}</p>`;
+}
+function alertasRegHtml() {
+  const L = reglasInv().map(evalRegla).sort((a, b) => (b.cumple === true) - (a.cumple === true) || a.r.activo.localeCompare(b.r.activo)), si = L.filter(x => x.cumple).length;
+  return `<div class="grid2"><div><div class="card"><h2>Alertas con tus reglas<small>${L.length ? si + ' se cumple' + (si === 1 ? '' : 'n') : ''}</small></h2>
+    ${L.map(reglaFila).join('') || '<p class="small mut" style="margin-top:0">Todavía no hay alertas. Por ejemplo: "BTC a US$ 80.000 o menos", "RSI de GGAL en 30 o menos" o "AL30D con TIR de 12% o más".</p>'}
+    <button class="btn full" data-act="rg-ed" data-id="" data-a="">Agregar una alerta</button></div></div>
+    <div><div class="card"><h2>Cómo funcionan</h2><p class="small mut" style="margin-top:0">Las reglas las definís vos; la app solo dice si se cumplen.<br>
+    <b>Precio:</b> el último de la pestaña Precios, que se actualiza a las 19 h (en la moneda en que cotiza el activo).<br>
+    <b>Variación, caída, RSI y medias:</b> con el historial diario; en los cedears, el de la acción en EE. UU. en dólares.<br>
+    <b>TIR:</b> la de la ficha del bono.<br>
+    Las que se cumplen también aparecen en Inversiones. Por ahora se ven solo en la app: los avisos al celular quedan para cuando definamos las notificaciones.</p></div></div></div>`;
+}
+function alertasActivoHtml(id) {
+  const L = reglasInv().filter(r => r.activo === id).map(evalRegla), D = diarioL().filter(e => e.activo === id), ab = D.filter(e => !e.fSalida).length;
+  return `<div class="card" style="margin-top:16px"><h2>Alertas y diario</h2>${L.map(reglaFila).join('') || '<p class="small mut" style="margin-top:0">Sin alertas para este activo.</p>'}
+    ${D.length ? `<p class="small" style="margin-top:0">En el diario: ${ab} abierta${ab === 1 ? '' : 's'} y ${D.length - ab} cerrada${D.length - ab === 1 ? '' : 's'}.</p>` : ''}
+    <div class="row"><button class="btn sec" data-act="rg-ed" data-id="" data-a="${esc(id)}">Agregar alerta</button><button class="btn sec" data-act="di-nuevo" data-a="${esc(id)}">Anotar en el diario</button></div></div>`;
+}
+/** Avisos para la tarjeta de alertas de Inversiones: reglas que se cumplen y posiciones del diario que tocaron su plan. */
+function avisosReglas() {
+  const A = [];
+  for (const x of reglasInv().map(evalRegla)) if (x.cumple) A.push({ nivel: 'i', txt: `Tu alerta de ${esc(x.r.activo)} se cumple: ${esc(txtRegla(x.r))}. Ahora: ${esc(x.desc)}${x.fecha ? ' (' + fechaNum(x.fecha) + ')' : ''}.` });
+  for (const e of diarioL().filter(e => !e.fSalida)) {
+    const r = evalDiario(e), m = e.moneda === 'USD' ? 'US$' : '$';
+    if (r.tocaStop) A.push({ nivel: 'i', txt: `Diario: ${esc(e.activo)} está en ${m} ${fmtP(r.pS)}, en el stop que anotaste o debajo (${m} ${fmtP(Number(e.stop))}).` });
+    if (r.tocaObj) A.push({ nivel: 'i', txt: `Diario: ${esc(e.activo)} llegó al objetivo que anotaste (${m} ${fmtP(Number(e.objetivo))}; ahora ${m} ${fmtP(r.pS)}).` });
+    if (r.revisar) A.push({ nivel: 'i', txt: `Diario: llegó la fecha que anotaste para revisar ${esc(e.activo)} (${fechaNum(e.revisar)}).` });
+  }
+  return A;
+}
+function diarioHtml() {
+  const ref = serieSPY(), E = diarioL().map(e => evalDiario(e, ref)), R = resumenDiario(E);
+  const Ab = E.filter(r => r.abierta).sort((a, b) => a.e.fEntrada.localeCompare(b.e.fEntrada)), Ce = E.filter(r => !r.abierta).sort((a, b) => b.e.fSalida.localeCompare(a.e.fSalida));
+  const mon = r => r.e.moneda === 'USD' ? 'US$' : '$', hz = k => (HORIZONTES.find(h => h[0] === k) || ['', ''])[1].toLowerCase();
+  let h = `<div class="grid2"><div><div class="card"><h2>Posiciones abiertas<small>${Ab.length}</small></h2>`;
+  h += Ab.map(r => {
+    const e = r.e, fl = [r.tocaStop && 'en el stop o debajo', r.tocaObj && 'llegó al objetivo', r.revisar && 'toca revisarla'].filter(Boolean);
+    return `<div class="brow" data-act="di-ed" data-id="${esc(e.id)}"><span class="n"><b>${esc(e.activo)}</b> <span class="small mut">${cant(r.q)} a ${mon(r)} ${fmtP(Number(e.pEntrada))} · ${ddmm(e.fEntrada)}${e.fEntrada.slice(0, 4) !== hoy().slice(0, 4) ? '/' + e.fEntrada.slice(2, 4) : ''}</span></span><span class="v num ${clSigno(r.resUSD)}">${usdS(r.resUSD)}</span></div>
+      <p class="small mut" style="margin:-4px 0 6px">${r.pS != null ? `ahora ${mon(r)} ${fmtP(r.pS)} (${pct1(r.ret)})` : 'sin precio'}${Number(e.stop) ? ' · stop ' + fmtP(Number(e.stop)) + (r.pS ? ' (' + pct1(e.stop / r.pS - 1) + ')' : '') : ''}${Number(e.objetivo) ? ' · objetivo ' + fmtP(Number(e.objetivo)) + (r.pS ? ' (' + pct1(e.objetivo / r.pS - 1) + ')' : '') : ''}${e.horizonte ? ' · ' + esc(hz(e.horizonte)) : ''}${e.estrategia ? ' · ' + esc(e.estrategia) : ''}${e.revisar ? ' · revisar el ' + fechaNum(e.revisar) : ''}</p>
+      ${fl.length ? `<p class="small" style="margin:0 0 6px;color:var(--acc);font-weight:600">${fl.join(' · ')}</p>` : ''}
+      <button class="btn sec" style="margin:0 0 14px" data-act="di-cerrar" data-id="${esc(e.id)}">Cerrar posición</button>`;
+  }).join('') || '<p class="small mut" style="margin-top:0">No hay posiciones abiertas en el diario.</p>';
+  h += `<button class="btn full" data-act="di-nuevo" data-a="">Anotar una posición</button>
+    <p class="small mut" style="margin:10px 0 0">Anotá por qué entrás, hasta dónde aguantás (stop), a dónde apuntás (objetivo) y cuándo revisarla. El diario mide tus decisiones: no cambia la cartera ni reemplaza a Operaciones.</p></div>`;
+  h += `<div class="card" style="margin-top:16px"><h2>Cerradas<small>${Ce.length}</small></h2>` + (Ce.map(r => {
+    const e = r.e;
+    return `<div class="brow" data-act="di-ed" data-id="${esc(e.id)}"><span class="n"><b>${esc(e.activo)}</b> <span class="small mut">${fechaNum(e.fEntrada)} → ${fechaNum(e.fSalida)} · ${r.dias} día${r.dias === 1 ? '' : 's'}</span></span><span class="v num ${clSigno(r.resUSD)}">${usdS(r.resUSD)}</span></div>
+      <p class="small mut" style="margin:-4px 0 10px">${pct1(r.retUSD)} en US$${r.R != null ? ' · ' + numS(r.R, 1) + ' R' : ''}${r.exceso != null ? ' · contra el S&amp;P 500 ' + ppTxt(r.exceso) : ''}${e.cumplida ? ' · la tesis ' + NOM_CUMPLIDA[e.cumplida] : ''}${r.pasoStop ? ' · salió debajo del stop' : ''}${e.estrategia ? ' · ' + esc(e.estrategia) : ''}</p>`;
+  }).join('') || '<p class="small mut" style="margin-top:0">Todavía no cerraste posiciones del diario.</p>') + '</div></div><div>';
+  const fila = (n, v) => `<tr><td>${n}</td><td class="r num">${v}</td></tr>`;
+  h += `<div class="card"><h2>Cómo te fue<small>${R.n} cerrada${R.n === 1 ? '' : 's'}</small></h2>`;
+  if (!R.n) h += '<p class="small mut" style="margin-top:0">Cuando cierres posiciones vas a ver aciertos, ganancia y pérdida promedio, relación entre ellas, resultado en unidades de riesgo y la comparación con el S&amp;P 500.</p>';
+  else {
+    h += `<table class="tbl inv">${fila('<b>Resultado total</b>', `<b class="${clSigno(R.total)}">${usdS(R.total)}</b>`)}
+      ${fila('Aciertos', `${pct(R.aciertos)}<div class="small mut">${R.gan} de ${R.n}</div>`)}
+      ${fila('Ganancia promedio', R.promG == null ? '—' : `${usdS(R.promG)}<div class="small mut">${pct1(R.promGp)}</div>`)}
+      ${fila('Pérdida promedio', R.promP == null ? '—' : `${usdS(R.promP)}<div class="small mut">${pct1(R.promPp)}</div>`)}
+      ${fila('Relación ganancia / pérdida', R.payoff == null ? '—' : nc(R.payoff.toFixed(2)))}
+      ${fila('Factor de beneficio', R.factor == null ? (R.per ? '—' : 'sin pérdidas') : nc(R.factor.toFixed(2)))}
+      ${fila('Esperanza por posición', usdS(R.esperanza))}
+      ${fila('R promedio', R.rProm == null ? '<span class="small mut">anotá el stop</span>' : numS(R.rProm, 2) + ` R<div class="small mut">${R.nR} con stop</div>`)}
+      ${fila('Contra el S&amp;P 500', R.vsSPY == null ? (ref ? '—' : '<span class="small mut">sin la serie del SPY</span>') : `<span class="${clSigno(R.vsSPY)}">${usdS(R.vsSPY)}</span><div class="small mut">${R.nRef} posicion${R.nRef === 1 ? '' : 'es'}</div>`)}
+      ${fila('Comisiones', usdS(R.com))}
+      ${fila('Días promedio', R.dias == null ? '—' : Math.round(R.dias))}
+      ${R.per ? fila('Pérdidas que pasaron el stop', `${R.pasaron} de ${R.per}`) : ''}
+      ${R.tesis.some(Boolean) ? fila('Tesis', `${R.tesis[0]} sí · ${R.tesis[1]} en parte · ${R.tesis[2]} no`) : ''}</table>`;
+    const grupos = (k, nom) => { const G = {}; for (const r of E) if (!r.abierta && r.resUSD != null) (G[r.e[k] || ''] = G[r.e[k] || ''] || []).push(r); const ks = Object.keys(G); if (ks.length < 2 && !ks[0]) return '';
+      return `<table class="tbl inv" style="margin-top:12px"><tr><th>${nom}</th><th class="r">N</th><th class="r">Aciertos</th><th class="r">US$</th><th class="r">vs S&amp;P</th></tr>${ks.sort().map(g => { const x = resumenDiario(G[g]); return `<tr><td>${esc(k === 'horizonte' ? hz(g) || 'sin definir' : g || 'sin definir')}</td><td class="r num">${x.n}</td><td class="r num">${pct(x.aciertos)}</td><td class="r num ${clSigno(x.total)}">${usdS(x.total)}</td><td class="r num">${x.vsSPY == null ? '—' : usdS(x.vsSPY)}</td></tr>`; }).join('')}</table>`; };
+    h += grupos('horizonte', 'Horizonte') + grupos('estrategia', 'Estrategia');
+  }
+  h += `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">Qué significa cada número</summary><p class="small mut">
+    Todo va en dólares: lo que está en pesos se pasa al MEP de cada fecha (las comisiones, al de la salida).<br>
+    <b>Aciertos:</b> posiciones cerradas con ganancia sobre el total.<br>
+    <b>Relación ganancia / pérdida:</b> ganancia promedio sobre pérdida promedio. Con 40% de aciertos, hace falta más de 1,5 para que el total dé positivo.<br>
+    <b>Factor de beneficio:</b> todo lo ganado sobre todo lo perdido; más de 1 es ganancia neta.<br>
+    <b>Esperanza:</b> resultado promedio por posición.<br>
+    <b>R:</b> el resultado medido en unidades del riesgo que anotaste (entrada menos stop). −1 R es perder exactamente lo previsto; si es menor, la salida pasó el stop.<br>
+    <b>Contra el S&amp;P 500:</b> tu resultado menos el que habría dado la misma plata en SPY (en EE. UU., en dólares) en las mismas fechas.</p></details></div></div></div>`;
+  return h;
+}
+/* Formularios de alertas y del diario (en la hoja de abajo). */
+function abrirRegla(id, activo) {
+  const r = reglasInv().find(x => x.id === id);
+  S.fi = { k: 'regla', id: r?.id || '', activo: r?.activo || activo || '', tipo: r?.tipo || 'precio_bajo', valor: r ? nc(r.valor) : '', nota: r?.nota || '', estado: r && r.activa === false ? 'no' : 'si', creada: r?.creada || '', fijo: !!(r || activo) };
+  fiRender(); abrirSheet();
+}
+function reglaFormHtml(f) {
+  const a = activoDe(idAct(f.activo)), mon = a?.moneda === 'USD' ? 'US$' : '$', t = TIPOS_REGLA.find(x => x[0] === f.tipo) || TIPOS_REGLA[0];
+  const ayuda = { precio: `En ${mon}, como cotiza en la pestaña Precios${a && Number(a.base) > 1 ? ' (cada ' + a.base + ' nominales)' : ''}.`, pct: 'En %. Por ejemplo, 15.', rsi: 'Entre 0 y 100. El análisis técnico suele mirar 30 y 70.', media: '20, 50 o 200 ruedas.', tir: 'En % anual. Hacen falta las condiciones del bono (los soberanos AL y GD ya están).' }[t[2]];
+  return `<div class="hd"><h2>${f.id ? 'Alerta de ' + esc(f.activo) : 'Nueva alerta'}</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>
+    ${f.fijo ? '' : `<label class="f" for="rg-a">Activo</label><input id="rg-a" type="text" list="rg-acts" value="${esc(f.activo)}" placeholder="Ticker: BTC, GGAL, AL30D" autocapitalize="characters">
+      <datalist id="rg-acts">${INV().activos.filter(x => x.clase !== 'stable').map(x => `<option value="${esc(x.id)}">`).join('')}</datalist>`}
+    <label class="f" for="rg-t">Condición</label><select id="rg-t" data-on="rg-tipo">${optsDe(TIPOS_REGLA.map(x => [x[0], x[1]]), f.tipo)}</select>
+    <label class="f" for="rg-v">Valor${t[2] === 'pct' || t[2] === 'tir' ? ' (%)' : t[2] === 'media' ? ' (ruedas)' : ''}</label><input id="rg-v" type="text" inputmode="decimal" value="${esc(f.valor)}">
+    <div class="small mut" style="margin-top:4px">${esc(ayuda)}</div>
+    <label class="f" for="rg-n">Nota (opcional)</label><input id="rg-n" type="text" value="${esc(f.nota)}" placeholder="Para qué la pusiste">
+    <label class="f" for="rg-e">Estado</label><select id="rg-e">${optsDe([['si', 'Activa'], ['no', 'En pausa']], f.estado)}</select>
+    <div class="row" style="margin-top:18px"><button class="btn" data-act="rg-guardar">Guardar</button>${f.id ? '<button class="btn sec" data-act="rg-borrar">Borrar</button>' : ''}</div>`;
+}
+function guardarRegla(borrar) {
+  leerFi(); const f = S.fi; if (!f || f.k !== 'regla') return;
+  const L = (cfg().reglasInv || []).filter(r => r.id !== f.id);
+  if (borrar) { encolar('saveConfig', ['reglasInv', L], { msg: 'Alerta borrada' }); cerrarSheet(); return; }
+  const id = idAct(f.activo), t = TIPOS_REGLA.find(x => x[0] === f.tipo), v = parseMonto(f.valor);
+  if (!id) { toast('Falta el activo'); return; }
+  if (!activoDe(id)) { toast('Primero sumá ' + id + ' en Análisis, así tiene precio'); return; }
+  if (!t) { toast('Elegí la condición'); return; }
+  if (String(f.valor).trim() === '' || !isFinite(v)) { toast('Falta el valor'); return; }
+  const ok = { precio: v > 0, pct: v > 0 && v < 100, rsi: v > 0 && v < 100, media: [20, 50, 200].includes(v), tir: v > -100 && v < 1000 }[t[2]];
+  if (!ok) { toast(t[2] === 'media' ? 'La media tiene que ser de 20, 50 o 200 ruedas' : 'Revisá el valor'); return; }
+  if (t[2] === 'tir' && !condBono(id)) { toast(id + ' no tiene condiciones de bono: cargalas en Análisis'); return; }
+  L.push({ id: f.id || 'rg' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), activo: id, tipo: t[0], valor: v, activa: f.estado !== 'no', nota: String(f.nota || '').trim().slice(0, 120), creada: f.creada || hoy() });
+  encolar('saveConfig', ['reglasInv', L], { msg: 'Alerta guardada' }); cerrarSheet();
+}
+const nuevoIdDi = () => 'di' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+/** Precio actual de un activo expresado en la moneda elegida (para sugerir entrada o salida). */
+function precioEnMoneda(id, mon) {
+  const a = activoDe(id), p = precioEn(id, hoy()); if (!p || !a) return null;
+  const am = a.moneda === 'USD' ? 'USD' : 'ARS';
+  return am === mon ? p[1] : am === 'USD' ? p[1] * mepEn(p[0]) : p[1] / mepEn(p[0]);
+}
+const red4 = x => Math.round(x * 1e4) / 1e4;
+function abrirDiario(id, activo, cerrar) {
+  const e = diarioL().find(x => x.id === id);
+  if (e) {
+    S.fi = Object.assign({ k: 'diario', modo: cerrar ? 'cerrar' : 'ed' }, ...['id', 'activo', 'horizonte', 'estrategia', 'tesis', 'fEntrada', 'moneda', 'revisar', 'fSalida', 'cumplida', 'notaSalida'].map(k => ({ [k]: e[k] || '' })),
+      ...['pEntrada', 'cantidad', 'comisiones', 'objetivo', 'stop', 'pSalida'].map(k => ({ [k]: nc(e[k]) })));
+    if (cerrar) { const p = precioEnMoneda(e.activo, e.moneda); Object.assign(S.fi, { fSalida: hoy(), pSalida: p ? nc(red4(p)) : '', qSalida: nc(e.cantidad), comSalida: '', cumplida: '', notaSalida: '' }); }
+  } else {
+    const a = activoDe(idAct(activo || '')), mon = a?.moneda === 'USD' ? 'USD' : 'ARS', p = a ? precioEnMoneda(a.id, mon) : null;
+    S.fi = { k: 'diario', modo: 'nuevo', id: '', activo: a?.id || '', horizonte: '', estrategia: '', tesis: '', fEntrada: hoy(), pEntrada: p ? nc(red4(p)) : '', cantidad: '', moneda: mon, comisiones: '', objetivo: '', stop: '', revisar: '', fijo: !!a };
+  }
+  fiRender(); abrirSheet();
+}
+function diarioFormHtml(f) {
+  const hd = t => `<div class="hd"><h2>${t}</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>`;
+  const a = activoDe(idAct(f.activo)), base = Number(a?.base) || 1, m = f.moneda === 'USD' ? 'US$' : '$', cada = base > 1 ? ' (cada ' + base + ')' : '';
+  if (f.modo === 'cerrar') return hd('Cerrar ' + esc(f.activo)) + `<p class="small mut" style="margin-top:0">Entrada: ${cant(parseCant(f.cantidad))} a ${m} ${fmtP(parseMonto(f.pEntrada))} el ${fechaNum(f.fEntrada)}.</p>
+    <div class="row"><div><label class="f" for="di-fs">Fecha de salida</label><input id="di-fs" type="date" value="${esc(f.fSalida)}"></div>
+    <div><label class="f" for="di-ps">Precio de salida en ${m}${cada}</label><input id="di-ps" type="text" inputmode="decimal" value="${esc(f.pSalida)}"></div></div>
+    <div class="row"><div><label class="f" for="di-qs">Cantidad que vendés</label><input id="di-qs" type="text" inputmode="decimal" value="${esc(f.qSalida)}"></div>
+    <div><label class="f" for="di-cs">Gastos de la venta en ${m}</label><input id="di-cs" type="text" inputmode="decimal" value="${esc(f.comSalida)}" placeholder="0"></div></div>
+    <div class="small mut" style="margin-top:4px">Si vendés una parte, el resto queda abierto con la misma tesis.</div>
+    <label class="f" for="di-cu">¿Se cumplió la tesis?</label><select id="di-cu"><option value="">Sin evaluar</option>${optsDe([['si', 'Sí'], ['parcial', 'En parte'], ['no', 'No']], f.cumplida)}</select>
+    <label class="f" for="di-ns">Por qué salís y qué aprendiste (opcional)</label><textarea id="di-ns" style="min-height:64px">${esc(f.notaSalida)}</textarea>
+    <div class="row" style="margin-top:18px"><button class="btn" data-act="di-guardar">Cerrar posición</button></div>`;
+  const ests = [...new Set(diarioL().map(e => e.estrategia).filter(Boolean))];
+  let h = hd(f.modo === 'nuevo' ? 'Anotar una posición' : 'Diario · ' + esc(f.activo));
+  if (!f.fijo && f.modo === 'nuevo') h += `<label class="f" for="di-a">Activo</label><input id="di-a" type="text" list="di-acts" value="${esc(f.activo)}" placeholder="Ticker: GGAL, AAPL, BTC" autocapitalize="characters">
+    <datalist id="di-acts">${INV().activos.filter(x => x.clase !== 'stable').map(x => `<option value="${esc(x.id)}">`).join('')}</datalist>`;
+  h += `<div class="row"><div><label class="f" for="di-fe">Fecha de entrada</label><input id="di-fe" type="date" value="${esc(f.fEntrada)}"></div>
+    <div><label class="f" for="di-m">Moneda</label><select id="di-m">${optsDe([['ARS', 'Pesos'], ['USD', 'Dólares']], f.moneda)}</select></div></div>
+    <div class="row"><div><label class="f" for="di-pe">Precio de entrada${cada}</label><input id="di-pe" type="text" inputmode="decimal" value="${esc(f.pEntrada)}"></div>
+    <div><label class="f" for="di-q">Cantidad</label><input id="di-q" type="text" inputmode="decimal" value="${esc(f.cantidad)}"></div></div>
+    <label class="f" for="di-c">Gastos de la compra (opcional)</label><input id="di-c" type="text" inputmode="decimal" value="${esc(f.comisiones)}" placeholder="Comisión, derechos e IVA">
+    <div class="row"><div><label class="f" for="di-h">Horizonte</label><select id="di-h"><option value="">Sin definir</option>${optsDe(HORIZONTES, f.horizonte)}</select></div>
+    <div><label class="f" for="di-es">Estrategia (opcional)</label><input id="di-es" type="text" list="di-ests" value="${esc(f.estrategia)}" placeholder="Ej.: tendencia, rebote, dividendos"><datalist id="di-ests">${ests.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div></div>
+    <label class="f" for="di-t">Tesis: por qué entrás</label><textarea id="di-t" style="min-height:64px" placeholder="Qué esperás que pase y por qué">${esc(f.tesis)}</textarea>
+    <div class="row"><div><label class="f" for="di-s">Stop${cada} (opcional)</label><input id="di-s" type="text" inputmode="decimal" value="${esc(f.stop)}" placeholder="Hasta dónde aguantás"></div>
+    <div><label class="f" for="di-o">Objetivo${cada} (opcional)</label><input id="di-o" type="text" inputmode="decimal" value="${esc(f.objetivo)}" placeholder="A dónde apuntás"></div></div>
+    <label class="f" for="di-r">Revisar el (opcional)</label><input id="di-r" type="date" value="${esc(f.revisar)}">
+    <div class="small mut" style="margin-top:4px">Precios en la moneda elegida, como cotiza el activo. Si dejás la revisión vacía y elegís horizonte, se pone sola: 3 meses (corto), 1 año (mediano) o 3 años (largo).</div>`;
+  if (f.modo === 'ed' && f.fSalida) h += `<div class="row"><div><label class="f" for="di-fs">Fecha de salida</label><input id="di-fs" type="date" value="${esc(f.fSalida)}"></div>
+    <div><label class="f" for="di-ps">Precio de salida${cada}</label><input id="di-ps" type="text" inputmode="decimal" value="${esc(f.pSalida)}"></div></div>
+    <div class="small mut" style="margin-top:4px">Para reabrirla, borrá la fecha de salida. Los gastos de arriba suman la compra y la venta.</div>
+    <label class="f" for="di-cu">¿Se cumplió la tesis?</label><select id="di-cu"><option value="">Sin evaluar</option>${optsDe([['si', 'Sí'], ['parcial', 'En parte'], ['no', 'No']], f.cumplida)}</select>
+    <label class="f" for="di-ns">Por qué salió y qué aprendiste</label><textarea id="di-ns" style="min-height:64px">${esc(f.notaSalida)}</textarea>`;
+  return h + `<div class="row" style="margin-top:18px"><button class="btn" data-act="di-guardar">Guardar</button>${f.modo === 'ed' ? '<button class="btn sec" data-act="di-borrar">Borrar</button>' : ''}</div>`;
+}
+function guardarDiario(borrar) {
+  leerFi(); const f = S.fi; if (!f || f.k !== 'diario') return;
+  if (borrar) { encolar('saveDiario', [[{ id: f.id, borrado: true }]], { msg: 'Posición borrada del diario' }); cerrarSheet(); return; }
+  const num = x => String(x ?? '').trim() === '' ? '' : parseMonto(x), fOk = x => /^\d{4}-\d{2}-\d{2}$/.test(x || ''), red2 = x => Math.round(x * 100) / 100;
+  if (f.modo === 'cerrar') {
+    const e = diarioL().find(x => x.id === f.id); if (!e) { cerrarSheet(); return; }
+    const ps = num(f.pSalida), qs = parseCant(f.qSalida), cs = num(f.comSalida) || 0, q = Number(e.cantidad) || 0;
+    if (!fOk(f.fSalida) || f.fSalida < e.fEntrada) { toast('Revisá la fecha de salida'); return; }
+    if (!(ps > 0)) { toast('Falta el precio de salida'); return; }
+    if (!(qs > 0 && qs <= q * (1 + 1e-9))) { toast('La cantidad va de 0 a ' + cant(q)); return; }
+    if (!(cs >= 0)) { toast('Revisá los gastos'); return; }
+    const prop = Math.min(1, qs / q), comE = Number(e.comisiones) || 0;
+    const L = [Object.assign({}, e, { cantidad: prop < 1 ? qs : q, comisiones: red2(comE * prop + cs), fSalida: f.fSalida, pSalida: ps, cumplida: f.cumplida || '', notaSalida: String(f.notaSalida || '').trim() })];
+    if (prop < 1 - 1e-9) L.push(Object.assign({}, e, { id: nuevoIdDi(), cantidad: red4(q - qs) || q - qs, comisiones: comE ? red2(comE * (1 - prop)) : '', fSalida: '', pSalida: '', cumplida: '', notaSalida: '' }));
+    encolar('saveDiario', [L], { msg: prop < 1 - 1e-9 ? 'Venta parcial anotada: el resto sigue abierto' : 'Posición cerrada' }); cerrarSheet(); return;
+  }
+  const id = idAct(f.activo), pE = num(f.pEntrada), q = parseCant(f.cantidad), com = num(f.comisiones), st = num(f.stop), ob = num(f.objetivo);
+  if (!id) { toast('Falta el activo'); return; }
+  if (!activoDe(id)) { toast('Primero sumá ' + id + ' en Análisis, así tiene precio'); return; }
+  if (!fOk(f.fEntrada) || f.fEntrada > hoy()) { toast('Revisá la fecha de entrada'); return; }
+  if (!(pE > 0)) { toast('Falta el precio de entrada'); return; }
+  if (!(q > 0)) { toast('Revisá la cantidad'); return; }
+  if (com !== '' && !(com >= 0)) { toast('Revisá los gastos'); return; }
+  if ((st !== '' && !(st > 0)) || (ob !== '' && !(ob > 0))) { toast('Revisá el stop y el objetivo'); return; }
+  if (f.revisar && (!fOk(f.revisar) || f.revisar < f.fEntrada)) { toast('Revisá la fecha de revisión'); return; }
+  let fS = f.modo === 'ed' ? f.fSalida || '' : '', pS = fS ? num(f.pSalida) : '';
+  if (fS && (!fOk(fS) || fS < f.fEntrada || !(pS > 0))) { toast('Revisá la fecha y el precio de salida'); return; }
+  const x = { id: f.id || nuevoIdDi(), activo: id, horizonte: f.horizonte || '', estrategia: String(f.estrategia || '').trim().slice(0, 60), tesis: String(f.tesis || '').trim(), fEntrada: f.fEntrada, pEntrada: pE, cantidad: q,
+    moneda: f.moneda === 'USD' ? 'USD' : 'ARS', comisiones: com === '' ? '' : com, objetivo: ob, stop: st, revisar: f.revisar || (f.horizonte ? restarDias(f.fEntrada, -PLAZO_HZ[f.horizonte]) : ''),
+    fSalida: fS, pSalida: fS ? pS : '', cumplida: fS ? f.cumplida || '' : '', notaSalida: fS ? String(f.notaSalida || '').trim() : '' };
+  encolar('saveDiario', [[x]], { msg: f.id ? 'Diario actualizado' : 'Posición anotada en el diario' }); cerrarSheet();
 }
 
 /* ───────── Vista: Ajustes ───────── */
@@ -2517,6 +2852,14 @@ const ACT = {
   'an-op': b => { S.an[b.dataset.k] = b.dataset.k === 'bb' ? !!b.dataset.v : b.dataset.v; vAnalisis(); },
   'an-seg': b => abrirSeg(b.dataset.id),
   'bono-ed': b => abrirBono(b.dataset.id),
+  'rg-ed': b => abrirRegla(b.dataset.id, b.dataset.a),
+  'rg-guardar': () => guardarRegla(false),
+  'rg-borrar': b => { if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Sí, borrar'; b.classList.add('dan'); return; } guardarRegla(true); },
+  'di-nuevo': b => abrirDiario('', b.dataset.a),
+  'di-ed': b => abrirDiario(b.dataset.id),
+  'di-cerrar': b => abrirDiario(b.dataset.id, '', true),
+  'di-guardar': () => guardarDiario(false),
+  'di-borrar': b => { if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Sí, borrar'; b.classList.add('dan'); return; } guardarDiario(true); },
   'bono-guardar': () => guardarBono(false),
   'bono-borrar': b => { if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Sí, borrar'; b.classList.add('dan'); return; } guardarBono(true); },
   'an-quitar': b => {
@@ -2739,6 +3082,7 @@ const ON = {
   'fd-cat': () => { leerPres(); const i = S.edPres; i.fondos.forEach(f => { if (f.subcategoria && !(catG(f.categoria)?.subs || []).includes(f.subcategoria)) f.subcategoria = ''; }); vAjustes(); },
   'lote-meta': el => encolar('saveConfig', ['metas', Object.assign({}, metasCfg(), { lista: metasCfg().lista || metasLista(), lote: Object.assign({}, metasCfg().lote, { meta: el.value }) })], { msg: 'Guardado' }),
   'fi-activo': () => { leerFi(); fiRender(); setTimeout(() => $('#fi-q')?.focus(), 50); },
+  'rg-tipo': () => { leerFi(); fiRender(); },
   'fi-clase': () => { leerFi(); const n = S.fi.k === 'activo' ? S.fi : S.fi.nuevo; if (n) Object.assign(n, activoSugerido(n.id, n.clase), { nombre: n.nombre }); fiRender(); },
   'check': el => { const M = Object.assign({}, mes(S.ym)); M.checklist = Object.assign({}, M.checklist, { [el.dataset.k]: el.checked }); guardarMes(S.ym, M); },
   'nota-mes': el => { const M = Object.assign({}, mes(S.ym)); if ((M.nota || '') === el.value) return; M.nota = el.value; guardarMes(S.ym, M); },
@@ -2769,7 +3113,7 @@ const ON = {
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
   'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'rg-tipo', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && (S.f || S.fi)) cerrarSheet(); });
 document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.preventDefault(); $('#drop').classList.add('over'); } });
@@ -2803,5 +3147,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
 }
