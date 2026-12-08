@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.9.0';
+const VERSION = '1.9.1';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -573,7 +573,13 @@ const NO_IMPORTA = { pago: 'Pago de la tarjeta: no se importa', ajuste: 'Movimie
 const importable = x => !NO_IMPORTA[x.clase];
 /** Métodos y categorías con un papel especial. Se guardan en Config.roles y se actualizan al renombrar. */
 const ROLES_DEF = { tarjeta: 'Tarjeta de Crédito', transferencia: 'Transferencia Bancaria', billetera: 'Transferencia MP', efectivo: 'Efectivo', catImpuestos: 'Servicios e Impuestos', subImpuestos: 'Comisiones Bancarias', subSueldo: 'Sueldo Neto', catOtrosIngresos: 'Otros Ingresos' };
-const roles = () => Object.assign({}, ROLES_DEF, cfg().roles);
+/** Si un método con papel especial ya no existe con ese nombre (se renombró antes de que existieran los roles), se busca el parecido. */
+const PARECIDO = { tarjeta: /cr[eé]dito/i, transferencia: /banc/i, billetera: /mercado|\bmp\b/i, efectivo: /efectivo/i };
+function roles() {
+  const r = Object.assign({}, ROLES_DEF, cfg().roles), met = cfg().metodos || [];
+  for (const k in PARECIDO) if (!met.includes(r[k])) r[k] = met.find(m => PARECIDO[k].test(m)) || r[k];
+  return r;
+}
 const rol = k => roles()[k];
 /** Al renombrar métodos o categorías, los roles que usaban el nombre viejo pasan al nuevo. */
 async function renombrarRoles(ren) {
@@ -645,6 +651,7 @@ function vImportar() {
       h += `<div class="card"><h2 style="flex-wrap:wrap">${esc(g.nombre)}<small>${g.meta.cierre ? 'cierre ' + esc(g.meta.cierre) : ''}</small></h2>
         <div class="row" style="margin:-4px 0 10px"><select data-on="imp-gtj" data-g="${gi}" aria-label="Tarjeta">${fuentes().map(x => `<option ${x === g.tarjeta ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
           ${cfg().tarjetas.includes(g.tarjeta) ? '' : `<select data-on="imp-gq" data-g="${gi}" aria-label="¿De quién es?">${cfg().personas.map(p => `<option value="${esc(p)}" ${p === g.quien ? 'selected' : ''}>De ${esc(p)}</option>`).join('')}</select>`}</div>
+        ${g.meta.tjDudosa ? `<div class="alert" style="margin:0 0 10px"><div><b>Revisá la tarjeta.</b> No se pudo saber con seguridad de cuál es${g.meta.titular ? ' (titular: ' + esc(g.meta.titular) + ')' : ''}: elegila arriba.</div></div>` : ''}
         ${hayUSD ? `<div class="row" style="margin:0 0 10px"><label class="small mut" for="usd-${gi}" style="flex:none">Dólar para lo que está en US$</label><input id="usd-${gi}" type="text" inputmode="decimal" data-on="imp-gusd" data-g="${gi}" value="${esc(montoTxt(g.usd))}" style="max-width:140px;flex:none"><span class="small mut">${esc(g.usdFuente || '')}</span></div>` : ''}
         <div class="stat"><div><b>${g.items.length}</b><span>renglones</span></div><div><b class="num">${corto(consumos)}</b><span>consumos e impuestos</span></div>
         ${ctl ? `<div><b class="num">${totTxt}</b><span>total a pagar</span></div><div><b class="${ctl.ok ? 'ok' : 'ko'}">${ctl.ok ? '✓ cierra' : esc(ctl.txt)}</b><span>${ctl.ok ? 'control del resumen' : 'no cierra: revisar'}</span></div>` : ''}</div>
@@ -666,7 +673,7 @@ function tjPersona(t) { const p = cfg().personas.find(p => t.includes(p)); retur
 /** Extractos y Mercado Pago: el titular del documento, o lo que se eligió la última vez para ese emisor y titular, o quien usa el celular. */
 const claveDoc = meta => normTxt((meta.emisor || '') + '|' + (meta.titular || '')).trim();
 function quienDeDoc(meta, fuente) {
-  const w = palabras(meta.titular || ''), p = cfg().personas.find(p => w.includes(normTxt(p)));
+  const p = personaEnTexto(meta.titular || '');
   if (p) return p;
   const rec = store.get('quienDoc', {})[claveDoc(meta)];
   return cfg().personas.includes(rec) ? rec : tjPersona(fuente);
@@ -680,20 +687,35 @@ function leerArchivo(file) {
   });
 }
 const normTxt = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+/** Persona cuyo nombre aparece en el texto. Sirve también con apodos: "Soli" reconoce a "Solange" (mismas 3 primeras letras). */
+function personaEnTexto(txt) {
+  const w = palabras(txt);
+  return cfg().personas.find(p => { const n = normTxt(p); return w.some(x => x === n || (n.length >= 3 && x.length >= 3 && x.slice(0, 3) === n.slice(0, 3))); }) || '';
+}
+/**
+ * Tarjeta del resumen: primero por los últimos 4 números, después por la que se eligió la última vez para ese emisor y
+ * titular, y si no, por banco, marca y titular. Si dos tarjetas empatan, se marca como dudosa para que la revisen.
+ */
 function adivinarTarjeta(meta, nombre) {
+  meta.tjDudosa = false;
   if (meta.tipoDocumento === 'cuenta') return 'Cuenta bancaria (extracto)';
   if (meta.tipoDocumento === 'mercadopago') return 'Mercado Pago (extracto)';
-  const txt = normTxt([meta.emisor, meta.titular, nombre].join(' '));
-  let best = '', score = 0;
+  const fin = String(meta.tarjetaFinal || '').replace(/\D/g, '').slice(-4);
+  if (fin.length === 4) { const t = cfg().tarjetas.find(t => t.replace(/\D/g, ' ').split(/\s+/).includes(fin)); if (t) return t; }
+  const rec = store.get('tjDoc', {})[claveDoc(meta)];
+  if (cfg().tarjetas.includes(rec)) return rec;
+  const txt = normTxt([meta.emisor, meta.titular, nombre].join(' ')), per = normTxt(personaEnTexto([meta.titular, nombre].join(' ')));
+  let best = '', score = 0, empate = false;
   for (const t of cfg().tarjetas) {
-    const [tj, per] = t.split('·').map(x => normTxt(x).trim());
+    const [tj, p] = t.split('·').map(x => normTxt(x).trim());
     let sc = 0;
-    for (const w of tj.split(/\s+/).filter(w => w.length > 1)) if (txt.includes(w)) sc += 2;
-    if (per && txt.includes(per)) sc += 3;
-    if (sc > score) { score = sc; best = t; }
+    for (const w of tj.split(/\s+/).filter(w => w.length > 1 && !/^\d+$/.test(w))) if (txt.includes(w)) sc += 2;
+    if (p && p === per) sc += 3;
+    if (sc > score) { score = sc; best = t; empate = false; } else if (sc && sc === score) empate = true;
   }
-  if (score >= 3) return best;
+  if (score >= 3) { meta.tjDudosa = empate; return best; }
   if (/mercado ?pago/.test(txt) && !/visa|master/.test(txt)) return 'Mercado Pago (extracto)';
+  meta.tjDudosa = true;
   return best || fuentes()[0];
 }
 function armarItems(g) {
@@ -1276,7 +1298,10 @@ const ON = {
   'imp-file': el => { const fs = [...(el.files || [])]; if (!fs.length) return; S.imp = Object.assign(S.imp || { estado: 'inicio', tarjeta: AUTO }, { archivos: fs, texto: $('#imp-txt')?.value || '', estado: 'inicio' }); vImportar(); },
   'imp-ok': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].ok = el.checked; vImportar(); },
   'imp-gtj': el => {
-    const g = S.imp.grupos[el.dataset.g], antes = g.items; g.tarjeta = el.value; armarItems(g);
+    const g = S.imp.grupos[el.dataset.g], antes = g.items; g.tarjeta = el.value; g.meta.tjDudosa = false;
+    // Se recuerda para la próxima vez que llegue un resumen del mismo emisor y titular.
+    if (cfg().tarjetas.includes(el.value)) { const r = store.get('tjDoc', {}); r[claveDoc(g.meta)] = el.value; store.set('tjDoc', r); }
+    armarItems(g);
     // Conservar lo que ya corrigieron en cada renglón.
     g.items.forEach((x, i) => { const a = antes[i]; if (a && a.descripcion === x.descripcion && a.tipo === x.tipo) Object.assign(x, { categoria: a.categoria, subcategoria: a.subcategoria, ok: a.ok, id: a.id, idf: a.idf }); });
     detectarRepetidos(); vImportar();
@@ -1322,5 +1347,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar });
 }
