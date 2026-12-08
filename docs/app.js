@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.12.0';
+const VERSION = '1.13.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -308,16 +308,45 @@ function vMes() {
   </div></div>`;
   $('#v-mes').innerHTML = h;
 }
+/* ───────── Presupuesto por año: topes mensuales y fondos anuales ───────── */
+// Config.presupuestos = { '2027': { desde: '2027-01', topes: { categoría: monto por mes }, fondos: [{ id, n, categoria, subcategoria, clave, anual }] } }
+// Un fondo anual aparta 1/12 por mes; lo gastado en su categoría (o subcategoría, o con esas palabras en la nota) no cuenta
+// contra el tope del mes. Las cuotas de compras anteriores al presupuesto ya eran deuda: se muestran aparte, fuera del tope.
+// Los años sin presupuesto propio usan el tope de cada categoría (Config.gastos[].presu).
+function presuDe(ym) {
+  const a = ym.slice(0, 4), P = (cfg().presupuestos || {})[a];
+  if (P) return { anio: a, desde: P.desde || a + '-01', tope: n => Number(P.topes?.[n]) || 0, fondos: P.fondos || [], propio: true };
+  return { anio: a, desde: '', tope: n => catG(n)?.presu || 0, fondos: [], propio: false };
+}
+const tieneClave = (clave, txt) => String(clave || '').split('|').map(w => normTxt(w).trim()).filter(Boolean).some(w => normTxt(txt).includes(w));
+const fondoDe = (P, m) => P.fondos.find(f => f.categoria === m.categoria && (!f.subcategoria || f.subcategoria === m.subcategoria) && (!f.clave || tieneClave(f.clave, m.nota)));
+const esPrevia = (P, m) => !!(P.desde && cuotaKN(m.cuota) && ymCompra(m) < P.desde);
+/** Gasto de un mes para el presupuesto: por categoría (contra el tope), por fondo anual y las cuotas de compras anteriores. */
+function gastoPresu(ym, P) {
+  const r = { cat: {}, fondo: {}, previas: 0 };
+  for (const m of movs(ym)) {
+    if (m.tipo !== 'gasto') continue;
+    if (esPrevia(P, m)) { r.previas += m.monto; continue; }
+    const f = fondoDe(P, m);
+    if (f) r.fondo[f.id] = (r.fondo[f.id] || 0) + m.monto; else r.cat[m.categoria] = (r.cat[m.categoria] || 0) + m.monto;
+  }
+  return r;
+}
+/** Fondos anuales hasta el mes ym: apartado (1/12 por mes), gastado en el año y en el mes. */
+function fondosHasta(ym, P = presuDe(ym)) {
+  const k = Number(ym.slice(5)), meses = Array.from({ length: k }, (_, i) => gastoPresu(P.anio + '-' + pad(i + 1), P));
+  return P.fondos.map(f => { const anual = Number(f.anual) || 0; return { f, anual, apartado: anual * k / 12, anio: meses.reduce((a, g) => a + (g.fondo[f.id] || 0), 0), mes: meses[k - 1].fondo[f.id] || 0 }; });
+}
 function presupuesto(ym, comp, ritmo) {
-  const pc = porCat(ym);
+  const P = presuDe(ym), G = gastoPresu(ym, P);
   const grupos = [['esencial', 'Esenciales'], ['discrecional', 'Discrecionales'], ['otro', 'Otros'], ['ahorro', 'Ahorro e inversión']];
   let h = '', totP = 0, totG = 0;
   for (const [g, nom] of grupos) {
-    const cats = cfg().gastos.filter(c => c.grupo === g && (c.presu > 0 || pc[c.n]));
+    const cats = cfg().gastos.filter(c => c.grupo === g && (P.tope(c.n) > 0 || G.cat[c.n]));
     if (!cats.length) continue;
     h += `<div class="grp">${nom}</div>`;
     for (const c of cats) {
-      const v = pc[c.n] || 0, p = c.presu || 0, r = p ? v / p : (v ? 2 : 0);
+      const v = G.cat[c.n] || 0, p = P.tope(c.n), r = p ? v / p : (v ? 2 : 0);
       if (g !== 'ahorro') { totP += p; totG += v; }
       const prom = promedio(y => porCat(y)[c.n] || 0, comp);
       h += `<div class="brow" data-act="ver-cat" data-cat="${esc(c.n)}" title="${prom != null ? 'Promedio: ' + ars(prom) : ''}">
@@ -325,7 +354,18 @@ function presupuesto(ym, comp, ritmo) {
         <span class="track"><i class="${r > 1 ? 'x' : r > .9 ? 'w' : ''}" style="width:${Math.min(100, r * 100)}%"></i>${ritmo && p ? `<b style="left:${ritmo * 100}%"></b>` : ''}</span></div>`;
     }
   }
+  if (P.fondos.length) {
+    h += `<div class="grp">Fondos anuales ${P.anio} <span style="text-transform:none;letter-spacing:0;font-weight:400">· gastado en el año / apartado hasta este mes</span></div>`;
+    for (const x of fondosHasta(ym, P)) {
+      const r = x.anual ? x.anio / x.anual : (x.anio ? 2 : 0);
+      totP += x.anual / 12; totG += x.mes;
+      h += `<div class="brow" style="cursor:default" title="Este mes: ${ars(x.mes)} · Fondo del año: ${ars(x.anual)}"><span class="n">${esc(x.f.n)}</span><span class="v num">${corto(x.anio)} <span class="mut">/ ${corto(x.apartado)} de ${corto(x.anual)}</span></span>
+        <span class="track"><i class="${x.anio > x.anual ? 'x' : x.anio > x.apartado ? 'w' : ''}" style="width:${Math.min(100, r * 100)}%"></i><b style="left:${Number(ym.slice(5)) / 12 * 100}%"></b></span></div>`;
+    }
+  }
   h += `<div class="sum"><span>Total gastos</span><span class="num">${ars(totG)} / ${ars(totP)}</span></div>`;
+  if (P.fondos.length) h += `<p class="small mut" style="margin:0">El total incluye lo gastado este mes de los fondos y, en el presupuesto, lo que se aparta por mes (1/12 de cada fondo).</p>`;
+  if (G.previas) h += `<p class="small mut">Además, ${ars(G.previas)} de cuotas de compras anteriores a ${esc(ymNom(P.desde))}: ya eran deuda, no cuentan contra el presupuesto.</p>`;
   return h;
 }
 function cierreCard(ym) {
@@ -917,6 +957,18 @@ function vAnio() {
     <tr><td><b>Total</b></td>${T.map(t => `<td class="r num"><b>${t.gas ? corto(t.gas) : ''}</b></td>`).join('')}<td class="r num"><b>${corto(gas)}</b></td><td></td></tr>
     <tr><td>Ahorro</td>${T.map(t => `<td class="r num">${t.ing || t.gas ? corto(t.bal) : ''}</td>`).join('')}<td class="r num"><b>${corto(ing - gas)}</b></td><td></td></tr>
     </tbody></table></div><p class="small mut">* mes abierto. Los promedios usan solo meses cerrados.</p></div>`;
+  const PA = presuDe(yr + '-01');
+  if (PA.propio) {
+    const hasta = yr === hoy().slice(0, 4) ? hoy().slice(0, 7) : yr + '-12', k = hasta < yr + '-01' ? 0 : Number(hasta.slice(5));
+    const G = yms.slice(0, k).map(y => gastoPresu(y, PA)), F = k ? fondosHasta(yr + '-' + pad(k), PA) : [];
+    const filas = cfg().gastos.filter(c => c.grupo !== 'ahorro' && (PA.tope(c.n) || G.some(g => g.cat[c.n]))).map(c => [c.n, PA.tope(c.n) * 12, PA.tope(c.n) * k, G.reduce((a, g) => a + (g.cat[c.n] || 0), 0)])
+      .concat(F.map(x => ['Fondo: ' + x.f.n, x.anual, x.apartado, x.anio]));
+    const sum = i => filas.reduce((a, f) => a + f[i], 0), prev = G.reduce((a, g) => a + g.previas, 0);
+    h += `<div class="card"><h2>Presupuesto ${yr}<small>${k} de 12 meses</small></h2><div class="scroll"><table class="tbl"><thead><tr><th></th><th class="r">Del año</th><th class="r">Hasta ${k ? ymCorto(yms[k - 1]) : '—'}</th><th class="r">Gastado</th><th class="r">%</th></tr></thead><tbody>
+      ${filas.map(f => `<tr><td>${esc(f[0])}</td><td class="r num">${corto(f[1])}</td><td class="r num">${corto(f[2])}</td><td class="r num ${f[3] > f[2] && f[2] ? 'c-neg' : ''}">${corto(f[3])}</td><td class="r num">${f[2] ? pct(f[3] / f[2]) : '—'}</td></tr>`).join('')}
+      <tr><td><b>Total</b></td><td class="r num"><b>${corto(sum(1))}</b></td><td class="r num"><b>${corto(sum(2))}</b></td><td class="r num"><b>${corto(sum(3))}</b></td><td class="r num"><b>${sum(2) ? pct(sum(3) / sum(2)) : '—'}</b></td></tr></tbody></table></div>
+      ${prev ? `<p class="small mut">Fuera del presupuesto: ${ars(prev)} de cuotas de compras anteriores a ${esc(ymNom(PA.desde))}.</p>` : ''}</div>`;
+  }
   $('#v-anio').innerHTML = h;
   const s = $('#fig-anio svg');
   const draw = () => {
@@ -1108,6 +1160,49 @@ function iaCard() {
     ${TAREAS_IA.map(([t, n]) => `<label class="f">${n}</label><div class="row">${sel(MODELOS_IA, md[t]?.modelo, 'data-ia-m', t)}${sel(ESFUERZOS_IA, md[t]?.esfuerzo, 'data-ia-e', t)}</div>`).join('')}
     <button class="btn full" style="margin-top:12px" data-act="ia-guardar">Guardar</button></div>`;
 }
+/** Editor del presupuesto del año que se está mirando. */
+function edPres() {
+  const a = S.ym.slice(0, 4);
+  if (!S.edPres || S.edPres.anio !== a) {
+    const P = (cfg().presupuestos || {})[a];
+    S.edPres = P ? { anio: a, propio: true, desde: P.desde || a + '-01', topes: Object.assign({}, P.topes), fondos: (P.fondos || []).map(f => Object.assign({}, f)) }
+      : { anio: a, propio: false, topes: Object.fromEntries(cfg().gastos.map(c => [c.n, c.presu || 0])), fondos: [] };
+  }
+  return S.edPres;
+}
+function leerPres() {
+  const E = S.edPres; if (!E) return;
+  $$('[data-presu]').forEach(i => { E.topes[i.dataset.presu] = parseMonto(i.value); });
+  $$('[data-fd]').forEach(el => { const f = E.fondos[Number(el.dataset.fd)]; if (f) f[el.dataset.k] = el.dataset.k === 'anual' ? parseMonto(el.value) : el.value; });
+}
+function presuCard() {
+  const E = edPres(), cats = cfg().gastos.filter(g => g.grupo !== 'otro');
+  const totT = cats.filter(c => c.grupo !== 'ahorro').reduce((a, c) => a + (Number(E.topes[c.n]) || 0), 0), totF = E.fondos.reduce((a, f) => a + (Number(f.anual) || 0), 0);
+  const comp = comparables(S.ym, 6), ingP = promedio(y => tot(y).ing, comp);
+  let h = `<div class="card"><h2>Presupuesto ${E.anio}<small>${E.propio ? 'desde ' + esc(ymNom(E.desde)) : 'topes de siempre'}</small></h2>
+    <div class="grp" style="margin-top:8px">Topes por mes</div>${E.propio ? '<p class="small mut" style="margin:0">Gastos fijos y variables. Lo que va a un fondo anual no cuenta acá.</p>' : ''}
+    ${cats.map(g => `<div class="pn"><b>${esc(g.n)}</b><input type="text" inputmode="decimal" data-presu="${esc(g.n)}" value="${esc(montoTxt(E.topes[g.n]))}" placeholder="0"></div>`).join('')}`;
+  if (E.propio) {
+    h += `<div class="grp">Fondos anuales</div><p class="small mut" style="margin:0">Se aparta 1/12 por mes. Lo gastado en la categoría (o subcategoría) del fondo se mide contra el fondo del año, no contra el tope del mes. "Palabras" es opcional: separa, por ejemplo, la patente del seguro en la misma subcategoría.</p>`;
+    E.fondos.forEach((f, i) => {
+      const c = catG(f.categoria);
+      h += `<div class="fondo"><input type="text" data-fd="${i}" data-k="n" value="${esc(f.n)}" placeholder="Nombre" aria-label="Nombre del fondo">
+        <input type="text" inputmode="decimal" data-fd="${i}" data-k="anual" value="${esc(montoTxt(f.anual))}" placeholder="Por año" aria-label="Monto por año">
+        <select data-fd="${i}" data-k="categoria" data-on="fd-cat" aria-label="Categoría">${cfg().gastos.map(g => `<option ${g.n === f.categoria ? 'selected' : ''}>${esc(g.n)}</option>`).join('')}</select>
+        <select data-fd="${i}" data-k="subcategoria" aria-label="Subcategoría"><option value="">Toda la categoría</option>${(c?.subs || []).map(t => `<option ${t === f.subcategoria ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+        <input type="text" data-fd="${i}" data-k="clave" value="${esc(f.clave || '')}" placeholder="Palabras (opcional)" aria-label="Palabras en la nota">
+        <button class="btn sec" data-act="fd-del" data-i="${i}" aria-label="Quitar fondo">Quitar</button>
+        <div class="small mut">${f.anual ? ars(f.anual / 12) + ' por mes' : ''}</div></div>`;
+    });
+    h += `<button class="btn sec full" style="margin-top:10px" data-act="fd-add">Agregar fondo</button>`;
+  }
+  const totM = totT + totF / 12;
+  h += `<div class="sum"><span>Total por mes</span><span class="num">${ars(totM)}</span></div>
+    <p class="small mut" style="margin:0">${E.propio ? 'Topes ' + ars(totT) + ' + fondos ' + ars(totF / 12) + ' por mes (' + ars(totF) + ' al año). ' : ''}${ingP ? 'Ingreso promedio de los últimos meses cerrados: ' + ars(ingP) + ' → ahorro planificado ' + ars(ingP - totM) + ' (' + pct((ingP - totM) / ingP) + ').' : ''}</p>
+    <button class="btn full" style="margin-top:12px" data-act="presu-guardar">Guardar presupuesto</button>
+    ${E.propio ? '' : `<button class="btn sec full" style="margin-top:8px" data-act="presu-crear">Crear presupuesto ${esc(E.anio)} con fondos anuales</button>`}</div>`;
+  return h;
+}
 function vAjustes() {
   const c = cfg(), tc = S.d.tc;
   let h = `<div class="grid2"><div>
@@ -1115,8 +1210,7 @@ function vAjustes() {
     <p class="small mut">Se usa como “quién” por defecto al cargar.</p><button class="btn sec" data-act="setup">Cambiar conexión</button>
     ${S.d.dbUrl ? ` <a class="btn sec" href="${esc(S.d.dbUrl)}" target="_blank" rel="noopener" style="text-decoration:none">Abrir la base de datos</a>` : ''}</div>
   <div class="card"><h2>Dólar</h2>${tc ? `<table class="tbl">${[['MEP', tc.mep], ['Oficial', tc.oficial], ['Tarjeta', tc.tarjeta], ['Blue', tc.blue], ['CCL', tc.ccl]].map(([n, v]) => `<tr><td>${n}</td><td class="r num">${ars(v)}</td></tr>`).join('')}</table><p class="small mut">Fuente: ${esc(tc.fuente)} · se actualiza solo. Cada mes guarda el MEP de su último día.</p>` : '<p class="mut">Sin cotización disponible ahora.</p>'}</div>
-  <div class="card"><h2>Presupuesto mensual</h2>${c.gastos.filter(g => g.grupo !== 'otro').map(g => `<div class="pn"><b>${esc(g.n)}</b><input type="text" inputmode="decimal" data-presu="${esc(g.n)}" value="${esc(montoTxt(g.presu))}"></div>`).join('')}
-    <button class="btn full" style="margin-top:12px" data-act="presu-guardar">Guardar presupuesto</button></div>
+  ${presuCard()}
   </div><div>
   <div class="card"><h2>Ingresos y gastos fijos</h2><p class="small mut" style="margin-top:0">Aparecen cada mes para confirmar con un toque. Los que se pagan con tarjeta conviene dejarlos al resumen.</p>
     ${S.d.fijos.map((f, i) => `<div class="pn" style="grid-template-columns:minmax(0,1fr) 120px 44px"><div><input type="text" data-fijo="${i}" data-k="desc" value="${esc(f.desc)}"><div class="d mut">${esc(f.tipo)} · ${esc(f.categoria)} · día <input type="number" min="1" max="31" data-fijo="${i}" data-k="dia" value="${f.dia}" style="width:64px;min-height:32px;padding:2px 6px;display:inline-block"></div></div>
@@ -1223,7 +1317,7 @@ async function guardarMes(ym, M) {
   if (Object.keys(c).length) await encolar('patchMes', [ym, c]);
 }
 const ACT = {
-  'ir': b => { if (b.dataset.v === 'ajustes') { S.ed = null; S.edCats = null; } S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
+  'ir': b => { if (b.dataset.v === 'ajustes') { S.ed = null; S.edCats = null; S.edPres = null; } S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
   'ir-mes': b => { S.ym = b.dataset.ym; S.view = 'mes'; render(); scrollTo(0, 0); },
   'mes-ant': () => { S.ym = ymAdd(S.ym, -1); render(); },
   'mes-sig': () => { S.ym = ymAdd(S.ym, 1); render(); },
@@ -1274,7 +1368,8 @@ const ACT = {
     b.disabled = true; $('#ia-txt').textContent = 'Pensando…';
     const resumen = { mes: ymNom(ym), estado: mes(ym).estado, hoy: hoy(), notaDelMes: mes(ym).nota, ingresos: Math.round(t.ing), gastos: Math.round(t.gas), ahorro: Math.round(t.bal), tasaAhorro: pct(t.tasa),
       mesesDeReferencia: comp.map(ymNom), gastoPromedioReferencia: Math.round(promedio(y => tot(y).gas, comp) || 0),
-      categorias: cfg().gastos.filter(c => pc[c.n] || c.presu).map(c => ({ categoria: c.n, grupo: c.grupo, gasto: Math.round(pc[c.n] || 0), presupuesto: c.presu, promedio: Math.round(promedio(y => porCat(y)[c.n] || 0, comp) || 0) })),
+      categorias: cfg().gastos.filter(c => pc[c.n] || presuDe(ym).tope(c.n)).map(c => ({ categoria: c.n, grupo: c.grupo, gasto: Math.round(pc[c.n] || 0), presupuesto: presuDe(ym).tope(c.n), promedio: Math.round(promedio(y => porCat(y)[c.n] || 0, comp) || 0) })),
+      fondosAnuales: fondosHasta(ym).map(x => ({ fondo: x.f.n, delAnio: Math.round(x.anual), apartadoHastaEsteMes: Math.round(x.apartado), gastadoEnElAnio: Math.round(x.anio) })),
       fijosSinConfirmar: fijosPendientes(ym).map(f => f.desc), dolarMEP: tcMep() };
     try { S.analisis[ym] = await api('iaAnalizar', resumen); } catch (e) { S.analisis[ym] = 'No se pudo analizar: ' + e.message; }
     render();
@@ -1328,7 +1423,18 @@ const ACT = {
     cfg().modelos = md; store.set('data', S.d);
     api('saveConfig', 'modelos', md).then(() => toast('Guardado'), e => toast(e.message));
   },
-  'presu-guardar': () => { $$('[data-presu]').forEach(i => { const g = catG(i.dataset.presu); if (g) g.presu = parseMonto(i.value); }); api('saveConfig', 'gastos', cfg().gastos).then(() => toast('Presupuesto guardado'), e => toast(e.message)); render(); },
+  'presu-guardar': () => {
+    leerPres(); const E = S.edPres;
+    if (!E.propio) { $$('[data-presu]').forEach(i => { const g = catG(i.dataset.presu); if (g) g.presu = parseMonto(i.value); }); api('saveConfig', 'gastos', cfg().gastos).then(() => toast('Presupuesto guardado'), e => toast(e.message)); render(); return; }
+    if (E.fondos.some(f => !String(f.n).trim() || !f.categoria)) { toast('Cada fondo necesita nombre y categoría'); return; }
+    const todos = Object.assign({}, cfg().presupuestos);
+    todos[E.anio] = { desde: E.desde, topes: Object.fromEntries(Object.entries(E.topes).filter(([, v]) => v > 0)), fondos: E.fondos.map(f => ({ id: f.id, n: String(f.n).trim(), categoria: f.categoria, subcategoria: f.subcategoria || '', clave: String(f.clave || '').trim(), anual: Number(f.anual) || 0 })) };
+    cfg().presupuestos = todos; store.set('data', S.d); S.edPres = null;
+    api('saveConfig', 'presupuestos', todos).then(() => toast('Presupuesto ' + E.anio + ' guardado'), e => toast(e.message)); render();
+  },
+  'presu-crear': () => { leerPres(); Object.assign(S.edPres, { propio: true, desde: S.edPres.anio + '-01' }); vAjustes(); },
+  'fd-add': () => { leerPres(); S.edPres.fondos.push({ id: 'fd' + Date.now().toString(36), n: '', categoria: cfg().gastos[0].n, subcategoria: '', clave: '', anual: 0 }); vAjustes(); },
+  'fd-del': b => { leerPres(); S.edPres.fondos.splice(Number(b.dataset.i), 1); vAjustes(); toast('Quitado: tocá “Guardar presupuesto” para confirmar'); },
   'fijo-del': b => { S.d.fijos.splice(Number(b.dataset.i), 1); vAjustes(); toast('Quitado: tocá “Guardar fijos” para confirmar'); },
   'fijos-guardar': () => {
     $$('[data-fijo]').forEach(i => { const f = S.d.fijos[Number(i.dataset.fijo)]; if (!f) return; const k = i.dataset.k; f[k] = k === 'monto' ? parseMonto(i.value) : k === 'dia' ? Number(i.value) || 1 : i.value; });
@@ -1366,6 +1472,12 @@ const ACT = {
         if (chR) { cfg().reglas = r; api('saveConfig', 'reglas', r).catch(() => {}); }
         let chF = false; S.d.fijos.forEach(f => { const x = ren.find(z => z.o === f.categoria); if (x && f.tipo === 'gasto') { f.categoria = x.v; chF = true; } });
         if (chF) api('saveFijos', S.d.fijos).catch(() => {});
+        const pr = JSON.parse(JSON.stringify(cfg().presupuestos || {})); let chP = false;
+        for (const a in pr) {
+          for (const x of ren) { if (x.o in (pr[a].topes || {})) { pr[a].topes[x.v] = pr[a].topes[x.o]; delete pr[a].topes[x.o]; chP = true; } }
+          (pr[a].fondos || []).forEach(f => { const x = ren.find(z => z.o === f.categoria); if (x) { f.categoria = x.v; chP = true; } });
+        }
+        if (chP) { cfg().presupuestos = pr; S.edPres = null; api('saveConfig', 'presupuestos', pr).catch(() => {}); }
         const cambios = S.d.movs.filter(m => m.tipo === 'gasto' && ren.some(z => z.o === m.categoria)).map(m => Object.assign({}, m, { categoria: ren.find(z => z.o === m.categoria).v }));
         if (cambios.length) { await guardarMovs(cambios, 'Categorías guardadas: ' + cambios.length + ' movimientos actualizados'); return; }
       }
@@ -1443,6 +1555,7 @@ const ON = {
   'f': el => { S.filtro[el.dataset.k] = el.value; clearTimeout(ON.t); ON.t = setTimeout(() => { const pos = el.selectionStart; vMovs(); const n = $(`[data-on="f"][data-k="${el.dataset.k}"]`); if (n && el.dataset.k === 'q') { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} } }, el.tagName === 'INPUT' ? 250 : 0); },
   'f-monto': () => { const prev = S.f.cuotas; leerForm(); if (prev > 1) formRender(); },
   'f-cuotas': () => { leerForm(); formRender(); },
+  'fd-cat': () => { leerPres(); const i = S.edPres; i.fondos.forEach(f => { if (f.subcategoria && !(catG(f.categoria)?.subs || []).includes(f.subcategoria)) f.subcategoria = ''; }); vAjustes(); },
   'check': el => { const M = Object.assign({}, mes(S.ym)); M.checklist = Object.assign({}, M.checklist, { [el.dataset.k]: el.checked }); guardarMes(S.ym, M); },
   'nota-mes': el => { const M = Object.assign({}, mes(S.ym)); if ((M.nota || '') === el.value) return; M.nota = el.value; guardarMes(S.ym, M); },
   'imp-file': el => { const fs = [...(el.files || [])]; if (!fs.length) return; S.imp = Object.assign(S.imp || { estado: 'inicio', tarjeta: AUTO }, { archivos: fs, texto: $('#imp-txt')?.value || '', estado: 'inicio' }); vImportar(); },
@@ -1506,5 +1619,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes });
 }
