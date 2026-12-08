@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.16.0';
+const VERSION = '1.17.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -129,12 +129,13 @@ function aplicarOp(d, op) {
   } else if (op.accion === 'saveResumenes') {
     d.resumenes = (d.resumenes || []).filter(r => !a0.some(n => n.tarjeta === r.tarjeta && n.cierre === r.cierre)).concat(a0.map(r => Object.assign({ id: r.tarjeta + '|' + r.cierre }, r)));
   } else if (op.accion === 'saveConfig') { d.cfg[a0] = JSON.parse(JSON.stringify(a1));
-  } else if (['saveInvCuentas', 'saveActivos', 'saveOps', 'deleteOps', 'saveSaldos', 'savePrecios'].includes(op.accion)) {
+  } else if (['saveInvCuentas', 'saveActivos', 'saveOps', 'deleteOps', 'saveSaldos', 'savePrecios', 'saveSeguimiento'].includes(op.accion)) {
     const I = invDe(d);
     if (op.accion === 'saveInvCuentas') for (const c of a0) { const i = I.cuentas.findIndex(x => x.id === c.id); if (c.activa === false) { if (i >= 0) I.cuentas.splice(i, 1); } else if (i >= 0) Object.assign(I.cuentas[i], c); else I.cuentas.push(Object.assign({ activa: true, orden: 0 }, c)); }
     else if (op.accion === 'saveActivos') for (const a of a0) { const x = Object.assign({}, a, { id: idAct(a.id) }), i = I.activos.findIndex(y => y.id === x.id); if (i >= 0) I.activos[i] = x; else I.activos.push(x); }
     else if (op.accion === 'saveOps') for (const o of a0) { const i = I.ops.findIndex(x => x.id === o.id); if (i >= 0) I.ops[i] = Object.assign({}, I.ops[i], o); else I.ops.push(Object.assign({}, o)); }
     else if (op.accion === 'deleteOps') { const ids = new Set(a0); I.ops = I.ops.filter(o => !ids.has(o.id)); }
+    else if (op.accion === 'saveSeguimiento') for (const x of a0) { const id = idAct(x.activo); I.seguimiento = (I.seguimiento || []).filter(y => y.activo !== id); if (!x.quitado) I.seguimiento.push(Object.assign({ desde: hoy(), horizonte: '', motivo: '', nota: '' }, x, { activo: id })); }
     else if (op.accion === 'saveSaldos') {
       const its = op.args[2] || [];
       I.saldos = I.saldos.filter(s => !(s.ym === a0 && s.cuenta === a1 && its.some(x => idAct(x.activo) === s.activo)));
@@ -255,11 +256,11 @@ function render() {
   $('#cargando').classList.add('hide');
   $('#top').classList.remove('hide'); $('#nav').classList.remove('hide');
   $('#mes-lbl').textContent = ymNom(S.ym);
-  $('#mpick').classList.toggle('hide', ['ajustes'].includes(S.view));
+  $('#mpick').classList.toggle('hide', ['ajustes', 'analisis'].includes(S.view));
   $('#lnk-db').href = S.d.dbUrl || '#';
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + S.view));
   $$('.nav button[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === S.view));
-  ({ mes: vMes, movs: vMovs, importar: vImportar, anio: vAnio, patrimonio: vPatrimonio, inversiones: vInversiones, ajustes: vAjustes })[S.view]?.();
+  ({ mes: vMes, movs: vMovs, importar: vImportar, anio: vAnio, patrimonio: vPatrimonio, inversiones: vInversiones, analisis: vAnalisis, ajustes: vAjustes })[S.view]?.();
 }
 /** Aviso abajo. Con accion ({txt, fn}) muestra un botón (por ejemplo "Deshacer") y dura más. */
 function toast(t, accion) {
@@ -1176,7 +1177,7 @@ function vPatrimonio() {
 // Las tenencias se calculan, no se guardan. Cuentas "por operaciones": con el libro de Operaciones (el efectivo de la
 // cuenta son los activos ARS y USD). Cuentas "por saldos": con los saldos de cada activo al cierre del mes.
 // Es diagnóstico: la app mide y ordena; no recomienda qué comprar ni vender.
-const invDe = d => d.inv || (d.inv = { cuentas: [], activos: [], ops: [], saldos: [], precios: {} });
+const invDe = d => d.inv || (d.inv = { cuentas: [], activos: [], ops: [], saldos: [], precios: {}, seguimiento: [] });
 const INV = () => invDe(S.d);
 const invDesde = () => cfg().inversiones?.desde || '';
 const CLASES = [['cedear', 'Cedear'], ['accion', 'Acción argentina'], ['bono', 'Bono'], ['on', 'Obligación negociable'], ['letra', 'Letra'], ['fci', 'FCI'], ['pf', 'Plazo fijo'], ['caucion', 'Caución'], ['cripto', 'Cripto'], ['stable', 'Stablecoin'], ['otro', 'Otro']];
@@ -1743,6 +1744,8 @@ function campoActivoNuevo(a) {
     <div><label class="f" for="fi-ab">Precio por</label><select id="fi-ab">${optsDe([['1', '1'], ['100', '100'], ['1000', '1000']], String(a.base))}</select></div></div>
     <div class="row"><div><label class="f" for="fi-af">Fuente del precio</label><select id="fi-af">${optsDe(FUENTES, a.fuente)}</select></div>
     <div><label class="f" for="fi-ai">Código en la fuente</label><input id="fi-ai" type="text" value="${esc(a.idFuente)}" placeholder="${a.clase === 'fci' ? 'mercadoDinero|Nombre del fondo' : a.id}"></div></div>
+    ${a.clase === 'cedear' ? `<div class="row"><div><label class="f" for="fi-asub">Acción en EE. UU.</label><input id="fi-asub" type="text" value="${esc(a.subyacente || '')}" placeholder="${esc(a.id)}" autocapitalize="characters"></div>
+    <div><label class="f" for="fi-arat">Ratio (cedears por acción)</label><input id="fi-arat" type="text" inputmode="decimal" value="${esc(a.ratio || '')}" placeholder="Ej.: 20"></div></div>` : ''}
     <div class="small mut" style="margin-top:4px">BYMA: el ticker (en dólares MEP, con "D": AL30D, SPYD). Cripto: el símbolo (BTC). FCI: "tipo|nombre" como figura en CAFCI; tipos: mercadoDinero, rentaFija, rentaMixta, rentaVariable, otros.</div></div>`;
 }
 function fiRender() {
@@ -1785,6 +1788,8 @@ function fiRender() {
       <p class="small mut">Un activo nuevo se agrega como cripto con precio de Coinbase; si no lo es, cambialo en Precios.</p>`;
   } else if (f.k === 'meta') {
     h = metaFormHtml(f);
+  } else if (f.k === 'seg') {
+    h = segFormHtml(f);
   } else if (f.k === 'activo') {
     h = hd('Activo ' + esc(f.id)) + campoActivoNuevo(f).replace(/<b>Activo nuevo: [^<]*<\/b>/, '<b>Cómo cotiza</b>') + `<div class="row" style="margin-top:18px"><button class="btn" data-act="fi-guardar">Guardar</button></div>`;
   }
@@ -1797,13 +1802,28 @@ function leerFi() {
   set('fecha', '#fi-fecha'); set('activo', '#fi-activo'); set('cantidad', '#fi-q'); set('precio', '#fi-p'); set('comision', '#fi-com'); set('neto', '#fi-neto'); set('moneda', '#fi-mon'); set('nota', '#fi-nota');
   const n = f.k === 'activo' ? f : f.nuevo;
   if (n && $('#fi-an')) { n.nombre = v('#fi-an'); n.clase = v('#fi-ac'); n.moneda = v('#fi-am'); n.base = Number(v('#fi-ab')) || 1; n.fuente = v('#fi-af'); n.idFuente = v('#fi-ai').trim(); }
+  if (n && $('#fi-arat')) { n.subyacente = idAct(v('#fi-asub')); const r = parseCant(v('#fi-arat')); n.ratio = r > 0 ? r : ''; }
+  if (f.k === 'seg') { set('horizonte', '#sg-h'); set('motivo', '#sg-m'); set('nota', '#sg-n'); }
   if (f.k === 'saldos') $$('[data-fs]').forEach(el => { const r = f.filas[Number(el.dataset.fs)]; if (r) r[el.dataset.k] = el.value; });
 }
 const nuevoIdOp = () => 'op' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-const activoLimpio = a => ({ id: idAct(a.id), nombre: String(a.nombre || a.id).trim(), clase: a.clase, moneda: a.moneda === 'USD' ? 'USD' : 'ARS', base: Number(a.base) || 1, fuente: a.fuente, idFuente: String(a.idFuente || '').trim(), emisor: a.emisor || '', pais: a.pais || '' });
+const activoLimpio = a => ({ id: idAct(a.id), nombre: String(a.nombre || a.id).trim(), clase: a.clase, moneda: a.moneda === 'USD' ? 'USD' : 'ARS', base: Number(a.base) || 1, fuente: a.fuente, idFuente: String(a.idFuente || '').trim(), emisor: a.emisor || '', pais: a.pais || '', subyacente: a.clase === 'cedear' ? idAct(a.subyacente) : '', ratio: a.clase === 'cedear' && Number(a.ratio) > 0 ? Number(a.ratio) : '' });
 function guardarFi() {
   leerFi(); const f = S.fi; if (!f) return;
+  if (f.k === 'seg') {
+    const id = idAct(f.activo);
+    if (!id) { toast('Falta el activo'); return; }
+    if (EFECTIVO[id]) { toast('Pesos y dólares no tienen gráfico'); return; }
+    if (!activoDe(id)) {
+      const n = f.nuevo; if (!n) return;
+      if (n.fuente === 'fci' && !/\|/.test(n.idFuente)) { toast('Para un FCI, el código es "tipo|nombre del fondo"'); return; }
+      encolar('saveActivos', [[activoLimpio(n)]]);
+    }
+    encolar('saveSeguimiento', [[{ activo: id, horizonte: f.horizonte, motivo: String(f.motivo || '').trim(), nota: String(f.nota || '').trim(), desde: f.desde || hoy() }]], { msg: id + ' en seguimiento' });
+    cerrarSheet(); return;
+  }
   if (f.k === 'activo') {
+    if (S.series) delete S.series[idAct(f.id)];
     if (f.fuente === 'fci' && !/\|/.test(f.idFuente)) { toast('Para un FCI, el código es "tipo|nombre del fondo"'); return; }
     encolar('saveActivos', [[activoLimpio(f)]], { msg: 'Activo guardado' }); cerrarSheet(); return;
   }
@@ -1842,6 +1862,235 @@ function guardarFi() {
     bruto, comision: cv && com ? com : '', neto: f.tipo === 'inicial' ? '' : neto, origen: f.origen || 'manual', nota: String(f.nota || '').trim() };
   encolar('saveOps', [[op]], { msg: (f.id ? 'Operación corregida' : tipoOpNom(f.tipo) + ' guardada') + ' en ' + (c?.nombre || '') });
   cerrarSheet();
+}
+
+/* ───────── Vista: Análisis (Etapa 2b, A1): seguimiento, gráficos e indicadores técnicos ───────── */
+// Diseño: privado/ETAPA2b-analisis.md. La app calcula y describe; no da señales de compra o venta.
+const HORIZONTES = [['corto', 'Corto plazo'], ['mediano', 'Mediano plazo'], ['largo', 'Largo plazo']];
+const RANGOS = [['3M', 92], ['6M', 183], ['1A', 366], ['3A', 1096]];
+/** Media móvil simple de n ruedas (null hasta tener n datos). */
+function sma(x, n) {
+  const out = new Array(x.length).fill(null); let s = 0;
+  for (let i = 0; i < x.length; i++) { s += x[i]; if (i >= n) s -= x[i - n]; if (i >= n - 1) out[i] = s / n; }
+  return out;
+}
+/** Media móvil exponencial: arranca con la simple de los primeros n datos válidos. */
+function ema(x, n) {
+  const out = new Array(x.length).fill(null), k = 2 / (n + 1); let prev = null, cnt = 0, s = 0;
+  for (let i = 0; i < x.length; i++) {
+    if (x[i] == null) continue;
+    if (prev == null) { s += x[i]; cnt++; if (cnt === n) { prev = s / n; out[i] = prev; } continue; }
+    prev = x[i] * k + prev * (1 - k); out[i] = prev;
+  }
+  return out;
+}
+/** RSI de Wilder (n = 14). */
+function rsi(x, n = 14) {
+  const out = new Array(x.length).fill(null); let g = 0, p = 0;
+  for (let i = 1; i < x.length; i++) {
+    const d = x[i] - x[i - 1], up = Math.max(0, d), dn = Math.max(0, -d);
+    if (i <= n) { g += up; p += dn; if (i === n) { g /= n; p /= n; out[i] = p === 0 ? 100 : 100 - 100 / (1 + g / p); } continue; }
+    g = (g * (n - 1) + up) / n; p = (p * (n - 1) + dn) / n; out[i] = p === 0 ? 100 : 100 - 100 / (1 + g / p);
+  }
+  return out;
+}
+const restarDias = (f, n) => new Date(Date.UTC(+f.slice(0, 4), +f.slice(5, 7) - 1, +f.slice(8, 10) - n)).toISOString().slice(0, 10);
+/** Índice del último dato con fecha <= f (o -1). */
+const idxHasta = (F, f) => { let lo = 0, hi = F.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (F[m] <= f) { r = m; lo = m + 1; } else hi = m - 1; } return r; };
+/**
+ * Indicadores técnicos de una serie [[fecha, apertura, máximo, mínimo, cierre, volumen]]: medias de 20, 50 y 200 ruedas,
+ * bandas de Bollinger (20, 2), RSI 14, MACD (12, 26, 9), variaciones, máximo y mínimo de 52 semanas, caída desde el máximo,
+ * volatilidad anualizada, volumen relativo y el último cruce de las medias de 50 y 200.
+ */
+function indicadores(serie) {
+  const F = serie.map(x => x[0]), C = serie.map(x => x[4]), H = serie.map(x => x[2] || x[4]), Lo = serie.map(x => x[3] || x[4]), V = serie.map(x => x[5] || 0);
+  const n = C.length, s20 = sma(C, 20), s50 = sma(C, 50), s200 = sma(C, 200);
+  const bu = [], bl = [];
+  for (let i = 0; i < n; i++) {
+    if (s20[i] == null) { bu.push(null); bl.push(null); continue; }
+    let q = 0; for (let j = i - 19; j <= i; j++) q += (C[j] - s20[i]) ** 2;
+    const sd = Math.sqrt(q / 20); bu.push(s20[i] + 2 * sd); bl.push(s20[i] - 2 * sd);
+  }
+  const e12 = ema(C, 12), e26 = ema(C, 26), macd = C.map((_, i) => e12[i] != null && e26[i] != null ? e12[i] - e26[i] : null), sig = ema(macd, 9);
+  const R = { F, C, H, L: Lo, V, s20, s50, s200, bu, bl, rsi: rsi(C), macd, sig, hist: macd.map((m, i) => m != null && sig[i] != null ? m - sig[i] : null), n };
+  if (!n) return R;
+  const u = n - 1, f = F[u], cerca = d => { const i = idxHasta(F, restarDias(f, d)); return i >= 0 && i < u ? C[i] : null; };
+  R.ultimo = { fecha: f, c: C[u] };
+  R.var = { d: n > 1 ? C[u] / C[u - 1] - 1 : null, m: cerca(30) ? C[u] / cerca(30) - 1 : null, a: cerca(365) ? C[u] / cerca(365) - 1 : null };
+  const i52 = Math.max(0, idxHasta(F, restarDias(f, 365)) + 1);
+  let mx = -Infinity, mn = Infinity, fmx = '', fmn = '';
+  for (let i = i52; i <= u; i++) { if (H[i] > mx) { mx = H[i]; fmx = F[i]; } if (Lo[i] < mn) { mn = Lo[i]; fmn = F[i]; } }
+  R.max52 = { v: mx, f: fmx }; R.min52 = { v: mn, f: fmn }; R.caida = C[u] / mx - 1;
+  const ret = []; for (let i = Math.max(1, i52); i <= u; i++) if (C[i - 1] > 0) ret.push(Math.log(C[i] / C[i - 1]));
+  if (ret.length > 20) { const m = ret.reduce((a, b) => a + b, 0) / ret.length, sd = Math.sqrt(ret.reduce((a, b) => a + (b - m) ** 2, 0) / (ret.length - 1)); R.vol = sd * Math.sqrt(ret.length * 365 / Math.max(1, diasEntre(F[Math.max(0, i52 - 1)], f))); }
+  if (V[u] && n > 21) { const pr = V.slice(u - 20, u).reduce((a, b) => a + b, 0) / 20; R.volRel = pr > 0 ? V[u] / pr : null; }
+  for (let i = u; i > 0; i--) {
+    if (s50[i] == null || s200[i] == null || s50[i - 1] == null || s200[i - 1] == null) break;
+    const a = s50[i] - s200[i], b = s50[i - 1] - s200[i - 1];
+    if (a >= 0 !== b >= 0) { R.cruce = { f: F[i], alcista: a >= 0 }; break; }
+  }
+  return R;
+}
+const fmtP = v => v == null || !isFinite(v) ? '—' : v.toLocaleString('es-AR', { maximumFractionDigits: Math.abs(v) < 10 ? 4 : Math.abs(v) < 1000 ? 2 : 0 });
+/** Lectura neutral de los indicadores: describe, no recomienda. */
+function lecturaTecnica(R) {
+  if (!R.ultimo) return [];
+  const u = R.n - 1, c = R.C[u], L = [], sobre = (m, n) => R[m][u] != null ? `${c >= R[m][u] ? 'sobre' : 'bajo'} su media de ${n} ruedas (${pct1(c / R[m][u] - 1)})` : null;
+  const med = [sobre('s200', 200), sobre('s50', 50)].filter(Boolean);
+  if (med.length) L.push('Cotiza ' + med.join(' y ') + '.');
+  if (R.cruce) L.push(`La media de 50 cruzó ${R.cruce.alcista ? 'por encima' : 'por debajo'} de la de 200 el ${fechaNum(R.cruce.f)} (lo que el análisis técnico llama ${R.cruce.alcista ? '"cruce dorado"' : '"cruce de la muerte"'}).`);
+  const r = R.rsi[u];
+  if (r != null) L.push(`RSI de 14 ruedas: ${Math.round(r)}${r >= 70 ? ', en la zona que el análisis técnico llama de sobrecompra (70 o más)' : r <= 30 ? ', en la zona que el análisis técnico llama de sobreventa (30 o menos)' : ', en zona neutral (entre 30 y 70)'}.`);
+  if (R.macd[u] != null && R.sig[u] != null) L.push(`El MACD está ${R.macd[u] >= R.sig[u] ? 'por encima' : 'por debajo'} de su señal.`);
+  if (R.bu[u] != null) { if (c > R.bu[u]) L.push('Cerró por encima de la banda superior de Bollinger.'); else if (c < R.bl[u]) L.push('Cerró por debajo de la banda inferior de Bollinger.'); }
+  if (isFinite(R.caida)) L.push(R.caida > -0.005 ? `Está en su máximo de 52 semanas.` : `Está ${pct1(R.caida).replace('−', '')} debajo de su máximo de 52 semanas (${fechaNum(R.max52.f)}).`);
+  if (R.vol != null) L.push(`Volatilidad anualizada del último año: ${pct(R.vol)}.`);
+  if (R.volRel != null) L.push(`Volumen de la última rueda: ${R.volRel.toFixed(1).replace('.', ',')} veces su promedio de 20 ruedas.`);
+  return L;
+}
+/** Brecha de un cedear: dólar implícito (precio en pesos × ratio / subyacente en US$) contra el MEP del mismo día. */
+function brechaCedear(serie, sub, ratio) {
+  if (!sub || !sub.serie?.length || !(ratio > 0) || !serie.length) return null;
+  const S2 = {}; for (const [f, c] of sub.serie) S2[f] = c;
+  for (let i = serie.length - 1; i >= 0; i--) { const f = serie[i][0]; if (S2[f]) { const ccl = serie[i][4] * ratio / S2[f], mep = mepEn(f); return { f, ccl, mep, brecha: ccl / mep - 1, sub: S2[f], ced: serie[i][4] }; } }
+  return null;
+}
+/** Activos para analizar: los que están en la cartera (sin efectivo ni stablecoins) y los de la lista de seguimiento. */
+function listaAnalisis() {
+  const tiene = new Set();
+  try { for (const x of carteraDe(hoy().slice(0, 7)).filas) if (x.v) for (const i of x.v.items) if (!EFECTIVO[i.id] && i.a.clase !== 'stable') tiene.add(i.id); } catch (e) { /* sin cartera */ }
+  const seg = INV().seguimiento || [], ids = [...new Set([...tiene, ...seg.map(s => s.activo)])];
+  return ids.map(id => ({ id, a: activoDe(id) || { id, nombre: id, clase: 'otro', moneda: 'USD', base: 1, fuente: 'manual' }, seg: seg.find(s => s.activo === id) || null, tiene: tiene.has(id) }))
+    .sort((x, y) => y.tiene - x.tiene || x.id.localeCompare(y.id));
+}
+function vAnalisis() {
+  const el = $('#v-analisis');
+  if (!S.d.inv) { el.innerHTML = '<div class="card"><h2>Análisis</h2><p class="mut" style="margin-top:8px">Falta actualizar el servidor.</p></div>'; return; }
+  const A = S.an || (S.an = { id: '', rango: '1A', panel: 'rsi', vista: 'sub', bb: false });
+  if (A.id) { analisisDetalle(el, A); return; }
+  const L = listaAnalisis(), f = hoy();
+  el.innerHTML = `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
+    <p class="small mut" style="margin-top:0">Los activos de la cartera y los que sumes para mirar. Tocá uno para ver el gráfico y los indicadores. Todo es descriptivo: no son señales de compra o venta.</p>
+    ${L.map(x => { const p = precioEn(x.id, f); return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> <span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
+      <span class="v num">${p ? precioTxt(p[1], x.a.moneda) : '—'}</span></div>
+      <p class="small mut" style="margin:-4px 0 10px">${esc(NOM_CLASE[x.a.clase] || x.a.clase)}${x.tiene ? ' · en cartera' : ''}${x.seg?.horizonte ? ' · ' + esc((HORIZONTES.find(h => h[0] === x.seg.horizonte) || ['', ''])[1].toLowerCase()) : ''}${x.seg?.motivo ? ' · ' + esc(x.seg.motivo) : ''}${p ? ' · precio del ' + ddmm(p[0]) : ''}</p>`; }).join('') || '<p class="small mut">Todavía no hay activos en la cartera ni en seguimiento.</p>'}
+    <button class="btn sec full" data-act="an-seg" data-id="">Sumar un activo para mirar</button></div></div>
+    <div><div class="card"><h2>Qué muestra</h2><p class="small mut" style="margin-top:0">
+    <b>Gráfico:</b> precio con medias móviles de 20, 50 y 200 ruedas, bandas de Bollinger opcionales y volumen; abajo, RSI o MACD.<br>
+    <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares (sin el ruido del tipo de cambio), y la brecha del cedear contra el MEP.<br>
+    <b>Fuentes:</b> data912 (BYMA y EE. UU.), Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.<br>
+    La app calcula y describe. Las decisiones son tuyas; para un consejo personalizado hace falta un asesor matriculado en la CNV.</p></div></div></div>`;
+}
+async function cargarSerie(id) {
+  S.series = S.series || {};
+  if (S.series[id] || cargarSerie.en === id) return;
+  cargarSerie.en = id;
+  try { S.series[id] = await api('serieActivo', id); } catch (e) { S.series[id] = { serie: [], nota: 'No se pudo traer el historial: ' + e.message, error: true }; }
+  cargarSerie.en = '';
+  if (S.view === 'analisis' && S.an?.id === id) vAnalisis();
+}
+function analisisDetalle(el, A) {
+  const a = activoDe(A.id) || { id: A.id, nombre: A.id, clase: 'otro', moneda: 'USD' }, seg = (INV().seguimiento || []).find(s => s.activo === A.id), D = S.series?.[A.id];
+  let h = `<div class="row" style="margin-bottom:12px;align-items:center"><button class="btn sec" data-act="an-lista">← Lista</button><div style="flex:1"><b style="font-size:18px">${esc(A.id)}</b> <span class="mut">${esc(a.nombre && a.nombre !== a.id ? a.nombre : '')} · ${esc(NOM_CLASE[a.clase] || a.clase)}</span></div></div>`;
+  if (!D) { cargarSerie(A.id); el.innerHTML = h + '<div class="card"><p class="mut"><span class="spin"></span> Buscando el historial…</p></div>'; return; }
+  const usaSub = a.clase === 'cedear' && A.vista === 'sub' && D.sub?.serie?.length > 30;
+  const serie = usaSub ? D.sub.serie.map(([f, c]) => [f, c, c, c, c, 0]) : D.serie || [];
+  const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
+  if (serie.length < 2) { el.innerHTML = h + `<div class="card"><p class="mut">${esc(D.nota || 'No hay historial para este activo.')}</p>${segHtml(A.id, seg)}</div>`; return; }
+  const R = indicadores(serie), B = a.clase === 'cedear' ? brechaCedear(D.serie || [], D.sub, Number(a.ratio)) : null;
+  h += `<div class="grid2"><div><div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><div><div class="big num" style="font-size:26px">${mon} ${fmtP(R.ultimo.c)}</div>
+    <div class="small mut">${fechaNum(R.ultimo.fecha)} · día <span class="${clSigno(R.var.d)}">${pct1(R.var.d)}</span> · mes <span class="${clSigno(R.var.m)}">${pct1(R.var.m)}</span> · año <span class="${clSigno(R.var.a)}">${pct1(R.var.a)}</span></div></div></div>
+    ${a.clase === 'cedear' && D.sub?.serie?.length ? `<div class="chips" style="margin-top:10px">${[['sub', 'Acción en EE. UU. (US$)'], ['local', 'Cedear en pesos']].map(([k, n]) => `<button class="chip ${A.vista === k ? 'on' : ''}" data-act="an-op" data-k="vista" data-v="${k}">${n}</button>`).join('')}</div>` : ''}
+    <div class="chips" style="margin-top:8px">${RANGOS.map(([k]) => `<button class="chip ${A.rango === k ? 'on' : ''}" data-act="an-op" data-k="rango" data-v="${k}">${k}</button>`).join('')}
+      <button class="chip ${A.bb ? 'on' : ''}" data-act="an-op" data-k="bb" data-v="${A.bb ? '' : '1'}">Bandas</button>
+      ${[['rsi', 'RSI'], ['macd', 'MACD']].map(([k, n]) => `<button class="chip ${A.panel === k ? 'on' : ''}" data-act="an-op" data-k="panel" data-v="${k}">${n}</button>`).join('')}</div>
+    <div class="fig" id="fig-an" style="height:360px;margin-top:10px" role="img" aria-label="Gráfico de ${esc(A.id)}"><svg></svg></div>
+    <div class="small mut" style="margin-top:6px"><span style="color:var(--acc)">━</span> precio · <span style="color:var(--c-dis)">━</span> media 20 · <span style="color:var(--ink2)">┅</span> media 50 · <span style="color:var(--mut)">━</span> media 200${A.bb ? ' · bandas de Bollinger' : ''}${usaSub ? ' · sin volumen (la fuente de EE. UU. da solo el cierre)' : ''}</div></div>`;
+  const L = lecturaTecnica(R);
+  h += `<div class="card" style="margin-top:16px"><h2>Lectura de los indicadores</h2><ul class="small" style="margin:0;padding-left:18px;line-height:1.6">${L.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    <p class="small mut" style="margin:10px 0 0">Describe lo que muestran los indicadores con los nombres que usa el análisis técnico. No es una señal de compra o venta ni una predicción.</p></div></div><div>`;
+  const u = R.n - 1, fila = (n, v) => `<tr><td>${n}</td><td class="r num">${v}</td></tr>`;
+  h += `<div class="card"><h2>Indicadores<small>${esc(fechaNum(R.ultimo.fecha))}</small></h2><table class="tbl inv">
+    ${fila('Media de 20 / 50 / 200 ruedas', [R.s20[u], R.s50[u], R.s200[u]].map(fmtP).join(' / '))}
+    ${fila('RSI (14)', R.rsi[u] == null ? '—' : Math.round(R.rsi[u]))}
+    ${fila('MACD / señal', R.macd[u] == null ? '—' : fmtP(R.macd[u]) + ' / ' + fmtP(R.sig[u]))}
+    ${fila('Bandas de Bollinger', R.bu[u] == null ? '—' : fmtP(R.bl[u]) + ' a ' + fmtP(R.bu[u]))}
+    ${fila('Máximo de 52 semanas', fmtP(R.max52.v) + `<div class="small mut">${fechaNum(R.max52.f)}</div>`)}
+    ${fila('Mínimo de 52 semanas', fmtP(R.min52.v) + `<div class="small mut">${fechaNum(R.min52.f)}</div>`)}
+    ${fila('Caída desde el máximo', `<span class="${clSigno(R.caida)}">${pct1(R.caida)}</span>`)}
+    ${fila('Volatilidad anualizada', R.vol == null ? '—' : pct(R.vol))}
+    ${R.volRel != null ? fila('Volumen relativo (20 ruedas)', R.volRel.toFixed(1).replace('.', ',') + ' ×') : ''}</table></div>`;
+  if (a.clase === 'cedear') h += `<div class="card" style="margin-top:16px"><h2>Brecha del cedear</h2>${B ? `<table class="tbl inv">
+    ${fila('Cedear en pesos', '$ ' + fmtP(B.ced))}${fila('Acción en EE. UU.', 'US$ ' + fmtP(B.sub))}${fila('Ratio', cant(Number(a.ratio)) + ' cedears por acción')}
+    ${fila('Dólar implícito', ars(B.ccl))}${fila('Dólar MEP', ars(B.mep))}${fila('<b>Brecha</b>', `<b>${pct1(B.brecha)}</b>`)}</table>
+    <p class="small mut" style="margin:8px 0 0">Al ${fechaNum(B.f)}. Positiva: el cedear cuesta más que comprar la acción con dólares MEP; negativa, menos.</p>`
+    : `<p class="small mut" style="margin-top:0">${Number(a.ratio) > 0 ? 'Falta el historial de la acción en EE. UU.' + (D.nota ? ' (' + esc(D.nota) + ')' : '') : 'Cargá el ratio del cedear (cuántos cedears equivalen a una acción; lo publica BYMA) para ver la brecha.'}</p>`}
+    <button class="btn sec full" style="margin-top:8px" data-act="inv-activo" data-id="${esc(A.id)}">Editar ratio y subyacente</button></div>`;
+  h += segHtml(A.id, seg) + '</div></div>';
+  el.innerHTML = h;
+  dibujarAnalisis(R, A);
+}
+function segHtml(id, seg) {
+  return `<div class="card" style="margin-top:16px"><h2>Seguimiento</h2>${seg ? `<p class="small" style="margin-top:0">${seg.horizonte ? esc((HORIZONTES.find(h => h[0] === seg.horizonte) || ['', ''])[1]) + ' · ' : ''}desde el ${esc(fechaNum(seg.desde))}${seg.motivo ? '<br>Motivo: ' + esc(seg.motivo) : ''}${seg.nota ? '<br>' + esc(seg.nota) : ''}</p>
+    <div class="row"><button class="btn sec" data-act="an-seg" data-id="${esc(id)}">Editar</button><button class="btn sec" data-act="an-quitar" data-id="${esc(id)}">Quitar de la lista</button></div>`
+    : `<p class="small mut" style="margin-top:0">${'Está en la lista porque es parte de la cartera.'}</p><button class="btn sec full" data-act="an-seg" data-id="${esc(id)}">Anotar motivo y horizonte</button>`}</div>`;
+}
+/** Gráfico en SVG: precio con medias (y bandas), volumen abajo del precio y un panel de RSI o MACD. */
+function dibujarAnalisis(R, A) {
+  const s = $('#fig-an svg'); if (!s) return;
+  const dias = (RANGOS.find(r => r[0] === A.rango) || RANGOS[2])[1], i0 = Math.max(0, idxHasta(R.F, restarDias(R.ultimo.fecha, dias)) + 1), n = R.n - i0;
+  const draw = () => {
+    const W = s.clientWidth, Hh = s.clientHeight; if (!W || n < 2) return;
+    const pl = W < 520 ? 44 : 60, pr = 6, pt = 8, h1 = Math.round((Hh - 24) * 0.68), g2 = 14, h2 = Hh - 24 - h1 - g2, x = i => pl + (i - i0) * (W - pl - pr) / (n - 1);
+    const vis = k => R[k].slice(i0).filter(v => v != null);
+    const vals = vis('C').concat(vis('s20'), vis('s50'), vis('s200'), A.bb ? vis('bu').concat(vis('bl')) : []);
+    let mn = Math.min(...vals), mx = Math.max(...vals); const pad0 = (mx - mn) * 0.06 || mx * 0.05 || 1; mn -= pad0; mx += pad0;
+    const y = v => pt + h1 * (1 - (v - mn) / (mx - mn));
+    const linea = (k, col, w, dash) => { let d = '', on = false; for (let i = i0; i < R.n; i++) { const v = R[k][i]; if (v == null) { on = false; continue; } d += (on ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(v).toFixed(1); on = true; } return d ? `<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}"${dash ? ' stroke-dasharray="4 3"' : ''}/>` : ''; };
+    let g = '';
+    for (let k = 0; k <= 4; k++) { const v = mn + (mx - mn) * k / 4; g += `<line x1="${pl}" x2="${W - pr}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line2)"/><text x="${pl - 6}" y="${y(v) + 4}" text-anchor="end" font-size="10" fill="var(--mut)">${esc(fmtP(v))}</text>`; }
+    const vm = Math.max(...R.V.slice(i0));
+    if (vm > 0) { const bw = Math.max(1, (W - pl - pr) / n - 1); for (let i = i0; i < R.n; i++) if (R.V[i]) { const hv = R.V[i] / vm * h1 * 0.22; g += `<rect x="${(x(i) - bw / 2).toFixed(1)}" y="${(pt + h1 - hv).toFixed(1)}" width="${bw.toFixed(1)}" height="${hv.toFixed(1)}" fill="var(--c-gas)" opacity=".55"/>`; } }
+    if (A.bb) { let d = ''; for (let i = i0; i < R.n; i++) if (R.bu[i] != null) d += (d ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(R.bu[i]).toFixed(1); for (let i = R.n - 1; i >= i0; i--) if (R.bl[i] != null) d += 'L' + x(i).toFixed(1) + ',' + y(R.bl[i]).toFixed(1); if (d) g += `<path d="${d}Z" fill="var(--acc-soft)" stroke="none"/>`; }
+    g += linea('s200', 'var(--mut)', 1.5) + linea('s50', 'var(--ink2)', 1.2, true) + linea('s20', 'var(--c-dis)', 1.2) + linea('C', 'var(--acc)', 1.8);
+    // Panel inferior
+    const t2 = pt + h1 + g2;
+    if (A.panel === 'macd') {
+      const mv = [...vis('macd'), ...vis('sig'), ...vis('hist')], am = Math.max(1e-9, ...mv.map(Math.abs)), y2 = v => t2 + h2 / 2 - v / am * h2 / 2;
+      g += `<line x1="${pl}" x2="${W - pr}" y1="${y2(0)}" y2="${y2(0)}" stroke="var(--line)"/>`;
+      const bw = Math.max(1, (W - pl - pr) / n - 1);
+      for (let i = i0; i < R.n; i++) if (R.hist[i] != null) g += `<rect x="${(x(i) - bw / 2).toFixed(1)}" y="${Math.min(y2(0), y2(R.hist[i])).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.abs(y2(R.hist[i]) - y2(0)).toFixed(1)}" fill="${R.hist[i] >= 0 ? 'var(--pos)' : 'var(--neg)'}" opacity=".45"/>`;
+      const l2 = (k, col) => { let d = '', on = false; for (let i = i0; i < R.n; i++) { const v = R[k][i]; if (v == null) { on = false; continue; } d += (on ? 'L' : 'M') + x(i).toFixed(1) + ',' + y2(v).toFixed(1); on = true; } return `<path d="${d}" fill="none" stroke="${col}" stroke-width="1.3"/>`; };
+      g += l2('macd', 'var(--acc)') + l2('sig', 'var(--mut)') + `<text x="${pl - 6}" y="${t2 + 10}" text-anchor="end" font-size="10" fill="var(--mut)">MACD</text>`;
+    } else {
+      const y2 = v => t2 + h2 * (1 - v / 100);
+      for (const v of [30, 70]) g += `<line x1="${pl}" x2="${W - pr}" y1="${y2(v)}" y2="${y2(v)}" stroke="var(--line)" stroke-dasharray="3 3"/><text x="${pl - 6}" y="${y2(v) + 4}" text-anchor="end" font-size="10" fill="var(--mut)">${v}</text>`;
+      let d = '', on = false; for (let i = i0; i < R.n; i++) { const v = R.rsi[i]; if (v == null) { on = false; continue; } d += (on ? 'L' : 'M') + x(i).toFixed(1) + ',' + y2(v).toFixed(1); on = true; }
+      g += `<path d="${d}" fill="none" stroke="var(--acc)" stroke-width="1.3"/><text x="${pl - 6}" y="${t2 + 10}" text-anchor="end" font-size="10" fill="var(--mut)">RSI</text>`;
+    }
+    for (let k = 0; k < 4; k++) { const i = i0 + Math.round((n - 1) * (k + 0.5) / 4), f = R.F[i]; g += `<text x="${x(i)}" y="${Hh - 6}" text-anchor="middle" font-size="10" fill="var(--mut)">${esc(dias > 366 ? f.slice(5, 7) + '/' + f.slice(2, 4) : ddmm(f))}</text>`; }
+    s.innerHTML = g;
+  };
+  if (window.__roAn) window.__roAn.disconnect();
+  window.__roAn = new ResizeObserver(draw); window.__roAn.observe(s); draw();
+}
+/* Formulario de seguimiento (en la hoja de abajo). */
+function abrirSeg(id) {
+  const s = (INV().seguimiento || []).find(x => x.activo === id);
+  S.fi = { k: 'seg', activo: id || '', horizonte: s?.horizonte || '', motivo: s?.motivo || '', nota: s?.nota || '', desde: s?.desde || '', existe: !!id };
+  fiRender(); abrirSheet();
+}
+function segFormHtml(f) {
+  const id = idAct(f.activo), a = activoDe(id), nuevo = id && !a && !EFECTIVO[id];
+  if (nuevo && (!f.nuevo || f.nuevo.id !== id)) f.nuevo = activoSugerido(id, claseSugerida(id));
+  return `<div class="hd"><h2>${f.existe ? 'Seguimiento de ' + esc(f.activo) : 'Sumar un activo para mirar'}</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>
+    ${f.existe ? '' : `<label class="f" for="fi-activo">Activo</label><input id="fi-activo" type="text" list="fi-acts" value="${esc(f.activo)}" placeholder="Ticker: AAPL, GGAL, AL30D, BTC" data-on="fi-activo" autocapitalize="characters">
+      <datalist id="fi-acts">${INV().activos.map(x => `<option value="${esc(x.id)}">`).join('')}</datalist>`}
+    ${nuevo ? campoActivoNuevo(f.nuevo) : ''}
+    <label class="f" for="sg-h">Horizonte</label><select id="sg-h"><option value="">Sin definir</option>${optsDe(HORIZONTES, f.horizonte)}</select>
+    <label class="f" for="sg-m">Motivo (opcional)</label><input id="sg-m" type="text" value="${esc(f.motivo)}" placeholder="Por qué lo mirás">
+    <label class="f" for="sg-n">Nota (opcional)</label><input id="sg-n" type="text" value="${esc(f.nota)}">
+    <div class="row" style="margin-top:18px"><button class="btn" data-act="fi-guardar">Guardar</button></div>`;
 }
 
 /* ───────── Vista: Ajustes ───────── */
@@ -2111,6 +2360,14 @@ const ACT = {
   'inv-op-ed': b => { const o = INV().ops.find(x => x.id === b.dataset.id); if (o) abrirOp(o.cuenta, o); },
   'inv-saldos': b => abrirSaldos(b.dataset.c),
   'inv-activo': b => abrirActivo(b.dataset.id),
+  'an-ver': b => { S.an = Object.assign(S.an || { rango: '1A', panel: 'rsi', vista: 'sub', bb: false }, { id: b.dataset.id }); vAnalisis(); scrollTo(0, 0); },
+  'an-lista': () => { S.an.id = ''; vAnalisis(); },
+  'an-op': b => { S.an[b.dataset.k] = b.dataset.k === 'bb' ? !!b.dataset.v : b.dataset.v; vAnalisis(); },
+  'an-seg': b => abrirSeg(b.dataset.id),
+  'an-quitar': b => {
+    if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Sí, quitar'; b.classList.add('dan'); return; }
+    encolar('saveSeguimiento', [[{ activo: b.dataset.id, quitado: true }]], { msg: b.dataset.id + ' salió de la lista' });
+  },
   'fi-tipo': b => { leerFi(); S.fi.tipo = b.dataset.v; fiRender(); },
   'fi-fila': () => { leerFi(); S.fi.filas.push({ activo: '', cantidad: '' }); fiRender(); },
   'fi-guardar': () => guardarFi(),
@@ -2391,5 +2648,5 @@ if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn });
 }
