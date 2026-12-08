@@ -2,7 +2,7 @@
    Datos: Google Sheet vía Apps Script (ver backend/Code.gs). Este archivo no contiene datos. */
 'use strict';
 {
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -422,6 +422,12 @@ const AUTO = 'Detectar automáticamente';
 const NO_IMPORTA = { pago: 'Pago de la tarjeta: no se importa', ajuste: 'Movimiento interno: no se importa' };
 const importable = x => !NO_IMPORTA[x.clase];
 const SUELDO = 'Sueldo Neto';
+const mesSig = () => Object.assign({ desde: 25, comercios: [] }, cfg().mesSiguiente);
+const palabras = t => normTxt(t).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+/** ¿La descripción menciona alguno de los comercios? (todas las palabras de la clave, como palabras enteras) */
+const deComercio = (desc, comercios) => { const w = palabras(desc); return comercios.some(c => { const k = palabras(c); return k.length && k.every(p => w.includes(p)); }); };
+/** Sueldos y débitos de fin de mes que cuentan para el mes siguiente. */
+const correMesSiguiente = (tipo, sub, desc, cuota, fecha) => { const ms = mesSig(); return !cuota && Number(fecha.slice(8, 10)) >= ms.desde && ((tipo === 'ingreso' && sub === SUELDO) || (tipo === 'gasto' && deComercio(desc, ms.comercios))); };
 const ddmm = f => f.slice(8, 10) + '/' + f.slice(5, 7);
 const usd2 = n => (n < 0 ? '−' : '') + 'US$ ' + Math.abs(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** Control del resumen, en cada moneda por separado: saldo anterior + cargos − créditos = total a pagar. */
@@ -481,7 +487,7 @@ function vImportar() {
         ${ctl ? `<div><b class="num">${totTxt}</b><span>total a pagar</span></div><div><b class="${ctl.ok ? 'ok' : 'ko'}">${ctl.ok ? '✓ cierra' : esc(ctl.txt)}</b><span>${ctl.ok ? 'control del resumen' : 'no cierra: revisar'}</span></div>` : ''}</div>
         ${acl ? `<div class="alert ${ctl && !ctl.ok ? '' : 'info'}" style="margin:0 0 12px"><div>${esc(acl)}</div></div>` : ctl && !ctl.ok ? '<div class="alert" style="margin:0 0 12px"><div>Lo leído no coincide con el total a pagar. Compará con el PDF: puede faltar o sobrar un renglón.</div></div>' : ''}
         <div>${g.items.map((x, i) => `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-g="${gi}" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
-          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · cobrado el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${x.flag ? `<span class="tag ${/^ya cargado/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
+          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(x.fecha.slice(8) + '/' + x.fecha.slice(5, 7))}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · ' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${x.flag ? `<span class="tag ${/^ya cargado/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
           <div class="r num"><b>${x.tipo === 'ingreso' ? '+' : x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
           ${NO_IMPORTA[x.clase] ? `<div class="sel mut small">${NO_IMPORTA[x.clase]}</div>` : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
             <select data-on="imp-sub" data-g="${gi}" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>`).join('')}</div></div>`;
@@ -534,9 +540,9 @@ function armarItems(g) {
     const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
     if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? 'Otros Ingresos' : 'Servicios e Impuestos'; sub = ''; }
     if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
-    // Los sueldos que se cobran desde el día 25 cuentan para el mes siguiente (son la plata con la que se vive ese mes).
+    // Sueldos y débitos de fin de mes (Ajustes → Fin de mes) cuentan para el mes siguiente: son la plata o el gasto de ese mes.
     let cobrado = '', quienIt = quien;
-    if (tipo === 'ingreso' && sub === SUELDO && Number(fecha.slice(8, 10)) >= 25) { cobrado = fecha; fecha = ymAdd(fecha.slice(0, 7), 1) + '-01'; }
+    if (correMesSiguiente(tipo, sub, x.descripcion, cuota, fecha)) { cobrado = fecha; fecha = ymAdd(fecha.slice(0, 7), 1) + '-01'; }
     if (tipo === 'ingreso' && sub === SUELDO) {
       // En una misma cuenta pueden entrar los sueldos de los dos: la persona sale del fijo con el monto más parecido.
       const f = S.d.fijos.filter(f => f.tipo === 'ingreso' && f.subcategoria === SUELDO).sort((a, b) => Math.abs(a.monto - ars) - Math.abs(b.monto - ars))[0];
@@ -608,7 +614,7 @@ async function impGuardar() {
   const lista = [], reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
   const cuotasFut = [];
   for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && importable(x))) {
-    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.cobrado ? ' (cobrado el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '' };
+    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.cobrado ? ' (' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + g.tarjeta, revisar: '' };
     lista.push(m);
     if (I.futuras && x.cuota) cuotasFut.push(m);
     const key = normTxt(x.descripcion).replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
@@ -720,6 +726,13 @@ function vPatrimonio() {
 const TAREAS_IA = [['carga', 'Carga rápida (voz o texto)'], ['resumenes', 'Lectura de resúmenes'], ['analisis', 'Análisis del mes']];
 const MODELOS_IA = [['claude-haiku-5-5', 'Haiku 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-opus-5-5', 'Opus 5.5']];
 const ESFUERZOS_IA = [['low', 'Bajo'], ['medium', 'Medio'], ['high', 'Alto']];
+function finDeMesCard() {
+  const ms = mesSig();
+  return `<div class="card"><h2>Fin de mes</h2><p class="small mut" style="margin-top:0">Los sueldos y los débitos de estos comercios que se cobran a fin de mes cuentan para el mes siguiente: al importar un resumen o un extracto pasan solos al día 1.</p>
+    <label class="f" for="fm-desde">Desde el día</label><input id="fm-desde" type="number" min="15" max="31" value="${esc(ms.desde)}" style="max-width:120px">
+    <label class="f" for="fm-com">Comercios (separados por coma)</label><input id="fm-com" type="text" value="${esc(ms.comercios.join(', '))}">
+    <button class="btn full" style="margin-top:12px" data-act="fm-guardar">Guardar</button></div>`;
+}
 function iaCard() {
   const md = cfg().modelos || {};
   const sel = (lista, v, attr, t) => `<select ${attr}="${t}" aria-label="${attr === 'data-ia-m' ? 'Modelo' : 'Esfuerzo'}">${lista.map(([k, n]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
@@ -742,6 +755,7 @@ function vAjustes() {
       <input type="text" inputmode="decimal" data-fijo="${i}" data-k="monto" value="${esc(montoTxt(f.monto))}"><button class="ibtn" data-act="fijo-del" data-i="${i}" aria-label="Quitar">✕</button></div>`).join('')}
     <div class="row" style="margin-top:12px"><button class="btn" data-act="fijos-guardar">Guardar fijos</button><button class="btn sec" data-act="fijo-nuevo">Agregar desde un formulario</button></div></div>
   ${mediosCard()}
+  ${finDeMesCard()}
   ${iaCard()}
   <div class="card"><h2>Listas</h2>
     <label class="f">Etiquetas “para” (separadas por coma)</label><input type="text" id="aj-et" value="${esc(c.etiquetas.join(', '))}">
@@ -881,6 +895,11 @@ const ACT = {
       S.view = p ? 'mes' : 'ajustes'; render(); toast(p ? '¡Conectado, ' + p + '!' : 'Conectado. Elegí quién sos en “Este celular”');
     }
     catch (e) { $('#su-msg').textContent = 'No se pudo conectar: ' + e.message; }
+  },
+  'fm-guardar': () => {
+    const ms = { desde: Math.min(31, Math.max(15, Number($('#fm-desde').value) || 25)), comercios: $('#fm-com').value.split(',').map(x => x.trim().toLowerCase()).filter(Boolean) };
+    cfg().mesSiguiente = ms; store.set('data', S.d);
+    api('saveConfig', 'mesSiguiente', ms).then(() => toast('Guardado'), e => toast(e.message));
   },
   'ia-guardar': () => {
     const md = Object.assign({}, cfg().modelos);

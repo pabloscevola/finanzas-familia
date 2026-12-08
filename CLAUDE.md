@@ -40,7 +40,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
 - **Mes:** presupuesto por categoría con semáforo, fijos para confirmar, lista de cierre, ítems para revisar y análisis con Claude.
 - **Año:** gráfico de ingresos contra gastos, ahorro acumulado y tabla por categoría. Los promedios usan solo meses cerrados que no estén excluidos.
 - **Patrimonio:** saldos por cuenta al cierre de cada mes, patrimonio neto en US$ MEP y avance del fondo de emergencia (meta en `Config.metas`).
-- **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas, modelo de Claude por tarea y exportación a CSV.
+- **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas, fin de mes (sueldos y débitos de ciertos comercios cobrados desde el día 25 cuentan para el mes siguiente, en `Config.mesSiguiente`), modelo de Claude por tarea y exportación a CSV.
 
 ## Próximas etapas
 
