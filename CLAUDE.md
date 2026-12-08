@@ -14,7 +14,7 @@ privado/         NO está en git (.gitignore). Servidor, datos y notas personale
   herramientas/  Vista previa con datos reales y prueba del servidor sin Google.
 ```
 
-- **Base de datos:** una Google Sheet con estas pestañas: Movimientos, Meses, Fijos, Patrimonio, PatrimonioValores, Cotizaciones, Config, Resumenes, InvCuentas, Activos, Operaciones, Saldos, Precios y Seguimiento. La planilla nunca se usa como interfaz.
+- **Base de datos:** una Google Sheet con estas pestañas: Movimientos, Meses, Fijos, Patrimonio, PatrimonioValores, Cotizaciones, Config, Resumenes, InvCuentas, Activos, Operaciones, Saldos, Precios, Seguimiento y Diario. La planilla nunca se usa como interfaz.
 - **Servidor:** una app web de Apps Script que responde JSON por `doPost`. Recibe `{token, accion, args, persona}`, y la app manda el body como `text/plain` para evitar el preflight de CORS. Las acciones están en `ACCIONES` dentro de Code.gs.
 - **Claude:** el servidor llama a la API de Anthropic con `UrlFetchApp`, usando la clave guardada en la propiedad `ANTHROPIC_API_KEY`. Lo hace en `iaInterpretar` (texto o voz → movimientos), `iaLeerResumen` (PDF o imagen de un resumen → renglones) e `iaAnalizar` (análisis del mes). El modelo y el esfuerzo de cada tarea (carga, resúmenes, análisis y, para la Etapa 2, inversiones) se guardan en `Config.modelos`, se editan en Ajustes y tienen valores por defecto en `MODELOS_DEF`.
 - **Dólar:** sale de dolarapi.com, con caché de 1 h y una copia diaria en la pestaña Cotizaciones.
@@ -65,6 +65,10 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - cronogramas de los soberanos en dólares del canje 2020 (`BONOS_SOB`) y condiciones a mano para ON y letras (`Config.bonos`);
   - TIR, duration modificada, paridad, valor técnico y flujo de pagos (30/360, precio limpio);
   - aviso en Inversiones de los pagos de la cartera en los próximos 15 días.
+- **Alertas y diario (Etapa 2b, fase A4):**
+  - alertas con reglas que define la persona (`Config.reglasInv`): precio, variación, caída desde el máximo, RSI, medias y TIR; se evalúan en la app;
+  - diario de posiciones (pestaña Diario): tesis, stop, objetivo y revisión;
+  - métricas en US$ (aciertos, relación ganancia/pérdida, factor, R) y comparación con el S&P 500 (`SERIES_REF`).
 - **Revisión de mitad de mes:** desde el día 16, la primera app que abre pide `analisisQuincena` y el texto queda en `Config.analisisAuto`.
 - **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas, fin de mes (sueldos y débitos de ciertos comercios cobrados desde el día 25 cuentan para el mes siguiente, en `Config.mesSiguiente`), modelo de Claude por tarea y exportación a CSV.
 
