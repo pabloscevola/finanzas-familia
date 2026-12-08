@@ -65,6 +65,10 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - cronogramas de los soberanos en dólares del canje 2020 (`BONOS_SOB`) y condiciones a mano para ON y letras (`Config.bonos`);
   - TIR, duration modificada, paridad, valor técnico y flujo de pagos (30/360, precio limpio);
   - aviso en Inversiones de los pagos de la cartera en los próximos 15 días.
+- **Balances (Etapa 2b, fase A3):**
+  - en los cedears, `fundamentales` trae de la SEC (EDGAR, XBRL) los 10-K y 10-Q de la empresa de EE. UU.: últimos doce meses, último balance y diez ejercicios;
+  - la app calcula los múltiplos con el precio del día, sin decir si está caro o barato;
+  - la SEC se consulta con el mail de la cuenta de Google en el User-Agent, tomado en el momento y nunca escrito en un archivo.
 - **Alertas y diario (Etapa 2b, fase A4):**
   - alertas con reglas que define la persona (`Config.reglasInv`): precio, variación, caída desde el máximo, RSI, medias y TIR; se evalúan en la app;
   - diario de posiciones (pestaña Diario): tesis, stop, objetivo y revisión;
