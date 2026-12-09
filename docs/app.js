@@ -6,14 +6,18 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.33.0';
+const VERSION = '1.34.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const NF = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 0 });
-const ars = n => (n < 0 ? '−$ ' : '$ ') + NF.format(Math.abs(Math.round(n || 0)));
-const usd = n => 'US$ ' + NF.format(Math.round(n || 0));
-const corto = n => { const a = Math.abs(n); const s = n < 0 ? '−' : ''; return a >= 1e6 ? s + (a / 1e6).toFixed(a >= 1e7 ? 1 : 2).replace('.', ',') + ' M' : a >= 1e3 ? s + Math.round(a / 1e3) + ' mil' : s + Math.round(a); };
+/** Importes ocultos (el ojo de arriba, como en las apps de los bancos): los formateadores devuelven "••••". Se guarda en el celular. */
+let OCULTO = false;
+const TAPA = '••••';
+const ars = n => OCULTO ? '$ ' + TAPA : (n < 0 ? '−$ ' : '$ ') + NF.format(Math.abs(Math.round(n || 0)));
+const usd = n => OCULTO ? 'US$ ' + TAPA : 'US$ ' + NF.format(Math.round(n || 0));
+const cortoV = n => { const a = Math.abs(n); const s = n < 0 ? '−' : ''; return a >= 1e6 ? s + (a / 1e6).toFixed(a >= 1e7 ? 1 : 2).replace('.', ',') + ' M' : a >= 1e3 ? s + Math.round(a / 1e3) + ' mil' : s + Math.round(a); };
+const corto = n => OCULTO ? TAPA : cortoV(n);
 const pct = x => x == null || !isFinite(x) ? '—' : Math.round(x * 100) + '%';
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const pad = n => String(n).padStart(2, '0');
@@ -41,6 +45,18 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('ff.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('ff.' + k, JSON.stringify(v)); } catch (e) {} }
 };
+OCULTO = !!(store.get('ocultarSiempre', false) || store.get('ocultar', false));
+/** Montos dentro de un texto (los de Claude) cuando los importes están ocultos; los porcentajes quedan. */
+const tapar = t => !OCULTO ? t : String(t || '')
+  .replace(/(US\$|u\$s|\$)\s?[−-]?\d[\d.,]*(\s?(mil millones|millones|mil M|mil|M)\b)?/gi, (m, c) => c + ' ' + TAPA)
+  .replace(/[−-]?\b\d[\d.,]*\s?(mil millones|millones|mil M|mil|M)\b/g, TAPA);
+const OJO_SVG = ['<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.6 3.5M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>'];
+function ojoPintar() {
+  try { document.body.classList.toggle('oculto', OCULTO); } catch (e) { /* pruebas */ }
+  const b = $('#ojo'); if (!b) return;
+  b.innerHTML = OJO_SVG[OCULTO ? 1 : 0]; b.setAttribute('aria-pressed', String(OCULTO)); b.setAttribute('aria-label', OCULTO ? 'Mostrar importes' : 'Ocultar importes'); b.title = OCULTO ? 'Mostrar importes' : 'Ocultar importes';
+}
 
 /* ───────── Estado ───────── */
 const S = {
@@ -256,6 +272,7 @@ function render() {
   $('#cargando').classList.add('hide');
   $('#top').classList.remove('hide'); $('#nav').classList.remove('hide');
   $('#mes-lbl').textContent = ymNom(S.ym);
+  ojoPintar();
   $('#ttl').textContent = TITULOS[S.view] || 'Finanzas'; document.title = (TITULOS[S.view] ? TITULOS[S.view] + ' · ' : '') + 'Finanzas Familia';
   $('#mpick').classList.toggle('hide', ['ajustes', 'analisis'].includes(S.view));
   $('#lnk-db').href = S.d.dbUrl || '#';
@@ -437,8 +454,8 @@ function presupuesto(ym, comp, ritmo) {
 /** Análisis con Claude del mes: la revisión de mitad de mes y el análisis a pedido. En la computadora, plegado salvo que haya algo nuevo. */
 function claudeMesCard(ym, aq, aqNuevo) {
   const h = `<div class="card"><h2>Análisis con Claude</h2>
-    ${aq ? `<div class="small mut" style="margin-bottom:6px">Revisión de mitad de mes · ${esc(fechaNum(fechaLocal(aq.fecha)))}${aqNuevo ? ' <span class="tag">nuevo</span>' : ''}</div><div class="claude">${esc(aq.texto)}</div><hr class="sep">` : ''}
-    ${S.d.iaLista ? `<div class="claude" id="ia-txt">${esc(S.analisis[ym] || 'Un resumen de cómo viene el mes, qué se desvía y qué conviene hacer.')}</div>
+    ${aq ? `<div class="small mut" style="margin-bottom:6px">Revisión de mitad de mes · ${esc(fechaNum(fechaLocal(aq.fecha)))}${aqNuevo ? ' <span class="tag">nuevo</span>' : ''}</div><div class="claude">${esc(tapar(aq.texto))}</div><hr class="sep">` : ''}
+    ${S.d.iaLista ? `<div class="claude" id="ia-txt">${esc(tapar(S.analisis[ym]) || 'Un resumen de cómo viene el mes, qué se desvía y qué conviene hacer.')}</div>
     <button class="btn sec full" style="margin-top:12px" data-act="analizar">${S.analisis[ym] ? 'Volver a analizar' : 'Analizar el mes'}</button>`
       : '<p class="mut small">Para activarlo, agreguen la clave de la API de Claude en el script (ver la guía).</p>'}
   </div>`;
@@ -772,7 +789,7 @@ const deComercio = (desc, comercios) => { const w = palabras(desc); return comer
 /** Sueldos y débitos de fin de mes que cuentan para el mes siguiente. */
 const correMesSiguiente = (tipo, sub, desc, cuota, fecha) => { const ms = mesSig(); return !cuota && Number(fecha.slice(8, 10)) >= ms.desde && ((tipo === 'ingreso' && sub === rol('subSueldo')) || (tipo === 'gasto' && deComercio(desc, ms.comercios))); };
 const ddmm = f => f.slice(8, 10) + '/' + f.slice(5, 7);
-const usd2 = n => (n < 0 ? '−' : '') + 'US$ ' + Math.abs(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const usd2 = n => OCULTO ? 'US$ ' + TAPA : (n < 0 ? '−' : '') + 'US$ ' + Math.abs(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** Control del resumen, en cada moneda por separado: saldo anterior + cargos − créditos = total a pagar. */
 function controlResumen(g) {
   const r = g.meta;
@@ -1023,7 +1040,7 @@ function detectarRepetidos() {
       for (let j = desde; j < cand.length && !hallado; j++) if (suma + cand[j].monto <= it.ars + 2) { sel.push(cand[j]); buscar(j + 1, suma + cand[j].monto, sel); sel.pop(); }
     };
     buscar(0, 0, []);
-    if (hallado) { hallado.forEach(m => usados.add(m.id)); it.flag = 'ya cargado desglosado en ' + hallado.length + ': ' + hallado.map(m => (m.nota || m.subcategoria) + ' ' + corto(m.monto)).join(' + '); it.ok = false; }
+    if (hallado) { hallado.forEach(m => usados.add(m.id)); it.flag = 'ya cargado desglosado en ' + hallado.length + ': ' + hallado.map(m => (m.nota || m.subcategoria) + ' ' + cortoV(m.monto)).join(' + '); it.ok = false; }
   }
   for (const it of todos) if (!it.flag && cerrado(it.fecha.slice(0, 7))) it.flag = 'cae en un mes cerrado';
 }
@@ -1927,7 +1944,7 @@ function resumenInv(ym) {
 function diagCard(ym) {
   const D = cfg().diagnosticoInv;
   let h = `<div class="card" style="margin-top:16px"><h2>Diagnóstico con Claude${D?.texto ? `<small>${esc(ymNom(D.ym || ym).toLowerCase())} · ${esc(ddmm(fechaLocal(D.fecha)))}</small>` : ''}</h2>`;
-  if (D?.texto) h += `<div class="claude">${esc(D.texto)}</div>`;
+  if (D?.texto) h += `<div class="claude">${esc(tapar(D.texto))}</div>`;
   else h += `<p class="small mut" style="margin-top:0">Claude describe la composición, los riesgos, el resultado y las metas. No recomienda comprar ni vender.</p>`;
   return h + (S.d.iaLista ? `<button class="btn sec full" style="margin-top:10px" data-act="inv-diag" data-ym="${esc(ym)}">${D?.texto ? 'Pedir uno nuevo' : 'Pedir diagnóstico'}</button>` : '') + '</div>';
 }
@@ -3245,7 +3262,8 @@ function vAjustes() {
   const c = cfg(), tc = S.d.tc;
   const A = [];
   A.push(['celular', `<div class="card"><h2>Este celular</h2><label class="f">¿Quién usa este celular?</label><div class="chips">${c.personas.map(p => `<button class="chip ${S.conf?.persona === p ? 'on' : ''}" data-act="soy" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>
-    <p class="small mut">Se usa como “quién” por defecto al cargar.</p><button class="btn sec" data-act="setup">Cambiar conexión</button>
+    <p class="small mut">Se usa como “quién” por defecto al cargar.</p>
+    <div class="chk"><input type="checkbox" id="aj-ocul" data-on="ocultar-siempre" ${store.get('ocultarSiempre', false) ? 'checked' : ''}><label for="aj-ocul">Abrir siempre con los importes ocultos<span class="hint">Se ven tocando el ojo de arriba; la próxima vez que abras la app, vuelven a estar ocultos.</span></label></div><button class="btn sec" data-act="setup">Cambiar conexión</button>
     ${S.d.dbUrl ? ` <a class="btn sec" href="${esc(S.d.dbUrl)}" target="_blank" rel="noopener" style="text-decoration:none">Abrir la base de datos</a>` : ''}</div>`]);
   A.push(['avisos', pushCard()]);
   A.push(['dolar', `<div class="card"><h2>Dólar</h2>${tc ? `<table class="tbl">${[['MEP', tc.mep], ['Oficial', tc.oficial], ['Tarjeta', tc.tarjeta], ['Blue', tc.blue], ['CCL', tc.ccl]].map(([n, v]) => `<tr><td>${n}</td><td class="r num">${ars(v)}</td></tr>`).join('')}</table><p class="small mut">Fuente: ${esc(tc.fuente)} · se actualiza solo. Cada mes guarda el MEP de su último día.</p>` : '<p class="mut">Sin cotización disponible ahora.</p>'}</div>
@@ -3456,6 +3474,7 @@ async function quincenaAuto(f = hoy()) {
   } catch (e) { reintentar(600000); }
 }
 const ACT = {
+  'ojo': () => { OCULTO = !OCULTO; store.set('ocultar', OCULTO); render(); },
   'esc-pre': b => { Object.assign(escP(), ESC_PRE[Number(b.dataset.i)][1]); store.set('esc', S.esc); vAnio(); },
   'fi-ratio': b => { leerFi(); const n = S.fi?.k === 'activo' ? S.fi : S.fi?.nuevo; if (!n) return; n.ratio = Number(b.dataset.r); if (b.dataset.o) n.subyacente = b.dataset.o; fiRender(); },
   'ir': b => { if (b.dataset.v === 'ajustes') { S.ed = null; S.edCats = null; S.edPres = null; } S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
@@ -3794,6 +3813,7 @@ document.addEventListener('click', e => {
   ACT[b.dataset.act]?.(b, e);
 });
 const ON = {
+  'ocultar-siempre': el => { store.set('ocultarSiempre', el.checked); if (el.checked) { OCULTO = true; store.set('ocultar', true); } render(); },
   esc: el => { const P = escP(), k = el.dataset.k; if (k === 'gastos') P.gastos = el.value; else { const v = parseCant(String(el.value).replace('%', '').trim() || '0'); if (isFinite(v)) P[k] = v; } store.set('esc', P); vAnio(); },
   'f': el => { S.filtro[el.dataset.k] = el.value; clearTimeout(ON.t); ON.t = setTimeout(() => { const pos = el.selectionStart; vMovs(); const n = $(`[data-on="f"][data-k="${el.dataset.k}"]`); if (n && el.dataset.k === 'q') { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} } }, el.tagName === 'INPUT' ? 250 : 0); },
   'f-monto': () => { const prev = S.f.cuotas; leerForm(); if (prev > 1) formRender(); },
@@ -3834,7 +3854,7 @@ const ON = {
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
   'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'ocultar-siempre', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && (S.f || S.fi)) { cerrarSheet(); return; }
@@ -3893,5 +3913,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }
