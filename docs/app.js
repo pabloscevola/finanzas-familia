@@ -6,7 +6,7 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.28.0';
+const VERSION = '1.29.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1631,6 +1631,7 @@ function vInversiones() {
   const viejos = K.esHoy ? [...new Set(K.filas.flatMap(x => x.v ? x.v.items.filter(i => i.pr && !EFECTIVO[i.id] && (new Date(fecha) - new Date(i.pr[0])) / 864e5 > 4).map(i => i.id) : []))] : [];
   const faltan = K.filas.filter(x => x.c.modo === 'saldos' && !ymSaldo(x.c, ym, true)).map(x => x.c.nombre);
   const masViejo = K.filas.reduce((m, x) => x.v && x.v.precioMasViejo && (!m || x.v.precioMasViejo < m) ? x.v.precioMasViejo : m, '');
+  if (esPC()) { el.innerHTML = inversionesPC(ym, K, { hay, sinPrecio, viejos, faltan, masViejo, d }); return; }
   let h = `<div class="grid2"><div><div class="hero"><span class="est${hay && !sinPrecio.length ? ' ok' : ' open'}">${K.esHoy ? 'Hoy, ' + fechaNum(fecha) : 'Cierre al ' + fechaNum(fecha)}</span><div class="lbl0">Inversiones</div>
     <div class="big num">${hay ? usd(K.tot) : '—'}</div><div class="lbl">${hay ? ars(K.tot * mep) + ' · ' : ''}MEP ${ars(mep)}</div>
     <div class="kpis"><div><span>Aportes netos del mes</span><b>${K.hayR ? usd(K.ap) : '—'}</b></div>
@@ -1778,10 +1779,10 @@ function alertasInv(ym, K, M, b) {
   if (b && pv && b.liq < b.tj + pv.objetivo) A.unshift({ nivel: 'w', txt: `Las disponibilidades (${ars(b.liq)}) no cubren las tarjetas a pagar (${ars(b.tj)}) más lo apartado y no gastado de los fondos anuales (${ars(pv.objetivo)}).` });
   return { A, T, porClase, porMon, porAct, U };
 }
-function alertasCard(R) {
+function alertasCard(R, sinLista) {
   const { A, T, porClase, porMon, U } = R;
-  let h = `<div class="card" style="margin-top:16px"><h2>Composición y alertas</h2>`;
-  h += A.length ? A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : a.nivel === 'i' ? ' info' : ''}" style="margin-bottom:8px"><div>${a.txt}</div></div>`).join('') : '<p class="small c-pos" style="margin-top:0">Sin alertas con los umbrales configurados.</p>';
+  let h = `<div class="card" style="margin-top:16px"><h2>${sinLista ? 'Composición' : 'Composición y alertas'}</h2>`;
+  if (!sinLista) h += A.length ? A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : a.nivel === 'i' ? ' info' : ''}" style="margin-bottom:8px"><div>${a.txt}</div></div>`).join('') : '<p class="small c-pos" style="margin-top:0">Sin alertas con los umbrales configurados.</p>';
   if (T > 0) h += `<table class="tbl inv" style="margin-top:8px"><tr><th>Clase</th><th class="r">US$</th><th class="r">%</th></tr>
     ${Object.entries(porClase).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(NOM_CLASE[k] || k)}</td><td class="r num">${usd(v)}</td><td class="r num">${pct(v / T)}</td></tr>`).join('')}</table>
     <p class="small mut" style="margin:6px 0 0">Por moneda de cotización: dólares ${pct(porMon.USD / T)} · pesos ${pct(porMon.ARS / T)}.</p>`;
@@ -1789,6 +1790,48 @@ function alertasCard(R) {
     ${[['activo', 'Un activo'], ['plataforma', 'Una plataforma'], ['cripto', 'Cripto'], ['deudaAR', 'Deuda argentina']].map(([k, n]) => `<div><label class="f" for="um-${k}">${n} (%)</label><input id="um-${k}" data-um="${k}" type="text" inputmode="decimal" value="${Math.round(U[k] * 100)}"></div>`).join('')}</div>
     <p class="small mut">Valores estándar: 20, 30, 25 y 40. Son señales para mirar, no reglas.</p><button class="btn sec full" data-act="umbrales-guardar">Guardar umbrales</button></details>`;
   return h + `<p class="small mut" style="margin:10px 0 0">Las alertas dicen el dato y el umbral: no son recomendaciones.</p></div>`;
+}
+/** Una tarjeta que empieza con <div class="card"…><h2>…</h2>, plegada (Notion: lo de consulta a un clic). Recuerda si quedó abierta. */
+function plegarCard(h, k, abierta) {
+  const ab = S.plg && k in S.plg ? S.plg[k] : abierta;
+  return h.replace(/^\s*<div class="card"[^>]*>\s*<h2>([\s\S]*?)<\/h2>/, `<details class="card plg" data-plg="${k}"${ab ? ' open' : ''}><summary><h2>$1</h2></summary>`).replace(/<\/div>\s*$/, '</details>');
+}
+const sinTags = t => String(t).replace(/<button[\s\S]*?<\/button>/g, '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").trim();
+/* Inversiones en la computadora: cuatro cifras arriba, las alertas en una línea que se despliega (Stripe, Notion),
+   las cuentas a la izquierda y, a la derecha, la composición, las metas y lo de consulta plegado. */
+function inversionesPC(ym, K, X) {
+  const { fecha, mep } = K, { hay, sinPrecio, viejos, faltan, masViejo, d } = X;
+  const bR = balanceReciente(ym), M = evalMetas(ym, bR), R = hay ? alertasInv(ym, K, M, bR) : null;
+  const ini = ymAdd(d, 1), anio = ym.slice(0, 4) + '-01', Y = ym >= ini ? rendPeriodo(anio > ini ? anio : ini, ym) : null;
+  const E = (M || []).find(m => m.tipo === 'emergencia'), fm = (v, mon) => mon === 'USD' ? usd(v) : '$ ' + corto(v);
+  const expl = 'Resultado = valor al cierre − valor al cierre anterior − aportes netos, en US$ (cada aporte al MEP de su día). Incluye precios, rentas, dividendos, comisiones y el efecto del dólar en lo que está en pesos.';
+  let h = `<div class="stat kpi4">
+    <div><span>${K.esHoy ? 'Cartera hoy' : 'Cartera al ' + fechaNum(fecha)}</span><b class="num">${hay ? usd(K.tot) : '—'}</b><span>${hay ? '$ ' + corto(K.tot * mep) + ' · ' : ''}precios ${masViejo ? 'al ' + ddmm(masViejo) : '—'}</span></div>
+    <div title="${esc(expl)}"><span>Resultado del mes</span><b class="num ${K.hayR ? clSigno(K.res) : ''}">${K.hayR ? usd(K.res) : '—'}</b><span>${K.hayR ? (K.base > 0 ? pct1(K.res / K.base) + ' · ' : '') + 'aportes netos ' + usd(K.ap) : 'desde el segundo cierre'}</span></div>
+    <div><span>Rendimiento ${Y && anio > ini ? 'en ' + ym.slice(0, 4) : 'desde el inicio'}</span><b class="num ${Y ? clSigno(Y.twr) : ''}">${Y ? pct1(Y.twr) : '—'}</b><span>${Y ? usd(Y.gan) + ' · TIR ' + pct1(Y.tir) + ' · en US$' : 'hace falta un mes completo'}</span></div>
+    <div><span>Fondo de emergencia</span><b class="num">${E && E.esen > 0 ? numS(E.actual / E.esen, 1) + ' meses' : E && E.avance != null ? pct(E.avance) : '—'}</b><span>${E && E.objetivo > 0 ? pct(E.avance) + ' de la meta · ' + fm(E.actual, E.mon) + ' de ' + fm(E.objetivo, E.mon) : 'sin meta'}</span></div></div>`;
+  // Alertas y avisos de datos, en una línea que se despliega
+  const A = (R ? R.A.slice() : []);
+  if (!hay) A.unshift({ nivel: 'i', txt: `<b>Para empezar:</b> cargá las tenencias al ${fechaNum(finMes(d))}. En las cuentas por operaciones, un "Saldo inicial" por cada activo y otro por el efectivo en pesos (ARS) y en dólares (USD). En las cuentas por saldos, la cantidad de cada activo al cierre del mes.` });
+  if (sinPrecio.length) A.push({ nivel: 'w', txt: `<b>Sin precio:</b> ${esc(sinPrecio.join(', '))}. No suman en la valuación: cargá el precio en Precios o revisá la fuente del activo.` });
+  if (viejos.length) A.push({ nivel: 'w', txt: `<b>Precios de hace más de 4 días:</b> ${esc(viejos.join(', '))}. Probá "Actualizar ahora" o revisá la fuente.` });
+  if (faltan.length && (!K.esHoy || Number(hoy().slice(8)) >= 25)) A.push({ nivel: 'w', txt: `<b>Faltan los saldos de ${esc(ymNom(ym))}:</b> ${esc(faltan.join(', '))}. Si una cuenta está vacía, guardala en cero.` });
+  const nv = { x: A.filter(a => a.nivel === 'x').length, w: A.filter(a => !a.nivel || a.nivel === 'w').length, i: A.filter(a => a.nivel === 'i').length };
+  const cuenta = [nv.x && nv.x + ' importante' + (nv.x > 1 ? 's' : ''), nv.w && nv.w + ' para mirar', nv.i && nv.i + ' aviso' + (nv.i > 1 ? 's' : '')].filter(Boolean).join(' · ');
+  if (A.length) {
+    const ab = S.plg && 'inv-al' in S.plg ? S.plg['inv-al'] : false;
+    h += `<details class="card alin ${nv.x ? 'x' : nv.w ? 'w' : 'i'}" data-plg="inv-al"${ab ? ' open' : ''}><summary><i></i><b>${A.length} alerta${A.length > 1 ? 's' : ''}</b><span class="mut">${cuenta}</span><span class="alin-t">${esc(sinTags(A[0].txt))}</span><span class="alin-v">${ab ? 'Ocultar' : 'Ver'}</span></summary>
+      <div class="alin-l">${A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : a.nivel === 'i' ? ' info' : ''}"><div>${a.txt}</div></div>`).join('')}
+      <p class="small mut" style="margin:4px 0 0">Las alertas dicen el dato y el umbral: no son recomendaciones. Los umbrales se cambian en Composición.</p></div></details>`;
+  } else if (hay) h += `<div class="card alin ok"><i></i><b>Sin alertas</b><span class="mut">con los umbrales configurados</span></div>`;
+  // Las cuentas sin datos, juntas en una tarjeta corta
+  const vacias = K.filas.filter(x => !x.v), mesN = esc(ymNom(K.ym).split(' ')[0]);
+  const vac = vacias.length ? `<div class="card"><h2>Sin datos en ${esc(ymNom(ym).toLowerCase())}<small>${vacias.length} cuenta${vacias.length > 1 ? 's' : ''}</small></h2>${vacias.map(({ c }) => `<div class="pn vac"><div><b>${esc(c.nombre)}</b><div class="d mut">${c.modo === 'saldos' ? 'Por saldos: todavía no hay saldos cargados' : 'Por operaciones: empezá con el saldo inicial al ' + fechaNum(finMes(d))}</div></div>
+    <div class="row">${c.modo === 'saldos' ? `<button class="btn sec" data-act="inv-saldos" data-c="${esc(c.id)}">Saldos de ${mesN}</button><button class="btn sec" data-act="inv-op" data-c="${esc(c.id)}" data-t="aporte">Aporte o retiro</button>` : `<button class="btn sec" data-act="inv-op" data-c="${esc(c.id)}">Cargar operación</button>`}</div></div>`).join('')}</div>` : '';
+  h += `<div class="grid-pc inv-pc"><div>${K.filas.filter(x => x.v).map(x => cuentaInvCard(x, K)).join('')}${vac}${rendCard(ym)}</div><div>
+    ${R ? alertasCard(R, true) : ''}${metasCard(ym, M, bR, K)}${hay ? plegarCard(diagCard(ym), 'inv-diag', !!cfg().diagnosticoInv?.texto && cfg().diagnosticoInv.ym === ym) : ''}
+    ${plegarCard(precioCard(K), 'inv-precios', !!(sinPrecio.length || viejos.length))}${plegarCard(cuentasInvCard(), 'inv-cuentas', false)}</div></div>`;
+  return h;
 }
 /** Resumen de la cartera, las metas y las alertas para Claude (diagnóstico y párrafo del análisis del mes). */
 function resumenInv(ym) {
@@ -3709,7 +3752,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'Enter' && S.movSel) { const m = S.d.movs.find(x => x.id === S.movSel); if (m) { e.preventDefault(); abrirForm(m); } }
 });
 // Plegables con data-plg: quedan abiertos o cerrados entre redibujos.
-document.addEventListener('toggle', e => { const d = e.target; if (d && d.dataset && d.dataset.plg) (S.plg || (S.plg = {}))[d.dataset.plg] = d.open; }, true);
+document.addEventListener('toggle', e => { const d = e.target; if (d && d.dataset && d.dataset.plg) { (S.plg || (S.plg = {}))[d.dataset.plg] = d.open; const v = d.querySelector(':scope>summary .alin-v'); if (v) v.textContent = d.open ? 'Ocultar' : 'Ver'; } }, true);
 // Al cruzar el ancho de la computadora, la vista cambia de diseño.
 if (typeof matchMedia === 'function') matchMedia('(min-width:980px)').addEventListener?.('change', () => { if (S.d) render(); });
 document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.preventDefault(); $('#drop').classList.add('over'); } });
@@ -3746,5 +3789,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }
