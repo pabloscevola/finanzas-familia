@@ -6,7 +6,7 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.25.0';
+const VERSION = '1.26.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -962,6 +962,106 @@ async function impGuardar() {
 }
 
 /* ───────── Vista: Año ───────── */
+/* ───────── Escenarios (Etapa 3): sin horas extras y salto del dólar ───────── */
+// Simulación sobre el promedio de los últimos tres meses cerrados (o el presupuesto del año). Mide; no pronostica ni recomienda.
+const ESC_DEF = { he: 100, dolar: 0, traslado: 50, sueldos: 0, gastos: 'real' };
+const ESC_PRE = [['Hoy', { he: 100, dolar: 0, sueldos: 0 }], ['Sin horas extras', { he: 0, dolar: 0, sueldos: 0 }], ['Dólar +30%', { he: 100, dolar: 30, sueldos: 0 }], ['Los dos', { he: 0, dolar: 30, sueldos: 0 }]];
+const escP = () => S.esc || (S.esc = Object.assign({}, ESC_DEF, store.get('esc', {})));
+/** Los consumos en dólares de las tarjetas llevan "(US$ …)" en la nota desde la importación del resumen. */
+const enDolares = m => /\(US\$ [\d.,]+\)/.test(m.nota || '');
+const GRUPOS_ESC = ['esencial', 'discrecional', 'otro'];
+/**
+ * Base de los escenarios: ingresos y gastos por mes (promedio de los últimos tres meses cerrados y no excluidos), el gasto
+ * del presupuesto del año (este o el próximo) y, del último balance, el patrimonio financiero, la parte en dólares o que
+ * sigue al dólar (renglones en US$, tarjetas en US$, lo que cotiza en dólares en las cuentas de inversión y los cedears) y el
+ * fondo de emergencia con su parte en dólares.
+ */
+function escenarioBase(ym = hoy().slice(0, 7)) {
+  const comp = comparables(ym, 3); if (!comp.length) return null;
+  const n = comp.length, B = { comp, ing: { sue: 0, he: 0, otr: 0, sac: 0 }, gas: {} };
+  GRUPOS_ESC.forEach(g => { B.gas[g] = { ars: 0, usd: 0 }; });
+  for (const y of comp) for (const m of movs(y)) {
+    if (m.tipo === 'ingreso') { B.ing[m.subcategoria === 'Horas Extras' ? 'he' : /aguinaldo/i.test(m.subcategoria || '') ? 'sac' : m.categoria === 'Ingresos Laborales' ? 'sue' : 'otr'] += m.monto / n; continue; }
+    const g = grupo(m.categoria); if (g === 'ahorro') continue;
+    B.gas[GRUPOS_ESC.includes(g) ? g : 'otro'][enDolares(m) ? 'usd' : 'ars'] += m.monto / n;
+  }
+  const a = ym.slice(0, 4), yP = [a, String(Number(a) + 1)].find(x => (cfg().presupuestos || {})[x]);
+  if (yP) {
+    const P = presuDe(yP + '-01'), g = { esencial: 0, discrecional: 0, otro: 0 }, gr = c => { const x = grupo(c); return GRUPOS_ESC.includes(x) ? x : 'otro'; };
+    for (const c of cfg().gastos) if (c.grupo !== 'ahorro') g[gr(c.n)] += P.tope(c.n);
+    for (const f of P.fondos) if (grupo(f.categoria) !== 'ahorro') g[gr(f.categoria)] += (Number(f.anual) || 0) / 12;
+    B.presu = { anio: yP, g };
+  }
+  const b = balanceReciente(ym);
+  B.mep = b ? b.mep : tcMep();
+  if (b) {
+    let u = 0, ced = 0; const vistas = new Set(), tjU = pnTarjetas(b.ym).reduce((s, o) => s + (b.V[o.idU] || 0), 0);
+    for (const p of S.d.pn) { const v = b.V[p.id]; if (v == null || b.calc[p.id] || p.tipo === 'bien' || p.moneda !== 'USD') continue; u += p.tipo === 'deuda' ? -v : v; }
+    for (const id in b.calc) {
+      const c = b.calc[id].c; if (vistas.has(c.id)) continue; vistas.add(c.id);
+      const v = valuar(c, finMes(b.ym), b.mep, true); if (!v) continue;
+      u += v.USD; for (const x of v.items) if (x.a.clase === 'cedear' && x.a.moneda !== 'USD' && x.val != null) ced += x.val / b.mep;
+    }
+    Object.assign(B, { bym: b.ym, fin: b.fin, expUSD: u - tjU + ced, ced });
+    const em = (evalMetas(ym, b) || []).find(m => m.tipo === 'emergencia');
+    if (em) B.fondo = { actual: em.actual, usd: em.fuentes.filter(f => S.d.pn.find(p => p.id === f.id)?.moneda === 'USD').reduce((s, f) => s + f.valor, 0) - tjU * b.mep };
+  }
+  return B;
+}
+/** Hoy y el escenario: P = {he (% de horas extras que siguen), dolar (% de suba), traslado (% del salto que pasa a los precios en pesos), sueldos (% de ajuste), gastos ('real' o 'presu')}. */
+function escenario(B, P) {
+  const num = x => Number(x) || 0;
+  const calc = (s, tr, aj, k) => {
+    const g = {}; let gas = 0;
+    for (const n of GRUPOS_ESC) {
+      const r = B.gas[n], t = r.ars + r.usd, sh = t ? r.usd / t : 0, base = P.gastos === 'presu' && B.presu ? B.presu.g[n] : t;
+      g[n] = base * ((1 - sh) * (1 + s * tr) + sh * (1 + s)); gas += g[n];
+    }
+    const sue = B.ing.sue * (1 + aj), he = B.ing.he * k * (1 + aj), ing = sue + he + B.ing.otr, aho = ing - gas, mep = B.mep * (1 + s);
+    const r = { sue, he, otr: B.ing.otr, ing, g, gas, aho, tasa: ing ? aho / ing : null, ahoUSD: aho / mep, mep, cubreSue: gas > 0 ? sue / gas : null };
+    if (B.fondo) { r.fondo = B.fondo.actual + B.fondo.usd * s; r.fondoMeses = g.esencial > 0 ? r.fondo / g.esencial : null; }
+    if (B.fin != null) { r.fin = B.fin + B.expUSD * B.mep * s; r.finUSD = r.fin / mep; }
+    return r;
+  };
+  return { hoy: calc(0, 0, 0, 1), esc: calc(Math.max(-0.9, num(P.dolar) / 100), Math.min(1, Math.max(0, num(P.traslado) / 100)), num(P.sueldos) / 100, Math.max(0, num(P.he) / 100)) };
+}
+function escenariosCard() {
+  const B = escenarioBase();
+  if (!B) return `<div class="card"><h2>Escenarios</h2><p class="small mut" style="margin-top:0">Hacen falta meses cerrados para armar la base.</p></div>`;
+  const P = escP(), R = escenario(B, P), H = R.hoy, E = R.esc, s = Number(P.dolar) || 0;
+  const sg = f => x => (x < 0 ? '−' : '') + f(Math.abs(x)).replace(/^[−-]/, ''), usdS = sg(usd), pctS = sg(pct);
+  const meses = x => x.toFixed(1).replace('.', ','), pp = x => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(Math.round(x * 100)) + ' p.p.';
+  /** Renglón Hoy / Escenario / Diferencia. malo: subir es negativo (gastos); fd: formato de la diferencia (puntos porcentuales). */
+  const fila = (n, a, b, f = corto, malo = false, cls = '', fd = null) => {
+    const ok = a != null && b != null, d = ok ? b - a : 0, cero = Math.abs(d) < (fd || f === meses ? 0.005 : 0.5);
+    const c = !ok || cero ? 'mut' : (d > 0) !== malo ? 'c-pos' : 'c-neg', txt = !ok || cero ? '' : fd ? fd(d) : (d > 0 ? '+' : '−') + f(Math.abs(d));
+    return `<tr${cls ? ` class="${cls}"` : ''}><td>${n}</td><td class="r num">${a == null ? '—' : f(a)}</td><td class="r num">${b == null ? '—' : f(b)}</td><td class="r num ${c}">${txt}</td></tr>`;
+  };
+  const inp = (k, lbl) => `<div><label class="f" for="esc-${k}">${lbl}</label><input id="esc-${k}" type="text" inputmode="decimal" value="${esc(String(P[k]))}" data-on="esc" data-k="${k}"></div>`;
+  const usdG = GRUPOS_ESC.reduce((a, g) => a + B.gas[g].usd, 0), gasR = GRUPOS_ESC.reduce((a, g) => a + B.gas[g].ars + B.gas[g].usd, 0);
+  const presu = P.gastos === 'presu' && B.presu;
+  let h = `<div class="card"><h2>Escenarios<small>base: ${B.comp.slice().reverse().map(ymCorto).join(', ').toLowerCase()} (cerrados)</small></h2>
+    <div class="chips" style="margin-top:4px">${ESC_PRE.map(([n, v], i) => `<button class="chip ${Object.keys(v).every(k => Number(P[k]) === v[k]) ? 'on' : ''}" data-act="esc-pre" data-i="${i}">${n}</button>`).join('')}</div>
+    <div class="row">${inp('he', 'Horas extras que siguen (%)')}${inp('dolar', 'Suba del dólar (%)')}</div>
+    <div class="row">${inp('traslado', 'Traslado a precios en pesos (%)')}${inp('sueldos', 'Ajuste de sueldos (%)')}</div>
+    ${B.presu ? `<label class="f" for="esc-gastos">Gastos</label><select id="esc-gastos" data-on="esc" data-k="gastos">${optsDe([['real', 'Promedio real de esos meses'], ['presu', 'Presupuesto ' + B.presu.anio]], presu ? 'presu' : 'real')}</select>` : ''}
+    <div class="scroll" style="margin-top:12px"><table class="tbl"><thead><tr><th>Por mes</th><th class="r">Hoy</th><th class="r">Escenario</th><th class="r">Diferencia</th></tr></thead><tbody>
+    ${fila('<b>Ingresos</b>', H.ing, E.ing)}${fila('Sueldos', H.sue, E.sue, corto, false, 'mut')}${fila('Horas extras', H.he, E.he, corto, false, 'mut')}${H.otr ? fila('Otros', H.otr, E.otr, corto, false, 'mut') : ''}
+    ${fila('<b>Gastos</b>', H.gas, E.gas, corto, true)}${fila('Esenciales', H.g.esencial, E.g.esencial, corto, true, 'mut')}${fila('Discrecionales y otros', H.g.discrecional + H.g.otro, E.g.discrecional + E.g.otro, corto, true, 'mut')}
+    ${fila('<b>Ahorro</b>', H.aho, E.aho)}${fila('Tasa de ahorro', H.tasa, E.tasa, pctS, false, '', pp)}${fila('Ahorro en US$ MEP', H.ahoUSD, E.ahoUSD, usdS)}
+    ${H.fondoMeses != null ? fila('Fondo de emergencia (meses de esenciales)', H.fondoMeses, E.fondoMeses, meses) : ''}
+    ${H.fin != null ? fila('Patrimonio financiero', H.fin, E.fin) + fila('Patrimonio financiero en US$', H.finUSD, E.finUSD, usdS) : ''}
+    </tbody></table></div>`;
+  const L = [];
+  if (E.aho < 0) L.push(`<b>En este escenario se gasta ${ars(-E.aho)} por mes más de lo que entra.</b> Es el ${pct(-E.aho / Math.max(1, E.g.discrecional))} del gasto discrecional${E.fondo > 0 ? ', o el fondo de emergencia alcanzaría para ' + meses(E.fondo / -E.aho) + ' meses de esa diferencia' : ''}.`);
+  if (E.cubreSue != null) L.push(`Los sueldos solos cubren el ${pct(E.cubreSue)} de los gastos${E.g.esencial ? ' y el ' + pct(E.sue / E.g.esencial) + ' de los esenciales' : ''}.`);
+  if (s) L.push(`El dólar pasa de ${ars(B.mep)} a ${ars(E.mep)}. ${usdG >= 1 ? `Los consumos en dólares de las tarjetas (${corto(usdG)} por mes, ${pct(gasR ? usdG / gasR : 0)} del gasto) suben igual que el dólar; el resto del gasto` : 'En esos meses no hubo consumos en dólares: todo el gasto'} sube el ${esc(String(P.traslado))}% de lo que sube el dólar (el traslado a precios es un supuesto: cambialo arriba).`);
+  if (B.fin != null && B.fin > 0) L.push(`En el balance de ${esc(ymNom(B.bym).toLowerCase())}, el ${pct(B.expUSD * B.mep / B.fin)} del patrimonio financiero está en dólares o sigue al dólar${B.ced > 0.5 ? ' (incluye ' + usd(B.ced) + ' en cedears)' : ''}: esa parte sube en pesos con el dólar y el resto baja medido en dólares.`);
+  L.push(`No incluye el aguinaldo${B.ing.sac ? ` (en esos meses promedió ${corto(B.ing.sac)} por mes)` : ''}, que es un ingreso extra de junio y diciembre${presu ? '; gastos del presupuesto ' + B.presu.anio + ' (topes y 1/12 de los fondos)' : '; los gastos incluyen los extraordinarios de esos meses'}.`);
+  h += `<div class="small" style="margin-top:10px">${L.map(x => `<p style="margin:0 0 6px">${x}</p>`).join('')}</div>
+    <p class="small mut" style="margin:6px 0 0">Es una simulación con los supuestos de arriba, que podés cambiar: no es un pronóstico ni una recomendación.</p></div>`;
+  return h;
+}
 function vAnio() {
   const yr = S.ym.slice(0, 4);
   const yms = Array.from({ length: 12 }, (_, i) => yr + '-' + pad(i + 1));
@@ -995,6 +1095,7 @@ function vAnio() {
       <tr><td><b>Total</b></td><td class="r num"><b>${corto(sum(1))}</b></td><td class="r num"><b>${corto(sum(2))}</b></td><td class="r num"><b>${corto(sum(3))}</b></td><td class="r num"><b>${sum(2) ? pct(sum(3) / sum(2)) : '—'}</b></td></tr></tbody></table></div>
       ${prev ? `<p class="small mut">Fuera del presupuesto: ${ars(prev)} de cuotas de compras anteriores a ${esc(ymNom(PA.desde))}.</p>` : ''}</div>`;
   }
+  h += escenariosCard();
   $('#v-anio').innerHTML = h;
   const s = $('#fig-anio svg');
   const draw = () => {
@@ -3044,6 +3145,7 @@ async function quincenaAuto(f = hoy()) {
   } catch (e) { reintentar(600000); }
 }
 const ACT = {
+  'esc-pre': b => { Object.assign(escP(), ESC_PRE[Number(b.dataset.i)][1]); store.set('esc', S.esc); vAnio(); },
   'fi-ratio': b => { leerFi(); const n = S.fi?.k === 'activo' ? S.fi : S.fi?.nuevo; if (!n) return; n.ratio = Number(b.dataset.r); if (b.dataset.o) n.subyacente = b.dataset.o; fiRender(); },
   'ir': b => { if (b.dataset.v === 'ajustes') { S.ed = null; S.edCats = null; S.edPres = null; } S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
   'ir-mes': b => { S.ym = b.dataset.ym; S.view = 'mes'; render(); scrollTo(0, 0); },
@@ -3370,6 +3472,7 @@ document.addEventListener('click', e => {
   ACT[b.dataset.act]?.(b, e);
 });
 const ON = {
+  esc: el => { const P = escP(), k = el.dataset.k; if (k === 'gastos') P.gastos = el.value; else { const v = parseCant(String(el.value).replace('%', '').trim() || '0'); if (isFinite(v)) P[k] = v; } store.set('esc', P); vAnio(); },
   'f': el => { S.filtro[el.dataset.k] = el.value; clearTimeout(ON.t); ON.t = setTimeout(() => { const pos = el.selectionStart; vMovs(); const n = $(`[data-on="f"][data-k="${el.dataset.k}"]`); if (n && el.dataset.k === 'q') { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} } }, el.tagName === 'INPUT' ? 250 : 0); },
   'f-monto': () => { const prev = S.f.cuotas; leerForm(); if (prev > 1) formRender(); },
   'f-cuotas': () => { leerForm(); formRender(); },
@@ -3409,7 +3512,7 @@ const ON = {
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
   'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && (S.f || S.fi)) cerrarSheet(); });
 document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.preventDefault(); $('#drop').classList.add('over'); } });
@@ -3446,5 +3549,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }
