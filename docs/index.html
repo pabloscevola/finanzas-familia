@@ -23,7 +23,8 @@
 <body>
 <header class="top hide" id="top">
   <div class="top-in">
-    <div class="brand"><i></i><span>Finanzas</span></div>
+    <div class="brand"><i></i><h1 id="ttl">Finanzas</h1></div>
+    <div class="sync small pc" id="sync-top"><i></i><span>Sin sincronizar</span></div>
     <div class="mpick" id="mpick">
       <button data-act="mes-ant" aria-label="Mes anterior">‹</button>
       <span id="mes-lbl"></span>
@@ -34,10 +35,10 @@
     </button>
   </div>
   <div class="menu hide" id="menu">
-    <button data-act="ir" data-v="patrimonio">Patrimonio</button>
-    <button data-act="ir" data-v="inversiones">Inversiones</button>
-    <button data-act="ir" data-v="analisis">Análisis</button>
-    <button data-act="ir" data-v="ajustes">Ajustes</button>
+    <button class="cel" data-act="ir" data-v="patrimonio">Patrimonio</button>
+    <button class="cel" data-act="ir" data-v="inversiones">Inversiones</button>
+    <button class="cel" data-act="ir" data-v="analisis">Análisis</button>
+    <button class="cel" data-act="ir" data-v="ajustes">Ajustes</button>
     <button data-act="recargar">Actualizar datos</button>
     <a id="lnk-db" href="#" target="_blank" rel="noopener">Abrir la base (Google Sheet)</a>
     <div class="sync small" id="sync" style="padding:8px 14px"><i></i><span>Sin sincronizar</span></div>
@@ -59,11 +60,21 @@
 
 <nav class="nav hide" id="nav">
   <div class="nav-in">
+    <div class="side-brand pc"><i></i><div><b>Finanzas</b><span>Familia</span></div></div>
+    <div class="nav-grp pc">Día a día</div>
     <button data-act="ir" data-v="mes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>Mes</button>
     <button data-act="ir" data-v="movs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Movimientos</button>
     <button data-act="nuevo" aria-label="Cargar movimiento"><span class="plus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M12 5v14M5 12h14"/></svg></span></button>
     <button data-act="ir" data-v="importar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 14l2 2 4-4"/></svg>Resúmenes</button>
+    <div class="nav-grp pc">Planificación</div>
     <button data-act="ir" data-v="anio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Año</button>
+    <button class="pc" data-act="ir" data-v="patrimonio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M5 21h14M4 8h16M7 8l-3 7a3 3 0 0 0 6 0zM17 8l-3 7a3 3 0 0 0 6 0z"/></svg>Patrimonio</button>
+    <div class="nav-grp pc">Inversiones</div>
+    <button class="pc" data-act="ir" data-v="inversiones"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>Cartera</button>
+    <button class="pc" data-act="ir" data-v="analisis"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3v4M7 17v4M17 3v6M17 19v2"/><rect x="4" y="7" width="6" height="10" rx="1"/><rect x="14" y="9" width="6" height="10" rx="1"/></svg>Análisis</button>
+    <div class="nav-pie pc">
+      <button data-act="ir" data-v="ajustes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Ajustes</button>
+    </div>
   </div>
 </nav>
 

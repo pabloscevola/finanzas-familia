@@ -6,7 +6,7 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.26.0';
+const VERSION = '1.27.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -86,10 +86,10 @@ async function api(accion, ...args) {
     throw e;
   } finally { clearTimeout(tm); }
 }
-function setSync(st, msg) {
-  const el = $('#sync'); if (!el) return;
-  el.className = 'sync small ' + (st === 'busy' ? 'busy' : st === 'err' ? 'err' : '');
-  el.lastElementChild.textContent = st === 'busy' ? 'Sincronizando…' : st === 'err' ? 'Sin conexión: ' + (msg || '') : 'Sincronizado ' + new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+/** Estado de la sincronización: en el menú (celular) y en la barra de arriba (computadora). */
+function setSync(st, msg, txt) {
+  const t = txt || (st === 'busy' ? 'Sincronizando…' : st === 'err' ? 'Sin conexión: ' + (msg || '') : 'Sincronizado ' + new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }));
+  for (const id of ['sync', 'sync-top']) { const el = $('#' + id); if (!el) continue; el.className = 'sync small ' + (id === 'sync-top' ? 'pc ' : '') + (st === 'busy' ? 'busy' : st === 'err' ? 'err' : ''); el.lastElementChild.textContent = t; el.title = t; }
 }
 async function cargar(silencioso) {
   const t0 = Date.now();
@@ -195,7 +195,7 @@ function procesarCola() {
 function pintarCola() {
   const n = S.cola.length, nErr = S.cola.filter(o => o.error).length;
   const firma = n + '|' + nErr;
-  if (n) { setSync('err'); const t = $('#sync')?.lastElementChild; if (t) t.textContent = nErr ? nErr + ' sin poder subir' : n + (n === 1 ? ' cambio sin subir' : ' cambios sin subir'); }
+  if (n) setSync('err', '', nErr ? nErr + ' sin poder subir' : n + (n === 1 ? ' cambio sin subir' : ' cambios sin subir'));
   else if (pintarCola.firma && pintarCola.firma !== firma) setSync('ok');
   if (pintarCola.firma !== undefined && pintarCola.firma !== firma && S.view === 'mes' && S.d) vMes();
   pintarCola.firma = firma;
@@ -250,11 +250,13 @@ function promedio(fn, yms) { return yms.length ? yms.reduce((a, y) => a + fn(y),
 function fijosPendientes(ym) { return fijosPendientesDe(S.d.fijos, movs(ym)); }
 
 /* ───────── Render general ───────── */
+const TITULOS = { mes: 'Mes', movs: 'Movimientos', importar: 'Resúmenes', anio: 'Año', patrimonio: 'Patrimonio', inversiones: 'Inversiones', analisis: 'Análisis', ajustes: 'Ajustes' };
 function render() {
   if (!S.d) return;
   $('#cargando').classList.add('hide');
   $('#top').classList.remove('hide'); $('#nav').classList.remove('hide');
   $('#mes-lbl').textContent = ymNom(S.ym);
+  $('#ttl').textContent = TITULOS[S.view] || 'Finanzas'; document.title = (TITULOS[S.view] ? TITULOS[S.view] + ' · ' : '') + 'Finanzas Familia';
   $('#mpick').classList.toggle('hide', ['ajustes', 'analisis'].includes(S.view));
   $('#lnk-db').href = S.d.dbUrl || '#';
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + S.view));
@@ -288,6 +290,7 @@ function vMes() {
   if (S.imp?.estado === 'revisar') h += `<div class="alert"><div><b>Hay una revisión de resúmenes sin guardar.</b> Quedó guardada en este celular.</div><button class="btn sec" data-act="ir" data-v="importar">Seguir</button></div>`;
   if (M.nota) h += `<div class="alert info"><div>${esc(M.nota)}</div></div>`;
 
+  if (esPC()) { $('#v-mes').innerHTML = h + mesPC(ym, t, comp, promGas, ritmo, mep, aq, aqNuevo); return; }
   h += `<div class="grid2"><div>
   <div class="hero${neg ? ' neg' : ''}">
     <div class="row" style="justify-content:space-between"><span class="est ${cerrado(ym) ? 'ok' : 'open'}" style="flex:none">${cerrado(ym) ? 'Mes cerrado' : 'Mes abierto'}${S.cola.some(o => o.accion === 'patchMes' && o.args[0] === ym) ? ' · sin subir todavía' : ''}</span><span class="small mut num" style="flex:none">${usd(t.bal / mep)}</span></div>
@@ -314,15 +317,62 @@ function vMes() {
   ${cierreCard(ym)}
   ${fijosCard(ym)}
   ${revisarCard(ym)}
-  <div class="card"><h2>Análisis con Claude</h2>
-    ${aq ? `<div class="small mut" style="margin-bottom:6px">Revisión de mitad de mes · ${esc(fechaNum(fechaLocal(aq.fecha)))}${aqNuevo ? ' <span class="tag">nuevo</span>' : ''}</div><div class="claude">${esc(aq.texto)}</div><hr class="sep">` : ''}
-    ${S.d.iaLista ? `<div class="claude" id="ia-txt">${esc(S.analisis[ym] || 'Un resumen de cómo viene el mes, qué se desvía y qué conviene hacer.')}</div>
-    <button class="btn sec full" style="margin-top:12px" data-act="analizar">${S.analisis[ym] ? 'Volver a analizar' : 'Analizar el mes'}</button>`
-      : '<p class="mut small">Para activarlo, agreguen la clave de la API de Claude en el script (ver la guía).</p>'}
-  </div>
+  ${claudeMesCard(ym, aq, aqNuevo)}
   ${personasCard(ym)}
   </div></div>`;
   $('#v-mes').innerHTML = h;
+}
+/* Mes en la computadora: cuatro cifras arriba, el presupuesto como tabla y, al costado, lo que hay que hacer (cierre, fijos, revisar). */
+function mesPC(ym, t, comp, promGas, ritmo, mep, aq, aqNuevo) {
+  const T = presuTabla(ym, comp, ritmo), neg = t.bal < 0, c = cerrado(ym);
+  const dl = (x, bueno) => x == null || !isFinite(x) ? '' : `<span class="delta ${bueno ? 'up' : 'down'}">${x >= 0 ? '+' : '−'}${pct(Math.abs(x))}</span>`;
+  const base = Math.max(t.ing, t.gas) || 1;
+  return `<div class="stat kpi4">
+    <div><span>${neg ? 'Déficit del mes' : 'Ahorro del mes'}</span><b class="num ${neg ? 'c-neg' : ''}">${ars(t.bal)}</b><span>${t.tasa != null ? pct(t.tasa) + ' de los ingresos · ' : ''}${usd(t.bal / mep)}</span></div>
+    <div><span>Ingresos</span><b class="num">${ars(t.ing)}</b><span><span class="est-p ${c ? 'ok' : 'open'}">${c ? 'Mes cerrado' : 'Mes abierto'}</span></span></div>
+    <div><span>Gastos</span><b class="num">${ars(t.gas)}</b><span>${promGas ? dl(t.gas / promGas - 1, t.gas <= promGas) + ' vs. promedio (' + corto(promGas) + ')' : 'sin meses cerrados para comparar'}</span></div>
+    <div><span>Presupuesto usado</span><b class="num">${T.totP ? pct(T.totG / T.totP) : '—'}</b><span>${ritmo ? 'día ' + Number(hoy().slice(8)) + ' de ' + diasMes(ym) + ' (' + pct(ritmo) + ' del mes)' : corto(T.totG) + ' de ' + corto(T.totP)}</span></div></div>
+  <div class="grid-pc"><div>
+    <div class="card"><h2>Presupuesto<small>${ritmo ? 'la línea marca el ritmo del mes' : ''}</small></h2>
+      <div class="flow" style="margin:0 0 6px"><div class="bar"><i style="width:${t.ess / base * 100}%;background:var(--c-ess)"></i><i style="width:${t.dis / base * 100}%;background:var(--c-dis)"></i><i style="width:${t.otr / base * 100}%;background:var(--c-otr)"></i><i style="width:${Math.max(0, t.bal) / base * 100}%;background:var(--c-aho)"></i></div>
+      <div class="leg"><span style="--c:var(--c-ess)">Esenciales ${corto(t.ess)}</span><span style="--c:var(--c-dis)">Discrecionales ${corto(t.dis)}</span>${t.otr ? `<span style="--c:var(--c-otr)">Otros ${corto(t.otr)}</span>` : ''}<span style="--c:var(--c-aho)">Ahorro ${corto(Math.max(0, t.bal))}</span></div></div>
+      ${T.html}</div>
+  </div><div>
+    ${cierreCard(ym)}${fijosCard(ym)}${revisarCard(ym)}${claudeMesCard(ym, aq, aqNuevo)}${personasCard(ym)}
+  </div></div>`;
+}
+/** Presupuesto del mes como tabla (computadora): gastado, tope, uso con el ritmo del mes, disponible y promedio. */
+function presuTabla(ym, comp, ritmo) {
+  const P = presuDe(ym), G = gastoPresu(ym, P);
+  const grupos = [['esencial', 'Esenciales'], ['discrecional', 'Discrecionales'], ['otro', 'Otros'], ['ahorro', 'Ahorro e inversión']];
+  const uso = (r, marca, cls) => `<div class="uso"><span class="track"><i class="${cls}" style="width:${Math.min(100, r * 100)}%"></i>${marca != null ? `<b style="left:${marca * 100}%"></b>` : ''}</span><span class="num">${pct(r)}</span></div>`;
+  let filas = '', totP = 0, totG = 0;
+  for (const [g, nom] of grupos) {
+    const cats = cfg().gastos.filter(c => c.grupo === g && (P.tope(c.n) > 0 || G.cat[c.n])); if (!cats.length) continue;
+    let sg = 0, sp = 0, f = '';
+    for (const c of cats) {
+      const v = G.cat[c.n] || 0, p = P.tope(c.n), r = p ? v / p : (v ? 2 : 0), prom = promedio(y => porCat(y)[c.n] || 0, comp);
+      sg += v; sp += p;
+      f += `<tr data-act="ver-cat" data-cat="${esc(c.n)}"><td>${esc(c.n)}</td><td class="r num">${v ? corto(v) : '<span class="mut">0</span>'}</td><td class="r num mut">${p ? corto(p) : 'sin tope'}</td>
+        <td>${p ? uso(r, ritmo, r > 1 ? 'x' : r > .9 ? 'w' : '') : ''}</td><td class="r num ${p && v > p ? 'c-neg' : 'mut'}">${p ? corto(p - v) : ''}</td><td class="r num mut">${prom != null ? corto(prom) : ''}</td></tr>`;
+    }
+    if (g !== 'ahorro') { totP += sp; totG += sg; }
+    filas += `<tr class="gr"><td>${nom}</td><td class="r num">${corto(sg)}</td><td class="r num">${sp ? corto(sp) : ''}</td><td></td><td></td><td></td></tr>` + f;
+  }
+  let fondos = '';
+  if (P.fondos.length) {
+    for (const x of fondosHasta(ym, P)) {
+      totP += x.anual / 12; totG += x.mes;
+      const r = x.anual ? x.anio / x.anual : (x.anio ? 2 : 0);
+      fondos += `<tr><td>${esc(x.f.n)}</td><td class="r num">${corto(x.mes)}</td><td class="r num">${corto(x.anio)}</td><td class="r num mut">${corto(x.apartado)}</td><td class="r num mut">${corto(x.anual)}</td><td>${uso(r, Number(ym.slice(5)) / 12, x.anio > x.anual ? 'x' : x.anio > x.apartado ? 'w' : '')}</td></tr>`;
+    }
+    fondos = `<details class="plg-in"${P.fondos.length ? '' : ''}><summary>Fondos anuales ${P.anio}</summary><div class="scroll"><table class="tbl presu"><thead><tr><th>Fondo</th><th class="r">Este mes</th><th class="r">En el año</th><th class="r">Apartado</th><th class="r">Anual</th><th>Uso del año</th></tr></thead><tbody>${fondos}</tbody></table></div>
+      <p class="small mut" style="margin:6px 0 0">Cada fondo aparta 1/12 por mes; lo gastado en él no cuenta contra el tope de su categoría.</p></details>`;
+  }
+  const html = `<div class="scroll"><table class="tbl presu"><thead><tr><th>Categoría</th><th class="r">Gastado</th><th class="r">Tope</th><th style="width:28%">Uso</th><th class="r">Disponible</th><th class="r">Promedio</th></tr></thead><tbody>${filas}
+    <tr class="gr tot"><td>Total${P.fondos.length ? ' (con los fondos)' : ''}</td><td class="r num">${corto(totG)}</td><td class="r num">${corto(totP)}</td><td>${totP ? uso(totG / totP, ritmo, totG > totP ? 'x' : '') : ''}</td><td class="r num ${totG > totP ? 'c-neg' : ''}">${corto(totP - totG)}</td><td></td></tr></tbody></table></div>
+    ${fondos}${G.previas ? `<p class="small mut" style="margin:8px 0 0">Además, ${ars(G.previas)} de cuotas de compras anteriores a ${esc(ymNom(P.desde))}: ya eran deuda, no cuentan contra el presupuesto.</p>` : ''}`;
+  return { html, totG, totP };
 }
 /* ───────── Presupuesto por año: topes mensuales y fondos anuales ───────── */
 // Config.presupuestos = { '2027': { desde: '2027-01', topes: { categoría: monto por mes }, fondos: [{ id, n, categoria, subcategoria, clave, anual }] } }
@@ -384,6 +434,17 @@ function presupuesto(ym, comp, ritmo) {
   if (G.previas) h += `<p class="small mut">Además, ${ars(G.previas)} de cuotas de compras anteriores a ${esc(ymNom(P.desde))}: ya eran deuda, no cuentan contra el presupuesto.</p>`;
   return h;
 }
+/** Análisis con Claude del mes: la revisión de mitad de mes y el análisis a pedido. En la computadora, plegado salvo que haya algo nuevo. */
+function claudeMesCard(ym, aq, aqNuevo) {
+  const h = `<div class="card"><h2>Análisis con Claude</h2>
+    ${aq ? `<div class="small mut" style="margin-bottom:6px">Revisión de mitad de mes · ${esc(fechaNum(fechaLocal(aq.fecha)))}${aqNuevo ? ' <span class="tag">nuevo</span>' : ''}</div><div class="claude">${esc(aq.texto)}</div><hr class="sep">` : ''}
+    ${S.d.iaLista ? `<div class="claude" id="ia-txt">${esc(S.analisis[ym] || 'Un resumen de cómo viene el mes, qué se desvía y qué conviene hacer.')}</div>
+    <button class="btn sec full" style="margin-top:12px" data-act="analizar">${S.analisis[ym] ? 'Volver a analizar' : 'Analizar el mes'}</button>`
+      : '<p class="mut small">Para activarlo, agreguen la clave de la API de Claude en el script (ver la guía).</p>'}
+  </div>`;
+  if (!esPC()) return h;
+  return h.replace('<div class="card"><h2>Análisis con Claude</h2>', `<details class="card plg"${aqNuevo || S.analisis[ym] ? ' open' : ''}><summary><h2>Análisis con Claude${aq ? '<small>revisión del ' + esc(fechaNum(fechaLocal(aq.fecha))) + '</small>' : ''}</h2></summary>`).replace(/<\/div>\s*$/, '</details>');
+}
 function cierreCard(ym) {
   const M = mes(ym), ck = M.checklist || {};
   const pend = fijosPendientes(ym).length;
@@ -396,12 +457,15 @@ function cierreCard(ym) {
   ].concat(cInv.length ? [['inv', 'Saldos de cripto', fInv.length ? 'Faltan en Inversiones: ' + fInv.join(', ') : 'Cargados en Inversiones', !fInv.length]] : []).concat(conPN ? [['pn', 'Balance del mes', pnOk ? 'Saldos completos' : bPN.hay ? 'Faltan ' + bPN.faltan.length + ' saldos en Patrimonio' : 'Cargar los saldos en Patrimonio', pnOk]] : []));
   const hechos = items.filter(i => i[3] || ck[i[0]]).length;
   const c = cerrado(ym);
-  return `<div class="card"><h2>Cierre del mes<small>${hechos}/${items.length}</small></h2>
+  const faltan = items.filter(i => !(i[3] || ck[i[0]])).map(i => i[1]);
+  const pc = esPC(), abrir = !c && ym < hoy().slice(0, 7);
+  return `${pc ? `<details class="card plg"${abrir ? ' open' : ''}><summary>` : '<div class="card">'}<h2>Cierre del mes<small>${hechos}/${items.length}</small></h2>
+    ${pc ? `<div class="prog"><i style="width:${items.length ? hechos / items.length * 100 : 0}%"></i></div><div class="small mut" style="margin-top:8px">${c ? 'Cerrado' + (M.cerradoPor ? ' por ' + esc(M.cerradoPor) : '') : faltan.length ? 'Falta: ' + esc(faltan.slice(0, 3).join(', ')) + (faltan.length > 3 ? ' y ' + (faltan.length - 3) + ' más' : '') : 'Todo listo para cerrar'}</div></summary><div style="margin-top:10px">` : ''}
     ${items.map(([k, n, hint, auto]) => `<div class="chk"><input type="checkbox" id="ck-${esc(k)}" data-on="check" data-k="${esc(k)}" ${auto || ck[k] ? 'checked' : ''} ${auto || c ? 'disabled' : ''}><label for="ck-${esc(k)}">${esc(n)}<span class="hint">${esc(hint)}</span></label></div>`).join('')}
     <label class="f" for="nota-mes">Nota del mes</label><textarea id="nota-mes" data-on="nota-mes" placeholder="Ej.: falta el resumen de BBVA, gasto extra por arreglo del auto…">${esc(M.nota || '')}</textarea>
     <div class="row" style="margin-top:12px">${c
       ? `<div class="small mut">Cerrado${M.cerradoPor ? ' por ' + esc(M.cerradoPor) : ''}. Tipo de cambio del cierre: ${ars(M.mep || 0)}</div><button class="btn sec" data-act="reabrir">Reabrir</button>`
-      : `<button class="btn full" data-act="cerrar-mes">Cerrar ${esc(ymNom(ym))}</button>`}</div></div>`;
+      : `<button class="btn full" data-act="cerrar-mes">Cerrar ${esc(ymNom(ym))}</button>`}</div>${pc ? '</div></details>' : '</div>'}`;
 }
 function fijosCard(ym) {
   const p = fijosPendientes(ym);
@@ -447,6 +511,7 @@ function vMovs() {
       ${[['', 'Todo'], ['gasto', 'Gastos'], ['ingreso', 'Ingresos']].map(([v, l]) => `<button class="chip ${F.tipo === v ? 'on' : ''}" data-act="ftipo" data-v="${v}">${l}</button>`).join('')}
       <button class="chip em ${F.alcance === 'mes' ? 'on' : ''}" data-act="falc" data-v="mes">${esc(ymCorto(S.ym))}</button>
       <button class="chip em ${F.alcance === 'anio' ? 'on' : ''}" data-act="falc" data-v="anio">Año ${S.ym.slice(0, 4)}</button></div></div></div>`;
+  if (esPC()) { $('#v-movs').innerHTML = movsPC(lista, ing, gas, h); return; }
   if (!lista.length) h += `<div class="empty">No hay movimientos con estos filtros.</div>`;
   let dia = '', n = 0, abierto = false;
   for (const m of lista) {
@@ -462,13 +527,63 @@ function vMovs() {
     const ini = m.categoria.split(/\s+/).filter(w => w.length > 2).slice(0, 2).map(w => w[0]).join('');
     h += `<div class="mv" data-act="editar" data-id="${esc(m.id)}">
       <span class="ic" style="${g === 'in' ? 'background:var(--pos-soft);color:var(--pos);border-color:transparent' : g === 'discrecional' ? 'background:var(--acc-soft);color:var(--acc);border-color:transparent' : ''}">${esc(ini)}</span>
-      <span class="t">${esc(m.nota || m.subcategoria)}${m.cuota ? `<span class="tag g">${esc(m.cuota)}</span>` : ''}${m.fechaReal ? `<span class="tag" title="Fecha real">${m.tipo === 'ingreso' ? 'cobrado' : 'compra'} ${esc(ddmm(m.fechaReal))}</span>` : ''}${m.para ? `<span class="tag">${esc(m.para)}</span>` : ''}${m.revisar ? '<span class="tag w">revisar</span>' : ''}</span>
+      <span class="t">${esc(m.nota || m.subcategoria)}${tagsMov(m)}</span>
       <span class="a num ${m.tipo === 'ingreso' ? 'in' : ''}">${m.tipo === 'ingreso' ? '+' : '−'}${ars(m.monto).replace(/^−?\$ /, '$ ')}</span>
       <span class="s">${esc(m.categoria)} · ${esc(m.metodo)} · ${esc(m.quien)}</span></div>`;
   }
   if (abierto) h += '</div>';
   h += `<div class="sum"><span>${lista.length} movimientos</span><span class="num">+${ars(ing)} · −${ars(gas).replace('$ ', '$ ')}</span></div>`;
   $('#v-movs').innerHTML = h;
+}
+
+/* Movimientos en la computadora: pocas cifras arriba, tabla con filtros y orden (Stripe) y el detalle al lado (Linear). */
+const esPC = () => typeof matchMedia === 'function' && matchMedia('(min-width:980px)').matches;
+const tagsMov = m => `${m.cuota ? `<span class="tag g">${esc(m.cuota)}</span>` : ''}${m.fechaReal ? `<span class="tag" title="Fecha real">${m.tipo === 'ingreso' ? 'cobrado' : 'compra'} ${esc(ddmm(m.fechaReal))}</span>` : ''}${m.para ? `<span class="tag">${esc(m.para)}</span>` : ''}${m.revisar ? '<span class="tag w">revisar</span>' : ''}`;
+const notaBase = m => normTxt(String(m.nota || m.subcategoria || '').replace(/\(US\$[^)]*\)|\((cobrado|debitado) el [^)]*\)/g, '')).trim();
+const ORD_MOV = { fecha: (a, b) => a.fecha.localeCompare(b.fecha) || String(a.creado || '').localeCompare(String(b.creado || '')), monto: (a, b) => a.monto - b.monto || a.fecha.localeCompare(b.fecha),
+  categoria: (a, b) => a.categoria.localeCompare(b.categoria) || a.fecha.localeCompare(b.fecha), detalle: (a, b) => notaBase(a).localeCompare(notaBase(b)) || a.fecha.localeCompare(b.fecha) };
+function movsOrdenados(lista) { const O = S.movOrd || (S.movOrd = { k: 'fecha', d: -1 }); return lista.slice().sort((a, b) => O.d * (ORD_MOV[O.k] || ORD_MOV.fecha)(a, b)); }
+function movsPC(lista, ing, gas, filtros) {
+  const L = movsOrdenados(lista), O = S.movOrd, vis = L.slice(0, S.verMas);
+  if (!vis.some(m => m.id === S.movSel)) S.movSel = vis[0]?.id || null;
+  S.movVis = vis.map(m => m.id);
+  const th = (k, n, cls = '') => `<th class="${cls}${k ? ' ord' : ''}"${k ? ` data-act="mov-ord" data-k="${k}"` : ''}>${n}${O.k === k ? `<span class="fl">${O.d < 0 ? '↓' : '↑'}</span>` : ''}</th>`;
+  const col = m => m.tipo === 'ingreso' ? 'var(--pos)' : ({ esencial: 'var(--c-ess)', discrecional: 'var(--c-dis)' })[grupo(m.categoria)] || 'var(--c-otr)';
+  const neto = ing - gas;
+  let h = `<div class="stat kpi4"><div><b class="num">${corto(ing)}</b><span>Ingresos</span></div><div><b class="num">${corto(gas)}</b><span>Gastos</span></div>
+    <div><b class="num ${neto < 0 ? 'c-neg' : ''}">${corto(neto)}</b><span>Neto</span></div><div><b class="num">${lista.length}</b><span>Movimientos${S.filtro.alcance === 'anio' ? ' en ' + S.ym.slice(0, 4) : ' en ' + esc(ymNom(S.ym).toLowerCase())}</span></div></div>`;
+  h += filtros.replace('<div class="card">', '<div class="card barra">');
+  h += `<div class="ld"><div class="ld-l">`;
+  if (!vis.length) h += `<div class="card empty">No hay movimientos con estos filtros.</div>`;
+  else h += `<div class="card tabla"><table class="tbl movt"><thead><tr>${th('fecha', 'Fecha')}${th('detalle', 'Detalle')}${th('categoria', 'Categoría')}<th>Medio</th><th>Quién</th>${th('monto', 'Monto', 'r')}</tr></thead><tbody>
+    ${vis.map(m => `<tr class="${m.id === S.movSel ? 'sel' : ''}" data-act="mov-sel" data-id="${esc(m.id)}"><td class="num mut">${ddmm(m.fecha)}</td><td class="det"><span>${esc(m.nota || m.subcategoria)}</span>${tagsMov(m)}</td>
+      <td class="cat"><i style="--c:${col(m)}"></i>${esc(m.categoria)}</td><td class="mut">${esc(m.metodo)}</td><td class="mut">${esc(m.quien)}</td>
+      <td class="r num ${m.tipo === 'ingreso' ? 'c-pos' : ''}">${m.tipo === 'ingreso' ? '+' : '−'}${ars(m.monto).replace(/^−?\$ /, '$ ')}</td></tr>`).join('')}</tbody></table>
+    ${L.length > vis.length ? `<button class="btn sec full" style="margin-top:12px" data-act="ver-mas">Ver más (${L.length - vis.length})</button>` : ''}</div>`;
+  h += `</div><aside class="ld-r">${movDetalle(L.find(m => m.id === S.movSel))}</aside></div>`;
+  return h;
+}
+/** Panel de detalle de un movimiento: los datos, de dónde vino y los otros del mismo comercio en el último año. */
+function movDetalle(m) {
+  if (!m) return `<div class="card empty">Elegí un movimiento para ver el detalle.</div>`;
+  const k = notaBase(m), desde = restarDias(m.fecha, 365);
+  const otros = m.nota && k.length > 2 ? S.d.movs.filter(x => x.id !== m.id && x.tipo === m.tipo && x.fecha >= desde && notaBase(x) === k).sort((a, b) => b.fecha.localeCompare(a.fecha)) : [];
+  const prom = otros.length ? (otros.reduce((a, x) => a + x.monto, 0) + m.monto) / (otros.length + 1) : null;
+  const orig = String(m.origen || '');
+  const fila = (n, v) => v ? `<div class="kv"><span>${n}</span><span>${v}</span></div>` : '';
+  return `<div class="card det-card">
+    <div class="small mut">${m.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'} · ${esc(fechaLarga(m.fecha))}</div>
+    <h2 style="margin:6px 0 4px">${esc(m.nota || m.subcategoria)}</h2>
+    <div class="big-num num ${m.tipo === 'ingreso' ? 'c-pos' : ''}">${m.tipo === 'ingreso' ? '+' : '−'}${ars(m.monto).replace(/^−?\$ /, '$ ')}</div>
+    <div style="margin:4px 0 14px">${tagsMov(m)}</div>
+    ${fila('Categoría', esc(m.categoria) + ' › ' + esc(m.subcategoria))}${fila('Medio de pago', esc(m.metodo))}${fila('Quién', esc(m.quien))}${fila('Para', esc(m.para || ''))}
+    ${fila('Cuota', esc(m.cuota || ''))}${fila(m.tipo === 'ingreso' ? 'Cobrado el' : 'Fecha real', m.fechaReal ? fechaNum(m.fechaReal) : '')}
+    ${fila('Origen', orig ? esc(orig.startsWith('resumen:') ? 'Resumen de ' + orig.slice(8) : orig === 'cuotas' ? 'Cuota proyectada' : orig === 'planilla' ? 'Planilla 2026 (importada)' : orig === 'app' ? 'Carga en la app' : orig) : 'Carga a mano')}
+    <div class="row" style="margin-top:16px"><button class="btn" data-act="editar" data-id="${esc(m.id)}">Editar</button></div>
+    ${otros.length ? `<hr class="sep"><div class="small" style="font-weight:600;margin-bottom:6px">Mismo detalle en el último año</div>
+      <div class="small mut" style="margin-bottom:8px">${otros.length + 1} movimientos · promedio ${ars(prom)}</div>
+      ${otros.slice(0, 6).map(x => `<div class="kv lnk2" data-act="mov-sel" data-id="${esc(x.id)}"><span>${fechaNum(x.fecha)}</span><span class="num">${ars(x.monto)}</span></div>`).join('')}` : ''}
+    <p class="small mut" style="margin:14px 0 0">↑ ↓ para moverte · Enter para editar</p></div>`;
 }
 
 /* ───────── Hoja de carga / edición ───────── */
@@ -3202,6 +3317,8 @@ const ACT = {
   'ftipo': b => { S.filtro.tipo = b.dataset.v; vMovs(); },
   'falc': b => { S.filtro.alcance = b.dataset.v; vMovs(); },
   'ver-mas': () => { S.verMas += 300; vMovs(); },
+  'mov-sel': b => { S.movSel = b.dataset.id; vMovs(); },
+  'mov-ord': b => { const O = S.movOrd || (S.movOrd = { k: 'fecha', d: -1 }); if (O.k === b.dataset.k) O.d = -O.d; else { O.k = b.dataset.k; O.d = b.dataset.k === 'categoria' || b.dataset.k === 'detalle' ? 1 : -1; } vMovs(); },
   'imp-tj': b => { S.imp = Object.assign(S.imp || { estado: 'inicio' }, { tarjeta: b.dataset.v, texto: $('#imp-txt')?.value || '' }); vImportar(); },
   'imp-leer': () => impLeer(),
   'imp-guardar': () => impGuardar(),
@@ -3514,7 +3631,17 @@ const ON = {
 };
 document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && (S.f || S.fi)) cerrarSheet(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && (S.f || S.fi)) { cerrarSheet(); return; }
+  // Movimientos en la computadora: flechas para recorrer la tabla y Enter para editar (como una bandeja).
+  if (S.view !== 'movs' || S.f || S.fi || !esPC() || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '') || e.ctrlKey || e.metaKey || e.altKey) return;
+  const L = S.movVis || [], i = L.indexOf(S.movSel);
+  if ((e.key === 'ArrowDown' || e.key === 'j') && i < L.length - 1) { e.preventDefault(); S.movSel = L[i + 1]; vMovs(); $('.movt tr.sel')?.scrollIntoView({ block: 'nearest' }); }
+  else if ((e.key === 'ArrowUp' || e.key === 'k') && i > 0) { e.preventDefault(); S.movSel = L[i - 1]; vMovs(); $('.movt tr.sel')?.scrollIntoView({ block: 'nearest' }); }
+  else if (e.key === 'Enter' && S.movSel) { const m = S.d.movs.find(x => x.id === S.movSel); if (m) { e.preventDefault(); abrirForm(m); } }
+});
+// Al cruzar el ancho de la computadora, la vista cambia de diseño.
+if (typeof matchMedia === 'function') matchMedia('(min-width:980px)').addEventListener?.('change', () => { if (S.d) render(); });
 document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.preventDefault(); $('#drop').classList.add('over'); } });
 document.addEventListener('drop', e => { if (e.target.closest('#drop')) { e.preventDefault(); const fs = e.dataTransfer.files; if (fs.length) ON['imp-file']({ files: fs }); } });
 
@@ -3549,5 +3676,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }
