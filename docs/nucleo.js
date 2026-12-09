@@ -449,12 +449,95 @@ function recordatoriosDe(d, f) {
   return { fijos, vencen, faltan };
 }
 
+/* ───────── Vencimientos (Etapa 3) ───────── */
+/*
+ * Los que carga la familia (Config.vencimientos): { id, n, frec: 'mensual' | 'anual' | 'unica', dia (mensual),
+ * fecha ('MM-DD' si es anual, 'YYYY-MM-DD' si es única), antes (días de aviso; 3 si no se pone), fijo (id de un fijo: si su
+ * movimiento ya está en el mes, cuenta como pagado), quien ('' = los dos), activo }.
+ * Las tarjetas salen de los resúmenes: el vencimiento del último cargado y el próximo que trae impreso (estimado), y se
+ * avisan solo al titular (el nombre que va al final de la tarjeta). Lo marcado como pagado está en Config.vencPagados.
+ */
+const VENC_ANTES = 3;
+const vencAntes = v => { const n = Number(v && v.antes); return v && v.antes !== '' && v.antes !== null && v.antes !== undefined && isFinite(n) && n >= 0 ? Math.min(Math.round(n), 30) : VENC_ANTES; };
+/** Fechas en que vence v entre desde y hasta (incluidas). El día 31 en un mes corto es el último día del mes. */
+function vencFechasEntre(v, desde, hasta) {
+  const out = [];
+  if (!v || v.activo === false) return out;
+  if (v.frec === 'unica') { if (FECHA.test(v.fecha || '') && v.fecha >= desde && v.fecha <= hasta) out.push(v.fecha); return out; }
+  if (v.frec === 'anual') {
+    const md = String(v.fecha || '').slice(-5);
+    if (!/^\d{2}-\d{2}$/.test(md)) return out;
+    for (let y = Number(desde.slice(0, 4)); y <= Number(hasta.slice(0, 4)); y++) {
+      const ym = y + '-' + md.slice(0, 2), f = ym + '-' + pad(Math.min(Number(md.slice(3)), diasDelMes(ym)));
+      if (f >= desde && f <= hasta) out.push(f);
+    }
+    return out;
+  }
+  const dia = Number(v.dia);
+  if (!(dia >= 1 && dia <= 31)) return out;
+  for (let ym = desde.slice(0, 7); ym <= hasta.slice(0, 7); ym = ymMas(ym, 1)) {
+    const f = ym + '-' + pad(Math.min(dia, diasDelMes(ym)));
+    if (f >= desde && f <= hasta) out.push(f);
+  }
+  return out;
+}
+/** Titular de una tarjeta: el nombre después del último "·", si es una de las personas. */
+const titularTarjeta = (t, personas) => { const p = String(t || '').split('·'); const n = p.length > 1 ? p[p.length - 1].trim() : ''; return (personas || []).indexOf(n) >= 0 ? n : ''; };
+/**
+ * Vencimientos entre f − atras y f + adelante días, por fecha:
+ * [{ k, tipo: 'venc' | 'tarjeta', id, n, fecha, estimada, quien, antes, pagado, porFijo }].
+ */
+function vencimientosDe(d, f, adelante, atras) {
+  const desde = restarDias(f, atras || 0), hasta = restarDias(f, -(adelante === undefined || adelante === null ? 10 : adelante));
+  const cfg = d.cfg || {}, pag = cfg.vencPagados || {}, movs = d.movs || [], fijos = d.fijos || [], out = [];
+  (cfg.vencimientos || []).forEach(v => {
+    if (!v || !v.id || !v.n) return;
+    const fj = v.fijo ? fijos.filter(x => x.id === v.fijo)[0] : null;
+    vencFechasEntre(v, desde, hasta).forEach(fecha => {
+      const k = 'v:' + v.id + ':' + fecha, ym = fecha.slice(0, 7);
+      const porFijo = !!fj && fijosPendientesDe([fj], movs.filter(m => String(m.fecha).slice(0, 7) === ym)).length === 0;
+      out.push({ k, tipo: 'venc', id: v.id, n: v.n, fecha, estimada: false, quien: v.quien || '', antes: vencAntes(v), pagado: !!pag[k] || porFijo, porFijo });
+    });
+  });
+  (cfg.tarjetas || []).forEach(t => {
+    const R = (d.resumenes || []).filter(r => r.tarjeta === t && FECHA.test(r.cierre || '')).sort((a, b) => a.cierre < b.cierre ? -1 : a.cierre > b.cierre ? 1 : 0);
+    const u = R[R.length - 1];
+    if (!u) return;
+    const real = FECHA.test(u.vencimiento || '') ? u.vencimiento : '';
+    [[real, false], [String(u.proxVencimiento || ''), true]].forEach(x => {
+      const fecha = x[0];
+      if (!FECHA.test(fecha) || fecha < desde || fecha > hasta || (x[1] && real && fecha <= real)) return;
+      const k = 't:' + t + ':' + fecha;
+      out.push({ k, tipo: 'tarjeta', id: t, n: t, fecha, estimada: x[1], quien: titularTarjeta(t, cfg.personas), antes: VENC_ANTES, pagado: !!pag[k], porFijo: false });
+    });
+  });
+  return out.sort((a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : a.n < b.n ? -1 : a.n > b.n ? 1 : 0);
+}
+const esHabil = (f, feriados) => { const w = new Date(Date.UTC(+f.slice(0, 4), +f.slice(5, 7) - 1, +f.slice(8, 10))).getUTCDay(); return w !== 0 && w !== 6 && (feriados || []).indexOf(f) < 0; };
+/** El mismo día si es hábil; si no, el hábil anterior. */
+const habilAntes = (f, feriados) => { let x = f; for (let i = 0; i < 15 && !esHabil(x, feriados); i++) x = restarDias(x, 1); return x; };
+/**
+ * Avisos de vencimientos del día f en una franja, sin los pagados:
+ * - 'tarde' (19 h): desde "antes" días antes del vencimiento, mientras falte el aviso del día;
+ * - 'manana' (9 h): el día del vencimiento, o el hábil anterior si vence en fin de semana o feriado.
+ * clave identifica el aviso para no repetirlo.
+ */
+function avisosVencDe(d, f, franja, feriados) {
+  return vencimientosDe(d, f, 31, 0).filter(x => {
+    if (x.pagado) return false;
+    const dia = habilAntes(x.fecha, feriados);
+    if (franja === 'manana') return f >= dia && f <= x.fecha;
+    return x.antes > 0 && f >= restarDias(x.fecha, x.antes) && f < dia;
+  }).map(x => Object.assign({ clave: x.k + ':' + franja, diaAviso: habilAntes(x.fecha, feriados) }, x));
+}
+
 return {
   restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, numAR, fmtP, pct1, numS, nc,
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
   cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe,
-  fijosPendientesDe, diasDelMes, fechaMasMeses, recordatoriosDe
+  fijosPendientesDe, diasDelMes, fechaMasMeses, recordatoriosDe,
+  VENC_ANTES, vencFechasEntre, titularTarjeta, vencimientosDe, esHabil, habilAntes, avisosVencDe
 };
 })();

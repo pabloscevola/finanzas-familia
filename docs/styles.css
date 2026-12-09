@@ -525,3 +525,16 @@ details.plg-in>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(-
 /* Importes ocultos: el ojo de arriba resaltado, y los campos con montos borrosos hasta que se tocan (el formulario de carga queda a la vista) */
 #ojo[aria-pressed=true]{color:var(--acc)}
 body.oculto main input[inputmode=decimal]:not(:focus){color:transparent;text-shadow:0 0 8px var(--ink)}
+/* Vencimientos: la tarjeta de Mes y el editor de Ajustes */
+.vn{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line2)}
+.vn:last-child{border-bottom:0}
+.vn>div:first-child{min-width:0}
+.vn .btn{flex:none;min-height:34px;padding:0 12px;font-size:13px}
+.vn.ok b{color:var(--mut)}
+.vc{padding:12px 0;border-bottom:1px solid var(--line2)}
+.vc-1{display:flex;gap:8px;align-items:center}
+.vc-1 input{flex:1;min-width:0}
+.vc-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.vc-2 label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mut);min-width:0}
+.vc-2 input,.vc-2 select{min-height:36px;font-size:14px;padding:4px 8px}
+@media(min-width:980px){.vc-2{grid-template-columns:1.2fr 1fr .8fr .9fr 1.2fr}}

@@ -5,8 +5,8 @@
 // Cálculos compartidos con el servidor (docs/nucleo.js, cargado antes que este archivo).
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
-  REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.34.0';
+  REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe } = NUCLEO;
+const VERSION = '1.35.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -329,6 +329,7 @@ function vMes() {
       <div><span>Prom. gastos${comp.length ? ' · ' + comp.length + ' m' : ''}</span><b>${promGas ? corto(promGas) : '—'}</b></div>
     </div>
   </div>
+  ${vencMesCard(ym).replace('<div class="card">', '<div class="card" style="margin-top:16px">')}
   <div class="card" style="margin-top:16px"><h2>Presupuesto<small>${esHoy ? 'línea = ritmo del mes' : ''}</small></h2>${presupuesto(ym, comp, ritmo)}</div>
   </div><div>
   ${cierreCard(ym)}
@@ -355,7 +356,7 @@ function mesPC(ym, t, comp, promGas, ritmo, mep, aq, aqNuevo) {
       <div class="leg"><span style="--c:var(--c-ess)">Esenciales ${corto(t.ess)}</span><span style="--c:var(--c-dis)">Discrecionales ${corto(t.dis)}</span>${t.otr ? `<span style="--c:var(--c-otr)">Otros ${corto(t.otr)}</span>` : ''}<span style="--c:var(--c-aho)">Ahorro ${corto(Math.max(0, t.bal))}</span></div></div>
       ${T.html}</div>
   </div><div>
-    ${cierreCard(ym)}${fijosCard(ym)}${revisarCard(ym)}${claudeMesCard(ym, aq, aqNuevo)}${personasCard(ym)}
+    ${cierreCard(ym)}${vencMesCard(ym)}${fijosCard(ym)}${revisarCard(ym)}${claudeMesCard(ym, aq, aqNuevo)}${personasCard(ym)}
   </div></div>`;
 }
 /** Presupuesto del mes como tabla (computadora): gastado, tope, uso con el ritmo del mes, disponible y promedio. */
@@ -483,6 +484,65 @@ function cierreCard(ym) {
     <div class="row" style="margin-top:12px">${c
       ? `<div class="small mut">Cerrado${M.cerradoPor ? ' por ' + esc(M.cerradoPor) : ''}. Tipo de cambio del cierre: ${ars(M.mep || 0)}</div><button class="btn sec" data-act="reabrir">Reabrir</button>`
       : `<button class="btn full" data-act="cerrar-mes">Cerrar ${esc(ymNom(ym))}</button>`}</div>${pc ? '</div></details>' : '</div>'}`;
+}
+/* ───────── Vencimientos (Etapa 3) ───────── */
+const DSEM = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+function cuandoVence(f) {
+  const d = diasEntre(hoy(), f);
+  return d === 0 ? 'hoy' : d === 1 ? 'mañana' : d === -1 ? 'ayer' : DSEM[new Date(f + 'T12:00:00').getDay()] + ' ' + ddmm(f);
+}
+/** En el mes en curso: lo que vence en los próximos 10 días y lo vencido en los últimos 5 sin pagar. */
+function vencMesCard(ym) {
+  if (ym !== hoy().slice(0, 7)) return '';
+  const h = hoy(), L = vencimientosDe(S.d, h, 10, 5).filter(x => x.fecha >= h || !x.pagado);
+  if (!L.length) return '';
+  const pend = L.filter(x => !x.pagado).length;
+  return `<div class="card"><h2>Próximos vencimientos<small>${pend ? pend + (pend === 1 ? ' sin pagar' : ' sin pagar') : 'todo pagado'}</small></h2>${L.map(x => `
+    <div class="vn${x.pagado ? ' ok' : ''}"><div><b>${esc(x.tipo === 'tarjeta' ? 'Tarjeta ' + x.n : x.n)}</b><div class="small mut">${x.fecha < h && !x.pagado ? '<span class="tag w" style="margin-left:0">venció</span> ' : ''}${esc(cuandoVence(x.fecha))}${x.estimada ? ' · fecha estimada' : ''}${x.quien ? ' · ' + esc(x.quien) : ''}</div></div>
+    ${x.porFijo ? '<span class="small mut">pagado: el fijo ya está cargado</span>' : `<button class="btn sec" data-act="venc-pag" data-k="${esc(x.k)}">${x.pagado ? 'Pagado ✓' : 'Ya lo pagué'}</button>`}</div>`).join('')}</div>`;
+}
+/** Ajustes: la lista de vencimientos, con un borrador mientras se edita. */
+function vencCard() {
+  if (!S.edVenc) S.edVenc = JSON.parse(JSON.stringify(cfg().vencimientos || []));
+  const E = S.edVenc, c = cfg(), y = hoy().slice(0, 4);
+  const fila = (v, i) => `<div class="vc"><div class="vc-1"><input type="text" data-vc="${i}" data-k="n" value="${esc(v.n || '')}" placeholder="Nombre (ej.: Expensas del lote)" aria-label="Nombre"><button class="ibtn" data-act="vc-del" data-i="${i}" aria-label="Quitar">✕</button></div>
+    <div class="vc-2">
+      <label><span>Se repite</span><select data-on="vc-frec" data-vc="${i}" data-k="frec">${[['mensual', 'Todos los meses'], ['anual', 'Todos los años'], ['unica', 'Una sola vez']].map(([k, n]) => `<option value="${k}" ${(v.frec || 'mensual') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label><span>${(v.frec || 'mensual') === 'mensual' ? 'Día del mes' : 'Fecha'}</span>${(v.frec || 'mensual') === 'mensual'
+        ? `<input type="number" min="1" max="31" inputmode="numeric" data-vc="${i}" data-k="dia" value="${esc(v.dia || '')}">`
+        : `<input type="date" data-vc="${i}" data-k="fecha" value="${esc(v.frec === 'anual' ? (/^\d{2}-\d{2}$/.test(v.fecha || '') ? y + '-' + v.fecha : '') : v.fecha || '')}">`}</label>
+      <label><span>Avisar días antes</span><input type="number" min="0" max="30" inputmode="numeric" data-vc="${i}" data-k="antes" value="${esc(v.antes === undefined || v.antes === '' ? VENC_ANTES : v.antes)}"></label>
+      <label><span>Avisar a</span><select data-vc="${i}" data-k="quien"><option value="">Los dos</option>${c.personas.map(p => `<option ${v.quien === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
+      <label><span>Fijo asociado</span><select data-vc="${i}" data-k="fijo"><option value="">Ninguno</option>${S.d.fijos.filter(f => f.tipo !== 'ingreso').map(f => `<option value="${esc(f.id)}" ${v.fijo === f.id ? 'selected' : ''}>${esc(f.desc)}</option>`).join('')}</select></label>
+    </div></div>`;
+  return `<div class="card"><h2>Vencimientos<small>${E.length}</small></h2>
+    <p class="small mut" style="margin-top:0">Avisan unos días antes (a las 19 h) y el mismo día (a las 9 h); si vence un fin de semana o feriado, el día hábil anterior. Con un fijo asociado, cuando su movimiento ya está cargado en el mes cuenta como pagado. Las tarjetas avisan solas con las fechas de cada resumen, solo a su titular.</p>
+    ${E.map(fila).join('') || '<div class="empty small">Todavía no hay vencimientos.</div>'}
+    <div class="row" style="margin-top:12px"><button class="btn" data-act="vc-guardar">Guardar vencimientos</button><button class="btn sec" data-act="vc-add">Agregar vencimiento</button></div></div>`;
+}
+function leerVenc() {
+  $$('[data-vc]').forEach(el => {
+    const x = S.edVenc?.[Number(el.dataset.vc)]; if (!x) return;
+    const k = el.dataset.k; let v = el.value;
+    if (k === 'dia' || k === 'antes') v = v === '' ? '' : Number(v);
+    if (k === 'fecha' && x.frec === 'anual') v = v ? v.slice(5) : '';
+    x[k] = v;
+  });
+}
+/** Lista para guardar, o el texto del problema. */
+function vencValidos(E) {
+  const L = [];
+  for (const [i, v] of E.entries()) {
+    const n = String(v.n || '').trim(), frec = ['mensual', 'anual', 'unica'].includes(v.frec) ? v.frec : 'mensual';
+    if (!n) { if (!v.dia && !v.fecha) continue; return 'Falta el nombre de un vencimiento'; }
+    const dia = Number(v.dia), fecha = String(v.fecha || '');
+    if (frec === 'mensual' && !(dia >= 1 && dia <= 31)) return 'Falta el día del mes de “' + n + '”';
+    if (frec === 'anual' && !/^\d{2}-\d{2}$/.test(fecha)) return 'Falta la fecha de “' + n + '”';
+    if (frec === 'unica' && !/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return 'Falta la fecha de “' + n + '”';
+    const antes = v.antes === '' || v.antes === undefined ? VENC_ANTES : Math.max(0, Math.min(30, Math.round(Number(v.antes) || 0)));
+    L.push(Object.assign({ id: v.id || 'vc' + Date.now().toString(36) + i, n, frec }, frec === 'mensual' ? { dia } : { fecha }, { antes, quien: cfg().personas.includes(v.quien) ? v.quien : '', fijo: v.fijo || '', activo: v.activo !== false }));
+  }
+  return L;
 }
 function fijosCard(ym) {
   const p = fijosPendientes(ym);
@@ -1103,7 +1163,8 @@ async function impGuardar() {
   if (aprendidas) { const poner = {}; for (const k in reglas) if (JSON.stringify(reglas[k]) !== JSON.stringify((cfg().reglas || {})[k])) poner[k] = reglas[k]; await encolar('aprenderReglas', [{ poner }]); }
   // Totales de los resúmenes de tarjeta: sirven para sugerir el saldo a pagar de cada tarjeta en el balance.
   const res = grupos.filter(g => cfg().tarjetas.includes(g.tarjeta) && /^\d{4}-\d{2}-\d{2}$/.test(g.meta.cierre || '') && (g.meta.totalARS || g.meta.totalUSD))
-    .map(g => ({ tarjeta: g.tarjeta, cierre: g.meta.cierre, vencimiento: /^\d{4}-\d{2}-\d{2}$/.test(g.meta.vencimiento || '') ? g.meta.vencimiento : '', totalARS: Number(g.meta.totalARS) || 0, totalUSD: Number(g.meta.totalUSD) || 0 }));
+    .map(g => ({ tarjeta: g.tarjeta, cierre: g.meta.cierre, vencimiento: /^\d{4}-\d{2}-\d{2}$/.test(g.meta.vencimiento || '') ? g.meta.vencimiento : '', totalARS: Number(g.meta.totalARS) || 0, totalUSD: Number(g.meta.totalUSD) || 0,
+      proxCierre: /^\d{4}-\d{2}-\d{2}$/.test(g.meta.proximoCierre || '') ? g.meta.proximoCierre : '', proxVencimiento: /^\d{4}-\d{2}-\d{2}$/.test(g.meta.proximoVencimiento || '') ? g.meta.proximoVencimiento : '' }));
   if (res.length) await encolar('saveResumenes', [res]);
   // Lista de cierre: con mes calendario, una tarjeta completa el mes anterior al de su cierre (el resumen que cierra el
   // 26/12 trae lo que faltaba de noviembre). Si cierra el último día del mes, ya completa ese mismo mes.
@@ -3274,6 +3335,7 @@ function vAjustes() {
       <input type="text" inputmode="decimal" data-fijo="${i}" data-k="monto" value="${esc(montoTxt(f.monto))}"><button class="ibtn" data-act="fijo-del" data-i="${i}" aria-label="Quitar">✕</button></div>`).join('')}
     <div class="row" style="margin-top:12px"><button class="btn" data-act="fijos-guardar">Guardar fijos</button><button class="btn sec" data-act="fijo-nuevo">Agregar desde un formulario</button></div></div>
 `]);
+  A.push(['venc', vencCard()]);
   A.push(['medios', mediosCard()]); A.push(['finmes', finDeMesCard()]); A.push(['claude', iaCard()]);
   A.push(['etiquetas', `<div class="card"><h2>Etiquetas “para”</h2>
     <label class="f" for="aj-et">Separadas por coma</label><input type="text" id="aj-et" value="${esc(c.etiquetas.join(', '))}">
@@ -3286,12 +3348,12 @@ function vAjustes() {
   const H = Object.fromEntries(A);
   if (esPC()) { $('#v-ajustes').innerHTML = ajustesPC(H); return; }
   const col = ks => ks.map(k => H[k]).join(' ');
-  const h = `<div class="grid2"><div>${col(['celular', 'avisos', 'dolar', 'presu'])}</div><div>${col(['fijos', 'medios', 'finmes', 'claude', 'etiquetas', 'cats', 'reglas', 'respaldo'])}</div></div>`;
+  const h = `<div class="grid2"><div>${col(['celular', 'avisos', 'dolar', 'presu'])}</div><div>${col(['fijos', 'venc', 'medios', 'finmes', 'claude', 'etiquetas', 'cats', 'reglas', 'respaldo'])}</div></div>`;
   $('#v-ajustes').innerHTML = h;
 }
 /* Ajustes en la computadora: un índice al costado y una sección a la vez (como los ajustes de Stripe o Linear). */
 const AJ_INDICE = [['General', [['celular', 'Este celular'], ['avisos', 'Notificaciones'], ['dolar', 'Dólar']]],
-  ['Plata del mes', [['presu', 'Presupuesto'], ['fijos', 'Ingresos y gastos fijos'], ['finmes', 'Fin de mes']]],
+  ['Plata del mes', [['presu', 'Presupuesto'], ['fijos', 'Ingresos y gastos fijos'], ['venc', 'Vencimientos'], ['finmes', 'Fin de mes']]],
   ['Cómo se carga', [['medios', 'Medios de pago y tarjetas'], ['cats', 'Categorías'], ['etiquetas', 'Etiquetas “para”'], ['reglas', 'Reglas aprendidas']]],
   ['Claude y datos', [['claude', 'Modelos de Claude'], ['respaldo', 'Respaldo y exportación']]]];
 function ajustesPC(H) {
@@ -3305,7 +3367,8 @@ function ajustesPC(H) {
 const FB_VER = '13.4.0';
 const AVISOS_PUSH = [['alertas', 'Alertas de tus reglas', 'Cuando una regla empieza a cumplirse. Se revisan a las 19 h, con los precios del cierre.'], ['bonos', 'Pagos de bonos de la cartera', 'Hasta 5 días antes de cada pago de renta o amortización.'],
   ['diario', 'Revisión de una posición del diario', 'El día que pusiste para revisarla, a las 19 h.'], ['cierre', 'Mes sin cerrar', 'Los días 5, 10 y 15, si el mes anterior sigue abierto.'], ['quincena', 'Revisión de mitad de mes', 'Cuando el otro celular la genera.'],
-  ['fijos', 'Fijos sin confirmar', 'Dos días después de su fecha, si todavía no están en el mes.'], ['tarjetas', 'Resúmenes de tarjeta', 'Dos días antes del vencimiento, y cuando el resumen siguiente ya debería haber llegado y no se cargó.']];
+  ['fijos', 'Fijos sin confirmar', 'Dos días después de su fecha, si todavía no están en el mes.'], ['tarjetas', 'Resúmenes de tus tarjetas', 'Tres días antes del vencimiento y el mismo día; también cuando el resumen siguiente ya debería haber llegado y no se cargó.'],
+  ['vencimientos', 'Vencimientos', 'Los que cargan en Ajustes (expensas, patente, seguros): unos días antes y el mismo día, salvo que ya estén pagados.']];
 /** Avisos que existían cuando el celular activó las notificaciones (los de la versión 1.23.0, si no lo guardó). */
 const AVISOS_N1 = ['alertas', 'bonos', 'diario', 'cierre', 'quincena'];
 /** Los tipos de aviso nuevos quedan elegidos en los celulares que ya tenían notificaciones (se pueden apagar en Ajustes). null si no hay nuevos. */
@@ -3474,6 +3537,21 @@ async function quincenaAuto(f = hoy()) {
   } catch (e) { reintentar(600000); }
 }
 const ACT = {
+  'vc-add': () => { leerVenc(); S.edVenc.push({ id: 'vc' + Date.now().toString(36), n: '', frec: 'mensual', dia: '', antes: VENC_ANTES, quien: '', fijo: '' }); vAjustes(); },
+  'vc-del': b => { leerVenc(); S.edVenc.splice(Number(b.dataset.i), 1); vAjustes(); toast('Quitado: tocá “Guardar vencimientos” para confirmar'); },
+  'vc-guardar': () => {
+    leerVenc();
+    const L = vencValidos(S.edVenc);
+    if (typeof L === 'string') { toast(L); return; }
+    S.edVenc = null;
+    encolar('saveConfig', ['vencimientos', L], { msg: L.length === 1 ? 'Vencimiento guardado' : 'Vencimientos guardados' });
+  },
+  'venc-pag': b => {
+    const k = b.dataset.k, P = Object.assign({}, cfg().vencPagados || {}), lim = restarDias(hoy(), 120);
+    if (P[k]) delete P[k]; else P[k] = hoy();
+    Object.keys(P).forEach(x => { if (x.slice(-10) < lim) delete P[x]; });
+    encolar('saveConfig', ['vencPagados', P], { msg: P[k] ? 'Marcado como pagado: no avisa más' : 'Vuelve a quedar sin pagar' });
+  },
   'ojo': () => { OCULTO = !OCULTO; store.set('ocultar', OCULTO); render(); },
   'esc-pre': b => { Object.assign(escP(), ESC_PRE[Number(b.dataset.i)][1]); store.set('esc', S.esc); vAnio(); },
   'fi-ratio': b => { leerFi(); const n = S.fi?.k === 'activo' ? S.fi : S.fi?.nuevo; if (!n) return; n.ratio = Number(b.dataset.r); if (b.dataset.o) n.subyacente = b.dataset.o; fiRender(); },
@@ -3540,9 +3618,9 @@ const ACT = {
   'imp-cancelar': () => { S.imp = null; vImportar(); },
   'imp-sel': b => { S.impSel = Number(b.dataset.i); vImportar(); },
   'aj-sec': b => {
-    // Presupuesto, categorías y medios guardan el borrador al cambiar de sección; en las demás, lo escrito sin guardar se avisa antes.
-    leerPres(); leerCats(); leerEd();
-    const sucio = !['presu', 'cats', 'medios'].includes(S.ajSec) && $$('.aj-c input, .aj-c textarea, .aj-c select').some(el => el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked : el.tagName === 'SELECT' ? [...el.options].some(o => o.selected !== o.defaultSelected) : el.value !== el.defaultValue);
+    // Presupuesto, categorías, medios y vencimientos guardan el borrador al cambiar de sección; en las demás, lo escrito sin guardar se avisa antes.
+    leerPres(); leerCats(); leerEd(); leerVenc();
+    const sucio = !['presu', 'cats', 'medios', 'venc'].includes(S.ajSec) && $$('.aj-c input, .aj-c textarea, .aj-c select').some(el => el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked : el.tagName === 'SELECT' ? [...el.options].some(o => o.selected !== o.defaultSelected) : el.value !== el.defaultValue);
     if (sucio && S.ajAviso !== b.dataset.v) { S.ajAviso = b.dataset.v; toast('Hay cambios sin guardar en esta sección. Guardalos, o tocá de nuevo para salir sin guardar.'); return; }
     S.ajAviso = ''; S.ajSec = b.dataset.v; vAjustes(); scrollTo(0, 0);
   },
@@ -3813,6 +3891,7 @@ document.addEventListener('click', e => {
   ACT[b.dataset.act]?.(b, e);
 });
 const ON = {
+  'vc-frec': () => { leerVenc(); vAjustes(); },
   'ocultar-siempre': el => { store.set('ocultarSiempre', el.checked); if (el.checked) { OCULTO = true; store.set('ocultar', true); } render(); },
   esc: el => { const P = escP(), k = el.dataset.k; if (k === 'gastos') P.gastos = el.value; else { const v = parseCant(String(el.value).replace('%', '').trim() || '0'); if (isFinite(v)) P[k] = v; } store.set('esc', P); vAnio(); },
   'f': el => { S.filtro[el.dataset.k] = el.value; clearTimeout(ON.t); ON.t = setTimeout(() => { const pos = el.selectionStart; vMovs(); const n = $(`[data-on="f"][data-k="${el.dataset.k}"]`); if (n && el.dataset.k === 'q') { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} } }, el.tagName === 'INPUT' ? 250 : 0); },
@@ -3854,7 +3933,7 @@ const ON = {
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
   'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'ocultar-siempre', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'ocultar-siempre', 'vc-frec', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && (S.f || S.fi)) { cerrarSheet(); return; }
@@ -3913,5 +3992,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }
