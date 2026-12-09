@@ -34,7 +34,7 @@ privado/         NO está en git (.gitignore). Servidor, datos y notas personale
 
 ## Diseño
 
-Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, tarjetas blancas con borde de 1px. El modo claro u oscuro es automático, con `light-dark()`. La tipografía es Inter con cifras tabulares. El verde y el rojo se usan solo para positivo y negativo. En la computadora la navegación es una barra lateral y en el celular va abajo. Los tokens están al principio de `docs/styles.css`; reutilizalos y no inventes colores nuevos.
+Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, tarjetas blancas con borde de 1px. El modo claro u oscuro es automático, con `light-dark()`. La tipografía es Inter con cifras tabulares. El verde y el rojo se usan solo para positivo y negativo. En la computadora la navegación es una barra lateral y en el celular va abajo. En la computadora (desde 980 px, con `esPC()`) cada pantalla tiene su versión: pocas cifras arriba (`.stat.kpi4`), lista o tabla con el detalle al costado (Linear y Stripe) y lo avanzado plegado (`details.plg`, Notion); el celular no cambia. Los tokens están al principio de `docs/styles.css`; reutilizalos y no inventes colores nuevos.
 
 ## Funciones actuales (Etapa 1)
 
