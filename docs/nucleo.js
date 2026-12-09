@@ -428,7 +428,8 @@ const fechaMasMeses = (f, n) => { const ym = ymMas(f.slice(0, 7), n); return ym 
  * Recordatorios del día f:
  * - fijos: los del mes que pasaron su día hace 2 o más sin confirmarse, y los que queden del mes anterior si sigue abierto: [{ym, id, desc}];
  * - vencen: resúmenes de tarjeta cargados que vencen entre hoy y dentro de 2 días: [{tarjeta, vencimiento, cierre}];
- * - faltan: tarjetas cuyo resumen siguiente no se cargó 5 días después del cierre esperado (un mes después del último): [{tarjeta, ultimo, esperado}].
+ * - faltan: tarjetas cuyo resumen siguiente no se cargó 5 días después del cierre esperado (el próximo cierre impreso en el último
+ *   resumen o, si no lo trae, un mes después del último cierre): [{tarjeta, ultimo, esperado}].
  */
 function recordatoriosDe(d, f) {
   const ym = f.slice(0, 7), dia = Number(f.slice(8, 10)), meses = d.meses || {}, movs = d.movs || [], fijos = [];
@@ -442,8 +443,8 @@ function recordatoriosDe(d, f) {
     .map(r => ({ tarjeta: r.tarjeta, vencimiento: r.vencimiento, cierre: r.cierre })).sort((a, b) => a.vencimiento.localeCompare(b.vencimiento));
   const faltan = [];
   for (const t of tj) {
-    const u = R.filter(r => r.tarjeta === t).map(r => r.cierre).sort().pop(); if (!u) continue;
-    const esp = fechaMasMeses(u, 1);
+    const U = R.filter(r => r.tarjeta === t).sort((x, y) => x.cierre < y.cierre ? -1 : x.cierre > y.cierre ? 1 : 0).pop(); if (!U) continue;
+    const u = U.cierre, px = String(U.proxCierre || ''), esp = FECHA.test(px) && px > u ? px : fechaMasMeses(u, 1);
     if (restarDias(esp, -5) <= f) faltan.push({ tarjeta: t, ultimo: u, esperado: esp });
   }
   return { fijos, vencen, faltan };
