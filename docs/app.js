@@ -6,7 +6,7 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.31.0';
+const VERSION = '1.32.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -821,29 +821,55 @@ function vImportar() {
       ${nDup ? `<div class="alert info"><div><b>${nDup} renglones ya estaban cargados</b> (iguales o desglosados en varios movimientos). Quedan sin tildar para no contarlos dos veces; revisalos igual.</div></div>` : ''}
       ${nOtra ? `<div class="alert"><div><b>${nOtra === 1 ? 'Un renglón coincide' : nOtra + ' renglones coinciden'} con un movimiento de otra persona</b> (mismo monto y fecha). ${nOtra === 1 ? 'Queda tildado' : 'Quedan tildados'}: destildalo solo si es el mismo gasto.</div></div>` : ''}
       <div class="chk"><input type="checkbox" id="imp-fut" data-on="imp-fut" ${I.futuras ? 'checked' : ''}><label for="imp-fut">Crear las cuotas futuras de las compras en cuotas<span class="hint">Se proyectan el 1° de cada mes; si después vienen en el resumen se detectan como ya cargadas</span></label></div></div>`;
-    I.grupos.forEach((g, gi) => {
-      const consumos = g.items.filter(x => importable(x) && x.tipo === 'gasto').reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
-      const hayUSD = g.items.some(x => x.moneda === 'USD' && importable(x));
-      const ctl = controlResumen(g), acl = String((g.meta.control && g.meta.control.aclaracion) || '').trim();
-      const totTxt = ctl ? (g.meta.totalARS < 0 ? '−' : '') + corto(Math.abs(g.meta.totalARS || 0)) + (g.meta.totalUSD ? ' · ' + usd2(g.meta.totalUSD) : '') : '';
-      h += `<div class="card"><h2 style="flex-wrap:wrap">${esc(g.nombre)}<small>${g.meta.cierre ? 'cierre ' + esc(g.meta.cierre) : ''}</small></h2>
-        <div class="row" style="margin:-4px 0 10px"><select data-on="imp-gtj" data-g="${gi}" aria-label="Tarjeta">${fuentes().map(x => `<option ${x === g.tarjeta ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
-          ${cfg().tarjetas.includes(g.tarjeta) ? '' : `<select data-on="imp-gq" data-g="${gi}" aria-label="¿De quién es?">${cfg().personas.map(p => `<option value="${esc(p)}" ${p === g.quien ? 'selected' : ''}>De ${esc(p)}</option>`).join('')}</select>`}</div>
-        ${g.meta.tjDudosa ? `<div class="alert" style="margin:0 0 10px"><div><b>Revisá la tarjeta.</b> No se pudo saber con seguridad de cuál es${g.meta.titular ? ' (titular: ' + esc(g.meta.titular) + ')' : ''}: elegila arriba.</div></div>` : ''}
-        ${hayUSD ? `<div class="row" style="margin:0 0 10px"><label class="small mut" for="usd-${gi}" style="flex:none">Dólar para lo que está en US$</label><input id="usd-${gi}" type="text" inputmode="decimal" data-on="imp-gusd" data-g="${gi}" value="${esc(montoTxt(g.usd))}" style="max-width:140px;flex:none"><span class="small mut">${esc(g.usdFuente || '')}</span></div>` : ''}
-        <div class="stat"><div><b>${g.items.length}</b><span>renglones</span></div><div><b class="num">${corto(consumos)}</b><span>consumos e impuestos</span></div>
-        ${ctl ? `<div><b class="num">${totTxt}</b><span>total a pagar</span></div><div><b class="${ctl.ok ? 'ok' : 'ko'}">${ctl.ok ? '✓ cierra' : esc(ctl.txt)}</b><span>${ctl.ok ? 'control del resumen' : 'no cierra: revisar'}</span></div>` : ''}</div>
-        ${acl ? `<div class="alert ${ctl && !ctl.ok ? '' : 'info'}" style="margin:0 0 12px"><div>${esc(acl)}</div></div>` : ctl && !ctl.ok ? '<div class="alert" style="margin:0 0 12px"><div>Lo leído no coincide con el total a pagar. Compará con el PDF: puede faltar o sobrar un renglón.</div></div>' : ''}
-        <div>${g.items.map((x, i) => `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-g="${gi}" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
-          <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(ddmm(x.fechaReal || x.fecha))}${x.fechaReal && !x.cobrado ? ' · cuenta en ' + esc(ymNom(x.fecha.slice(0, 7))) : ''}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · ' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${x.flag ? `<span class="tag ${/^(ya cargado|hay uno igual)/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
-          <div class="r num"><b>${x.tipo === 'ingreso' ? '+' : x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
-          ${NO_IMPORTA[x.clase] ? `<div class="sel mut small">${NO_IMPORTA[x.clase]}</div>` : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
-            <select data-on="imp-sub" data-g="${gi}" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>`).join('')}</div></div>`;
-    });
+    if (esPC()) { $('#v-importar').innerHTML = impBandejaPC(I, todos, sel, sum, h); impPersistir(); return; }
+    I.grupos.forEach((g, gi) => { h += impGrupoCard(g, gi); });
     h += `<div class="row" style="margin-top:16px"><button class="btn" data-act="imp-guardar" ${I.guardando ? 'disabled' : ''}>${I.guardando ? 'Guardando…' : `Guardar ${sel.length} movimientos · ${ars(sum)}`}</button><button class="btn sec" data-act="imp-cancelar" ${I.guardando ? 'disabled' : ''}>Descartar</button></div>`;
   }
   $('#v-importar').innerHTML = h;
   impPersistir();
+}
+/** Un resumen en la revisión: tarjeta, control y renglones. ver: qué renglones mostrar (bandeja de la compu); filtro: sus botones. */
+function impGrupoCard(g, gi, ver, filtro) {
+  const consumos = g.items.filter(x => importable(x) && x.tipo === 'gasto').reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
+  const hayUSD = g.items.some(x => x.moneda === 'USD' && importable(x));
+  const ctl = controlResumen(g), acl = String((g.meta.control && g.meta.control.aclaracion) || '').trim();
+  const totTxt = ctl ? (g.meta.totalARS < 0 ? '−' : '') + corto(Math.abs(g.meta.totalARS || 0)) + (g.meta.totalUSD ? ' · ' + usd2(g.meta.totalUSD) : '') : '';
+  return `<div class="card imp-g"><h2 style="flex-wrap:wrap">${esc(g.nombre)}<small>${g.meta.cierre ? 'cierre ' + esc(g.meta.cierre) : ''}</small></h2>
+    <div class="row" style="margin:-4px 0 10px"><select data-on="imp-gtj" data-g="${gi}" aria-label="Tarjeta">${fuentes().map(x => `<option ${x === g.tarjeta ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+      ${cfg().tarjetas.includes(g.tarjeta) ? '' : `<select data-on="imp-gq" data-g="${gi}" aria-label="¿De quién es?">${cfg().personas.map(p => `<option value="${esc(p)}" ${p === g.quien ? 'selected' : ''}>De ${esc(p)}</option>`).join('')}</select>`}</div>
+    ${g.meta.tjDudosa ? `<div class="alert" style="margin:0 0 10px"><div><b>Revisá la tarjeta.</b> No se pudo saber con seguridad de cuál es${g.meta.titular ? ' (titular: ' + esc(g.meta.titular) + ')' : ''}: elegila arriba.</div></div>` : ''}
+    ${hayUSD ? `<div class="row" style="margin:0 0 10px"><label class="small mut" for="usd-${gi}" style="flex:none">Dólar para lo que está en US$</label><input id="usd-${gi}" type="text" inputmode="decimal" data-on="imp-gusd" data-g="${gi}" value="${esc(montoTxt(g.usd))}" style="max-width:140px;flex:none"><span class="small mut">${esc(g.usdFuente || '')}</span></div>` : ''}
+    <div class="stat"><div><b>${g.items.length}</b><span>renglones</span></div><div><b class="num">${corto(consumos)}</b><span>consumos e impuestos</span></div>
+    ${ctl ? `<div><b class="num">${totTxt}</b><span>total a pagar</span></div><div><b class="${ctl.ok ? 'ok' : 'ko'}">${ctl.ok ? '✓ cierra' : esc(ctl.txt)}</b><span>${ctl.ok ? 'control del resumen' : 'no cierra: revisar'}</span></div>` : ''}</div>
+    ${acl ? `<div class="alert ${ctl && !ctl.ok ? '' : 'info'}" style="margin:0 0 12px"><div>${esc(acl)}</div></div>` : ctl && !ctl.ok ? '<div class="alert" style="margin:0 0 12px"><div>Lo leído no coincide con el total a pagar. Compará con el PDF: puede faltar o sobrar un renglón.</div></div>' : ''}
+    ${filtro ? filtro : ''}<div>${g.items.map((x, i) => !ver || ver(x) ? `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-g="${gi}" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
+      <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(ddmm(x.fechaReal || x.fecha))}${x.fechaReal && !x.cobrado ? ' · cuenta en ' + esc(ymNom(x.fecha.slice(0, 7))) : ''}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · ' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${x.flag ? `<span class="tag ${/^(ya cargado|hay uno igual)/.test(x.flag) ? 'w' : 'g'}" style="margin-left:0;white-space:normal">${esc(x.flag)}</span>` : ''}</div>
+      <div class="r num"><b>${x.tipo === 'ingreso' ? '+' : x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
+      ${NO_IMPORTA[x.clase] ? `<div class="sel mut small">${NO_IMPORTA[x.clase]}</div>` : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
+    <select data-on="imp-sub" data-g="${gi}" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>` : '').join('')}</div></div>`;
+}
+/* Resúmenes en la computadora, como bandeja (Linear): los archivos a la izquierda y los renglones del elegido a la derecha,
+   con el botón de guardar siempre a la vista arriba. */
+const impMirar = x => !!x.flag || (!x.ok && importable(x));
+function impBandejaPC(I, todos, sel, sum, cab) {
+  const n = I.grupos.length; if (!(S.impSel >= 0 && S.impSel < n)) S.impSel = 0;
+  const gi = S.impSel, g = I.grupos[gi], F = S.impFil === 'mirar' ? 'mirar' : 'todos';
+  const lista = I.grupos.map((g, i) => {
+    const ctl = controlResumen(g), nOk = g.items.filter(x => x.ok && importable(x)).length, nM = g.items.filter(impMirar).length;
+    const est = g.meta.tjDudosa ? ['w', 'revisar la tarjeta'] : ctl ? (ctl.ok ? ['ok', 'cierra'] : ['x', 'no cierra']) : ['', 'sin control'];
+    const cons = g.items.filter(x => importable(x) && x.tipo === 'gasto' && x.ok).reduce((a, x) => a + (x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
+    return `<div class="bj-it${i === gi ? ' sel' : ''}" data-act="imp-sel" data-i="${i}" role="button" tabindex="0"><div class="bj-n"><b>${esc(g.nombre)}</b><span class="num">${corto(cons)}</span></div><div class="small" style="margin-top:2px">${esc(g.tarjeta)}${nM ? ` · <span style="color:var(--warn)">${nM} para mirar</span>` : ''}</div>
+      <div class="bj-d small mut"><span>${g.meta.cierre ? 'cierre ' + esc(ddmm(g.meta.cierre)) + ' · ' : ''}${nOk} de ${g.items.length} tildados</span><span class="est-p ${est[0]}">${est[1]}</span></div></div>`;
+  }).join('');
+  const nM = g.items.filter(impMirar).length;
+  const filtro = `<div class="chips bj-f"><button class="chip ${F === 'todos' ? 'on' : ''}" data-act="imp-fil" data-v="todos">Todos <span class="mut">${g.items.length}</span></button><button class="chip ${F === 'mirar' ? 'on' : ''}" data-act="imp-fil" data-v="mirar">Para mirar <span class="mut">${nM}</span></button></div>`;
+  const ver = F === 'mirar' ? impMirar : null;
+  const cuerpo = F === 'mirar' && !nM ? impGrupoCard(g, gi, () => false, filtro).replace(/<div><\/div><\/div>$/, '<div class="empty small">Nada para mirar en este resumen: no hay renglones ya cargados ni destildados.</div></div>') : impGrupoCard(g, gi, ver, filtro);
+  const fut = /<div class="chk"><input type="checkbox" id="imp-fut"[\s\S]*?<\/label><\/div>/.exec(cab), alertas = cab.replace(/^[\s\S]*?<\/h2>/, '').replace(/<div class="chk">[\s\S]*$/, '');
+  return `<div class="card bj-top"><div><b>Revisión</b><span class="mut">${n} ${n === 1 ? 'resumen' : 'resúmenes'} · ${todos.length} renglones · ${sel.length} para guardar</span></div>
+    <div class="row"><button class="btn" data-act="imp-guardar" ${I.guardando ? 'disabled' : ''}>${I.guardando ? 'Guardando…' : `Guardar ${sel.length} movimientos · ${ars(sum)}`}</button><button class="btn sec" data-act="imp-cancelar" ${I.guardando ? 'disabled' : ''}>Descartar</button></div></div>
+    ${alertas.trim() ? `<div class="bj-al">${alertas}</div>` : ''}
+    <div class="bandeja"><aside class="bj-l"><div class="card tabla"><div class="bj-h">Archivos<span style="float:right;text-transform:none;letter-spacing:0;font-weight:400">↑ ↓ para pasar</span></div>${lista}${fut ? `<div class="bj-fut">${fut[0]}</div>` : ''}</div></aside><section class="bj-r">${cuerpo}</section></div>`;
 }
 /** La revisión en curso queda guardada en el celular: si Android cierra la app, se recupera al volver. */
 function impPersistir() { const I = S.imp; store.set('imp', I && I.estado === 'revisar' ? Object.assign({}, I, { archivos: null }) : null); }
@@ -3478,6 +3504,8 @@ const ACT = {
   'imp-leer': () => impLeer(),
   'imp-guardar': () => impGuardar(),
   'imp-cancelar': () => { S.imp = null; vImportar(); },
+  'imp-sel': b => { S.impSel = Number(b.dataset.i); vImportar(); },
+  'imp-fil': b => { S.impFil = b.dataset.v; vImportar(); },
   'inv-op': b => abrirOp(b.dataset.c, null, b.dataset.t),
   'inv-op-ed': b => { const o = INV().ops.find(x => x.id === b.dataset.id); if (o) abrirOp(o.cuenta, o); },
   'inv-saldos': b => abrirSaldos(b.dataset.c),
@@ -3789,6 +3817,11 @@ document.addEventListener('input', e => { const el = e.target.closest('[data-on]
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && (S.f || S.fi)) { cerrarSheet(); return; }
   // Movimientos en la computadora: flechas para recorrer la tabla y Enter para editar (como una bandeja).
+  if (S.view === 'importar' && S.imp && S.imp.estado === 'revisar' && !S.f && !S.fi && esPC() && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const n = S.imp.grupos.length, i = S.impSel || 0, j = e.key === 'ArrowDown' || e.key === 'j' ? i + 1 : e.key === 'ArrowUp' || e.key === 'k' ? i - 1 : -1;
+    if (j >= 0 && j < n && j !== i) { e.preventDefault(); S.impSel = j; vImportar(); }
+    return;
+  }
   if (S.view === 'analisis' && S.an && (S.an.tab || 'activos') === 'activos' && !S.f && !S.fi && esPC() && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '') && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const L = S.anVis || [], i = L.indexOf(S.an.id), j = e.key === 'ArrowDown' || e.key === 'j' ? i + 1 : e.key === 'ArrowUp' || e.key === 'k' ? i - 1 : -1;
     if (j >= 0 && j < L.length && j !== i) { e.preventDefault(); S.an.id = L[j]; vAnalisis(); $('.ant tr.sel')?.scrollIntoView({ block: 'nearest' }); }
@@ -3838,5 +3871,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }
