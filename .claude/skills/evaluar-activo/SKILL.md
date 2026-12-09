@@ -1,0 +1,76 @@
+---
+name: evaluar-activo
+description: Evaluar un activo (cedear, acción argentina, ETF, cripto, bono, letra, ON, FCI) con el método del motor de veredictos de la app, o auditar el motor (reglas, cortes, pesos, niveles, datos). Usar cuando se pide opinar sobre comprar, vender, mantener o esperar un activo, revisar un veredicto, cambiar una regla del motor o contrastar los datos de la app con otra fuente.
+---
+
+# Evaluar un activo o auditar el motor de veredictos
+
+La decisión es de la familia y la salida siempre toma postura: COMPRAR / ACUMULAR, MANTENER, ESPERAR CONFIRMACIÓN o VENDER / REDUCIR (fuera de la cartera, EVITAR). Sin aclaraciones legales ni "depende de tu perfil".
+
+## Fuente de verdad
+
+- Reglas, cortes y pesos: `docs/motor.js` (`MOTOR.PARAM`) y lo que pisa `Config.motor` (riesgo por operación, calor, costos, horizonte). Esta skill describe el método; los números viven en el código. No recalcules un veredicto con otros umbrales "a ojo".
+- Indicadores: `indicadores()` y las demás funciones de `docs/nucleo.js` (fórmulas de TradingView).
+- Diseño completo y razones: `privado/analisis/MOTOR-propuesta-fable.md`. Decisiones y parámetros de la familia: `privado/NOTAS.md`, sección "Motor de veredictos".
+- **Estado:** el motor se construye en la fase F1. Mientras no exista `docs/motor.js`, aplicá el método de abajo con los cortes del diseño y decí que es una evaluación con el método, no la salida del motor.
+
+## Pasos
+
+1. `git pull --rebase` (el proceso semanal actualiza `docs/fund/`).
+2. Datos, con la misma fuente que la app:
+   - cedear: velas de la acción en EE. UU. en US$ (Yahoo `v8/finance/chart`), balances en `docs/fund/TICKER.json` y ratio en `docs/fund/cedears.json`;
+   - acción argentina: data912 en pesos dividido por el CCL de cada día (ArgentinaDatos `contadoconliqui`), o el ADR en US$; nunca en pesos nominales;
+   - cripto: Coinbase, sin la vela del día UTC (cierra a las 21 h de Argentina);
+   - bonos: `BONOS_SOB` o `Config.bonos` con `metricasBono`; letras: ArgentinaDatos `/v1/finanzas/letras`.
+   Con el motor hecho: correr su herramienta de línea de comandos (se documenta acá en F1) en lugar de armar los datos a mano.
+3. Contrastar los datos de entrada antes de opinar: último cierre contra una segunda fuente (Yahoo `.BA` para BYMA) dentro de ±2%; cripto contra CoinGecko ±0,5%; ventas, ganancia neta y deuda contra otra fuente ±5%. Si no pasa, decilo: el veredicto queda en duda hasta resolver el dato.
+4. Calcular bloques, compuertas, niveles y tamaño (método de abajo) y verificar a mano los 3 factores que más pesan y los niveles contra las velas.
+5. Escribir la salida con el formato fijo.
+
+## Método
+
+**Modelo por clase:** empresa (calidad, valuación, tendencia), financiera (bancos y aseguradoras, con otros factores), índice (régimen), acción argentina (calidad reducida, tendencia en US$, país), cripto (tendencia y ciclo), bono en dólares (colchón de cobro, país, valor relativo en la curva, legislación), letra (tasa contra inflación y contra el MEP), ON (TIR contra la tasa de EE. UU., país, paridad), FCI (percentil en su categoría), stablecoin (solo compuertas).
+
+**Puntaje:** cada factor da −2 a +2 con cortes fijos; bloque = 50 × Σ(peso × puntos) / Σ(pesos con dato); total de −100 a +100 con los pesos del modelo y el horizonte (corto, mediano o largo; por activo, mediano si no tiene). Un factor sin dato se saca y baja la cobertura; con menos de 60% de cobertura no hay COMPRAR ni ACUMULAR.
+
+**Factores de empresa:**
+- Calidad: rentabilidad del capital invertido, margen operativo contra su mediana de 5 ejercicios, crecimiento de ventas a 3 años, deuda neta / EBITDA, flujo libre / ganancia neta.
+- Valuación: rendimiento del flujo libre menos la tasa a 10 años de EE. UU., EV/EBITDA contra su sector (o cortes absolutos), precio por crecimiento. Siempre con capitalización y ganancia neta, nunca con la ganancia por acción informada (no se corrige por splits).
+- Tendencia (en US$): régimen contra la media de 200 y su pendiente, fuerza relativa de 12 meses sin el último contra el SPY, cercanía al máximo de 52 semanas.
+- Fuera del puntaje, para no contar lo mismo varias veces: RSI, estocástico, CCI, Williams %R, MACD, SAR, SuperTrend, Ichimoku, Bollinger y OBV. Se muestran como contexto. Un RSI alto en tendencia alcista no resta.
+
+**Compuertas** (antes que el puntaje): datos (cobertura o precio viejo), fondo de emergencia, concentración por activo, clase y plataforma, quiebre de calidad, "cuchillo" (tendencia muy bajista), invalidación (cierres bajo el stop del plan), calor (riesgo abierto total). Blandas, que pasan COMPRAR a ESPERAR con el disparo escrito: relación riesgo/beneficio menor a la mínima, resultados en 5 ruedas o menos, brecha del cedear sobre el CCL, liquidez insuficiente.
+
+**Estabilidad:** puntaje suavizado (media exponencial de 10 ruedas), umbrales distintos para entrar y salir, 3 cierres de confirmación y permanencia mínima; las compuertas de invalidación, concentración, datos y quiebre actúan en el momento.
+
+**Niveles:**
+- soportes y resistencias: racimos de pivotes confirmados (5 velas a cada lado; solo los que ya se confirmaron), medias de 50 y 200, extremos de 52 semanas, perfil de volumen, VWAP anclado y Fibonacci del último tramo semanal, unidos a menos de max(0,5 ATR; 0,75%) y pesados por fuente;
+- entrada: retroceso a un soporte fuerte, ruptura confirmada (cierre sobre la resistencia + 0,25 ATR con volumen) o, en tendencia bajista, solo con giro;
+- invalidación: mínimo 3 ATR desde la entrada (con stops más cortos los costos se comen el resultado), con tope por horizonte, por cierre;
+- objetivos: la primera resistencia fuerte a 2R o más y la siguiente;
+- relación riesgo/beneficio neta de costos (costos por plataforma en `Config.motor`);
+- tamaño: riesgo por operación / distancia al stop, con topes de concentración, clase, plataforma, liquidez, volumen y calor.
+
+## Formato de salida
+
+```
+**VEREDICTO** · puntaje (suavizado y de hoy) · modelo y horizonte · versión del motor (o "método, sin motor")
+**Tesis.** A favor: 3 factores con su número. En contra: 3 factores con su número.
+**Compuertas activas.** Cuál y qué haría falta para que se levante.
+**Niveles.** Zona de entrada, disparo, invalidación, objetivos 1 y 2, R/B neto, en US$ y en pesos para el cedear.
+**Tamaño.** Monto y cantidad, y qué tope lo limitó.
+**Qué lo cambia.** Los 3 cambios más cercanos (precio o dato) y a qué veredicto lleva cada uno.
+**Datos.** Fuentes, fecha de cada una y resultado del contraste.
+```
+
+Si tu lectura difiere del motor: "El motor dice X; yo veo Y por Z", y la regla que cambiarías.
+
+## Auditar o cambiar el motor
+
+1. Proponer el cambio con su motivo y el dato que lo respalda.
+2. Subir la versión del motor.
+3. Correr el backtest antes y después: retorno posterior por veredicto contra la referencia, cola (probabilidad de perder más de 20% a 6 meses), tasa de acierto y R de los planes, cambios por activo y año.
+4. Elegir mesetas y no picos; calibrar solo pesos de bloques y umbrales, nunca los cortes de los factores.
+5. Publicar recién con el backtest a favor y anotar el cambio en `privado/NOTAS.md`.
+
+Trampas conocidas de los datos: la ganancia por acción con splits (NVDA), las acciones argentinas en pesos nominales, la vela de cripto abierta a las 19 h, los balances sin fecha de presentación (para el backtest), el universo de cedears de hoy (sesgo de supervivencia) y data912 con precios raros en especies poco operadas.

@@ -5,8 +5,8 @@
 // Cálculos compartidos con el servidor (docs/nucleo.js, cargado antes que este archivo).
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
-  REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe } = NUCLEO;
-const VERSION = '1.35.1';
+  UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe } = NUCLEO;
+const VERSION = '1.36.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1182,7 +1182,7 @@ async function impGuardar() {
 
 /* ───────── Vista: Año ───────── */
 /* ───────── Escenarios (Etapa 3): sin horas extras y salto del dólar ───────── */
-// Simulación sobre el promedio de los últimos tres meses cerrados (o el presupuesto del año). Mide; no pronostica ni recomienda.
+// Simulación sobre el promedio de los últimos tres meses cerrados (o el presupuesto del año). Mide; no pronostica.
 const ESC_DEF = { he: 100, dolar: 0, traslado: 50, sueldos: 0, gastos: 'real' };
 const ESC_PRE = [['Hoy', { he: 100, dolar: 0, sueldos: 0 }], ['Sin horas extras', { he: 0, dolar: 0, sueldos: 0 }], ['Dólar +30%', { he: 100, dolar: 30, sueldos: 0 }], ['Los dos', { he: 0, dolar: 30, sueldos: 0 }]];
 const escP = () => S.esc || (S.esc = Object.assign({}, ESC_DEF, store.get('esc', {})));
@@ -1290,11 +1290,11 @@ function escenariosCard() {
     h += `<div class="esc-pc"><div>${tabla.replace(' style="margin-top:12px"', '')}</div><div><div class="esc-ts">
       ${tile('Ahorro por mes', H.aho, E.aho, x => (x < 0 ? '−' : '') + corto(Math.abs(x)))}${tile('Tasa de ahorro', H.tasa, E.tasa, pctS, pp)}
       ${H.fondoMeses != null ? tile('Fondo de emergencia', H.fondoMeses, E.fondoMeses, x => meses(x) + ' meses', null, false, 0.05) : tile('Ahorro en US$', H.ahoUSD, E.ahoUSD, usdS)}${H.fin != null ? tile('Patrimonio financiero en US$', H.finUSD, E.finUSD, usdS) : tile('Gastos por mes', H.gas, E.gas, corto, null, true)}</div>
-      ${textos}<p class="small mut" style="margin:6px 0 0">Es una simulación con los supuestos de arriba, que podés cambiar: no es un pronóstico ni una recomendación.</p></div></div></div>`;
+      ${textos}<p class="small mut" style="margin:6px 0 0">Es una simulación con los supuestos de arriba, que podés cambiar.</p></div></div></div>`;
     return h;
   }
   h += `${textos}
-    <p class="small mut" style="margin:6px 0 0">Es una simulación con los supuestos de arriba, que podés cambiar: no es un pronóstico ni una recomendación.</p></div>`;
+    <p class="small mut" style="margin:6px 0 0">Es una simulación con los supuestos de arriba, que podés cambiar.</p></div>`;
   return h;
 }
 function vAnio() {
@@ -1544,7 +1544,7 @@ function patrimonioPC(ym, b, ctl, liqN, esen, nMeta, P) {
 /* ───────── Inversiones (Etapa 2): cuentas, operaciones, saldos y valuación ───────── */
 // Las tenencias se calculan, no se guardan. Cuentas "por operaciones": con el libro de Operaciones (el efectivo de la
 // cuenta son los activos ARS y USD). Cuentas "por saldos": con los saldos de cada activo al cierre del mes.
-// Es diagnóstico: la app mide y ordena; no recomienda qué comprar ni vender.
+// La app mide y ordena; los veredictos por activo son del motor (docs/motor.js, desde la 1.37).
 const invDe = d => d.inv || (d.inv = { cuentas: [], activos: [], ops: [], saldos: [], precios: {}, seguimiento: [], diario: [], fichas: [] });
 const INV = () => invDe(S.d);
 const invDesde = () => cfg().inversiones?.desde || '';
@@ -1794,7 +1794,7 @@ function vInversiones() {
   if (sinPrecio.length) h += `<div class="alert" style="margin-top:16px"><div><b>Sin precio:</b> ${esc(sinPrecio.join(', '))}. No suman en la valuación: cargá el precio en Precios o revisá la fuente del activo.</div></div>`;
   if (viejos.length) h += `<div class="alert" style="margin-top:16px"><div><b>Precios de hace más de 4 días:</b> ${esc(viejos.join(', '))}. Probá "Actualizar ahora" o revisá la fuente.</div></div>`;
   if (faltan.length && (!K.esHoy || Number(hoy().slice(8)) >= 25)) h += `<div class="alert" style="margin-top:16px"><div><b>Faltan los saldos de ${esc(ymNom(ym))}:</b> ${esc(faltan.join(', '))}. Si una cuenta está vacía, guardala en cero.</div></div>`;
-  h += `<p class="small mut" style="margin:12px 2px 0">${K.hayR ? 'Resultado = valor al cierre − valor al cierre anterior − aportes netos, en US$ (cada aporte al MEP de su día). Incluye precios, rentas, dividendos, comisiones y el efecto del dólar en lo que está en pesos.' : 'El resultado del mes se calcula desde el segundo cierre: hace falta el valor al cierre anterior.'} Es una medición: no es una recomendación.</p>`;
+  h += `<p class="small mut" style="margin:12px 2px 0">${K.hayR ? 'Resultado = valor al cierre − valor al cierre anterior − aportes netos, en US$ (cada aporte al MEP de su día). Incluye precios, rentas, dividendos, comisiones y el efecto del dólar en lo que está en pesos.' : 'El resultado del mes se calcula desde el segundo cierre: hace falta el valor al cierre anterior.'}</p>`;
   const bR = balanceReciente(ym), M = evalMetas(ym, bR);
   h += (hay ? alertasCard(alertasInv(ym, K, M, bR)) : '') + metasCard(ym, M, bR, K) + rendCard(ym) + (hay ? diagCard(ym) : '') + precioCard(K) + cuentasInvCard() + `</div><div>`;
   for (const x of K.filas) h += cuentaInvCard(x, K);
@@ -1831,10 +1831,9 @@ function rendCard(ym) {
   if (todo.meses.length > 1) h += `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">Por mes (${todo.meses.length})</summary><table class="tbl inv" style="margin-top:6px">
     <tr><th>Mes</th><th class="r">Aportes</th><th class="r">Resultado</th><th class="r">TWR</th></tr>
     ${todo.meses.slice().reverse().map(m => `<tr><td>${esc(ymAbrev(m.ym))}<div class="small mut">${usd(m.B)}</div></td><td class="r num">${usd(m.ap)}</td><td class="r num ${clSigno(m.gan)}">${usd(m.gan)}</td><td class="r num">${pct1(m.r)}</td></tr>`).join('')}</table></details>`;
-  return h + `<p class="small mut" style="margin:10px 0 0"><b>TWR:</b> rendimiento de la cartera, sin el efecto de cuándo se aportó (Modified Dietz por mes, encadenado); sirve para comparar. <b>TIR:</b> rendimiento de la plata de la familia, con el efecto de cuándo y cuánto se aportó; en menos de un año no se anualiza. Es una medición: no es una recomendación.</p></div>`;
+  return h + `<p class="small mut" style="margin:10px 0 0"><b>TWR:</b> rendimiento de la cartera, sin el efecto de cuándo se aportó (Modified Dietz por mes, encadenado); sirve para comparar. <b>TIR:</b> rendimiento de la plata de la familia, con el efecto de cuándo y cuánto se aportó; en menos de un año no se anualiza.</p></div>`;
 }
 /* ───────── Metas, alertas y diagnóstico (Etapa 2, F5) ───────── */
-const UMBRALES_DEF = { activo: 0.2, plataforma: 0.3, cripto: 0.25, deudaAR: 0.4 };
 const umbrales = () => Object.assign({}, UMBRALES_DEF, cfg().inversiones?.umbrales || {});
 const NOM_CLASE = Object.fromEntries(CLASES.concat([['efectivo', 'Efectivo']]));
 const metasCfg = () => cfg().metas || {};
@@ -1942,7 +1941,7 @@ function alertasCard(R, sinLista) {
   h += `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">Umbrales</summary><div class="row" style="margin-top:8px">
     ${[['activo', 'Un activo'], ['plataforma', 'Una plataforma'], ['cripto', 'Cripto'], ['deudaAR', 'Deuda argentina']].map(([k, n]) => `<div><label class="f" for="um-${k}">${n} (%)</label><input id="um-${k}" data-um="${k}" type="text" inputmode="decimal" value="${Math.round(U[k] * 100)}"></div>`).join('')}</div>
     <p class="small mut">Valores estándar: 20, 30, 25 y 40. Son señales para mirar, no reglas.</p><button class="btn sec full" data-act="umbrales-guardar">Guardar umbrales</button></details>`;
-  return h + `<p class="small mut" style="margin:10px 0 0">Las alertas dicen el dato y el umbral: no son recomendaciones.</p></div>`;
+  return h + '</div>';
 }
 /** Una tarjeta que empieza con <div class="card"…><h2>…</h2>, plegada (Notion: lo de consulta a un clic). Recuerda si quedó abierta. */
 function plegarCard(h, k, abierta) {
@@ -1975,7 +1974,7 @@ function inversionesPC(ym, K, X) {
     const ab = S.plg && 'inv-al' in S.plg ? S.plg['inv-al'] : false;
     h += `<details class="card alin ${nv.x ? 'x' : nv.w ? 'w' : 'i'}" data-plg="inv-al"${ab ? ' open' : ''}><summary><i></i><b>${A.length} alerta${A.length > 1 ? 's' : ''}</b><span class="mut">${cuenta}</span><span class="alin-t">${esc(sinTags(A[0].txt))}</span><span class="alin-v">${ab ? 'Ocultar' : 'Ver'}</span></summary>
       <div class="alin-l">${A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : a.nivel === 'i' ? ' info' : ''}"><div>${a.txt}</div></div>`).join('')}
-      <p class="small mut" style="margin:4px 0 0">Las alertas dicen el dato y el umbral: no son recomendaciones. Los umbrales se cambian en Composición.</p></div></details>`;
+      <p class="small mut" style="margin:4px 0 0">Los umbrales se cambian en Composición.</p></div></details>`;
   } else if (hay) h += `<div class="card alin ok"><i></i><b>Sin alertas</b><span class="mut">con los umbrales configurados</span></div>`;
   // Las cuentas sin datos, juntas en una tarjeta corta
   const vacias = K.filas.filter(x => !x.v), mesN = esc(ymNom(K.ym).split(' ')[0]);
@@ -2006,7 +2005,7 @@ function diagCard(ym) {
   const D = cfg().diagnosticoInv;
   let h = `<div class="card" style="margin-top:16px"><h2>Diagnóstico con Claude${D?.texto ? `<small>${esc(ymNom(D.ym || ym).toLowerCase())} · ${esc(ddmm(fechaLocal(D.fecha)))}</small>` : ''}</h2>`;
   if (D?.texto) h += `<div class="claude">${esc(tapar(D.texto))}</div>`;
-  else h += `<p class="small mut" style="margin-top:0">Claude describe la composición, los riesgos, el resultado y las metas. No recomienda comprar ni vender.</p>`;
+  else h += `<p class="small mut" style="margin-top:0">Claude analiza la composición, los riesgos, el resultado y las metas, y dice qué haría con la cartera.</p>`;
   return h + (S.d.iaLista ? `<button class="btn sec full" style="margin-top:10px" data-act="inv-diag" data-ym="${esc(ym)}">${D?.texto ? 'Pedir uno nuevo' : 'Pedir diagnóstico'}</button>` : '') + '</div>';
 }
 /* Formulario de una meta (en la hoja de abajo). */
@@ -2333,7 +2332,7 @@ function agruparVelas(serie, tf) {
   if (cur) out.push(cur);
   return out;
 }
-/** Lectura neutral de los indicadores: describe, no recomienda. */
+/** Lectura de los indicadores, en frases. */
 function lecturaTecnica(R) {
   if (!R.ultimo) return [];
   const uni = R.uni || 'ruedas', u1 = { ruedas: 'rueda', semanas: 'semana', meses: 'mes' }[uni] || 'rueda';
@@ -2388,7 +2387,7 @@ function vAnalisis() {
   const L = listaAnalisis(), f = hoy(), hit = new Set(reglasInv().map(evalRegla).filter(x => x.cumple).map(x => x.r.activo));
   if (esPC()) { analisisPC(el, A, tabs, L); return; }
   el.innerHTML = tabs + `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
-    <p class="small mut" style="margin-top:0">Los activos de la cartera y los que sumes para mirar. Tocá uno para ver el gráfico y los indicadores. Todo es descriptivo: no son señales de compra o venta.</p>
+    <p class="small mut" style="margin-top:0">Los activos de la cartera y los que sumes para mirar. Tocá uno para ver el gráfico y los indicadores.</p>
     ${L.map(x => { const p = precioEn(x.id, f); return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> <span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
       <span class="v num">${p ? precioTxt(p[1], x.a.moneda) : '—'}</span></div>
       <p class="small mut" style="margin:-4px 0 10px">${esc(NOM_CLASE[x.a.clase] || x.a.clase)}${x.tiene ? ' · en cartera' : ''}${x.seg?.horizonte ? ' · ' + esc((HORIZONTES.find(h => h[0] === x.seg.horizonte) || ['', ''])[1].toLowerCase()) : ''}${x.seg?.motivo ? ' · ' + esc(x.seg.motivo) : ''}${p ? ' · precio del ' + ddmm(p[0]) : ''}${hit.has(x.id) ? ' · <b style="color:var(--acc)">alerta</b>' : ''}</p>`; }).join('') || '<p class="small mut">Todavía no hay activos en la cartera ni en seguimiento.</p>'}
@@ -2396,8 +2395,7 @@ function vAnalisis() {
     <div><div class="card"><h2>Qué muestra</h2><p class="small mut" style="margin-top:0">
     <b>Gráfico:</b> velas diarias, semanales o mensuales (hasta 10 años) con medias simples o exponenciales y volumen. Se pueden superponer bandas de Bollinger, Ichimoku, SAR parabólico, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci y puntos pivote; abajo, RSI, MACD, estocástico, CCI, Williams %R, ADX, ATR u OBV.<br>
     <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares (sin el ruido del tipo de cambio), y la brecha del cedear contra el MEP.<br>
-    <b>Fuentes:</b> data912 (BYMA), Yahoo Finance (EE. UU., con data912 de respaldo), Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.<br>
-    La app calcula y describe. Las decisiones son tuyas; para un consejo personalizado hace falta un asesor matriculado en la CNV.</p></div></div></div>`;
+    <b>Fuentes:</b> data912 (BYMA), Yahoo Finance (EE. UU., con data912 de respaldo), Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.</p></div></div></div>`;
 }
 /* ───────── Análisis en la computadora: los activos en una tabla con filtros (Stripe) y el detalle del elegido al costado (Linear) ───────── */
 /** Último precio y variación del día y de 30 días: con el historial si ya se trajo y, si no, con la pestaña Precios (19 h). */
@@ -2451,8 +2449,7 @@ function analisisPC(el, A, tabs, L) {
     Los activos de la cartera (sin efectivo ni stablecoins) y los que sumes para mirar. Precio y variaciones en la moneda en que cotiza, con el último historial o la pestaña Precios (19 h).<br>
     <b>Gráfico:</b> velas diarias, semanales o mensuales (hasta 10 años) con medias, volumen y, a un clic, Bollinger, Ichimoku, SAR, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci, pivotes y un panel de indicador abajo.<br>
     <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares, y la brecha contra el MEP.<br>
-    <b>Fuentes:</b> data912 (BYMA), Yahoo Finance, Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.<br>
-    Todo es descriptivo: no son señales de compra o venta. Para un consejo personalizado hace falta un asesor matriculado en la CNV.</p></details>
+    <b>Fuentes:</b> data912 (BYMA), Yahoo Finance, Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.</p></details>
     </div></div><div class="an-det" id="an-det"></div></div>`;
   if (A.id) analisisDetalle($('#an-det'), A); else $('#an-det').innerHTML = '<div class="card empty">Elegí un activo para ver el gráfico y los indicadores.</div>';
 }
@@ -2472,7 +2469,7 @@ function analisisDetalle(el, A) {
   if (!D) { cargarSerie(A.id); el.innerHTML = h + '<div class="card"><p class="mut"><span class="spin"></span> Buscando el historial…</p></div>'; return; }
   if (!D.error && (D.anios || 4) < 10) cargarSerie(A.id, 10);
   const tf = UNIDADES[A.tf] ? A.tf : (A.tf = 'D'), UN = UNIDADES[tf];
-  const sv = a.clase === 'cedear' && A.vista === 'sub' ? velasSub(D) : null, usaSub = !!sv && sv.length > 30;
+  const sv = A.vista !== 'sub' ? null : a.clase === 'cedear' ? velasSub(D) : a.clase === 'accion' ? D.usd || null : null, usaSub = !!sv && sv.length > 30;
   const base = usaSub ? sv : D.serie || [], serie = tf === 'D' ? base : agruparVelas(base, tf);
   const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
   const esBono = ['bono', 'on', 'letra'].includes(a.clase) || !!familiaSob(A.id);
@@ -2491,12 +2488,14 @@ function analisisDetalle(el, A) {
   if (A.perfil && X.perfil) ley.push('perfil de volumen (más oscuro: el nivel con más volumen y el 70% alrededor)');
   if (A.fib && X.fib) ley.push('<span style="color:var(--c-otr)">┄</span> Fibonacci');
   if (A.piv && X.piv) ley.push(`<span style="color:var(--c-ess)">┄</span> pivotes con ${X.piv.base}`);
-  if (!R.ohlc) ley.push(usaSub ? 'solo cierre: Yahoo no respondió, así que no hay velas ni los indicadores que usan máximo y mínimo' : 'la fuente da solo el cierre');
+  if (usaSub && a.clase === 'accion') ley.push('precio en pesos dividido por el CCL de cada día');
+  if (!R.ohlc) ley.push(usaSub && a.clase === 'cedear' ? 'solo cierre: Yahoo no respondió, así que no hay velas ni los indicadores que usan máximo y mínimo' : 'la fuente da solo el cierre');
   else if (!R.conVol) ley.push('sin volumen en la fuente');
   const P = {};
   P.graf = `<div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><div><div class="big num" style="font-size:26px">${mon} ${fmtP(R.ultimo.c)}</div>
     <div class="small mut">${fechaNum(R.ultimo.fecha)} · ${UN[0]} <span class="${clSigno(R.var.d)}">${pct1(R.var.d)}</span>${tf !== 'M' ? ` · mes <span class="${clSigno(R.var.m)}">${pct1(R.var.m)}</span>` : ''} · año <span class="${clSigno(R.var.a)}">${pct1(R.var.a)}</span></div></div></div>
     ${a.clase === 'cedear' && D.sub?.serie?.length ? `<div class="chips" style="margin-top:10px">${[['sub', 'Acción en EE. UU. (US$)'], ['local', 'Cedear en pesos']].map(([k, n]) => chip('vista', k, n, A.vista === k)).join('')}</div>` : ''}
+    ${a.clase === 'accion' && D.usd?.length > 30 ? `<div class="chips" style="margin-top:10px">${[['sub', 'En US$ (al CCL)'], ['local', 'En pesos']].map(([k, n]) => chip('vista', k, n, A.vista === k)).join('')}</div>` : ''}
     <div class="chips" style="margin-top:8px">${Object.keys(UNIDADES).map(k => chip('tf', k, UNIDADES[k][2], tf === k)).join('')}${R.ohlc ? chip('tipo', 'velas', 'Velas', velas) + chip('tipo', 'linea', 'Línea', !velas) : ''}</div>
     <div class="chips" style="margin-top:8px">${RANGOS_TF[tf].map(k => chip('rango', k, k, A.rango === k)).join('')}</div>
     ${esPC() ? `<details class="plg-in an-sup" data-plg="an-sup"${S.plg?.['an-sup'] ? ' open' : ''}><summary>Superponer y panel de abajo<span class="mut" style="font-weight:400"> · ${esc(supActivos(A, R, X, med))}</span></summary>` : ''}
@@ -2693,7 +2692,7 @@ function nivelesHtml(R, X) {
     ${V ? `<p class="small" style="margin:12px 0 0"><b>Perfil de volumen</b> · el nivel con más volumen está en ${fmtP(V.pocP)} y el 70% del volumen se operó entre ${fmtP(V.vaLo)} y ${fmtP(V.vaHi)}. Es una aproximación: reparte el volumen de cada vela entre su máximo y su mínimo.</p>` : ''}
     <p class="small mut" style="margin:10px 0 0">Son cálculos sobre el precio que el análisis técnico usa como referencia de soportes y resistencias. No son predicciones.</p></div>`;
 }
-/* ───────── Ficha con Claude (Etapa 2b, A5): resumen descriptivo con fuentes; sin recomendaciones ───────── */
+/* ───────── Ficha con Claude (Etapa 2b, A5): postura, datos, noticias con fuentes, riesgos y niveles ───────── */
 const r5 = x => x == null || !isFinite(x) ? null : Number(Number(x).toPrecision(5));
 const pctN = x => x == null || !isFinite(x) ? null : Math.round(x * 1000) / 10;
 /** Lo que la app ya calculó de un activo, para que Claude lo resuma (técnico diario, fundamentales, bono y posición). */
@@ -2705,7 +2704,7 @@ function datosFicha(id) {
   const s = serieIndic(id);
   if (s && s.serie.length > 30) {
     const R = indicadores(s.serie), u = R.n - 1, c = R.C[u], v = k => r5(R[k]?.[u]);
-    out.tecnico = { de: s.sub ? 'acción en EE. UU., en US$' : 'precio local', fecha: R.ultimo.fecha, cierre: r5(c),
+    out.tecnico = { de: s.sub ? 'acción en EE. UU., en US$' : s.usd ? 'precio en pesos pasado a US$ al CCL de cada día' : 'precio local', fecha: R.ultimo.fecha, cierre: r5(c),
       variacionPct: { dia: pctN(R.var.d), mes: pctN(R.var.m), anio: pctN(R.var.a) }, mediasSimples: { m20: v('s20'), m50: v('s50'), m200: v('s200') }, mediasExponenciales: { m20: v('e20'), m50: v('e50'), m200: v('e200') },
       rsi14: v('rsi'), macd: v('macd'), senalMacd: v('sig'), adx14: v('adx'), masDI: v('pdi'), menosDI: v('mdi'), superTrend: R.stDir?.[u] == null ? null : R.stDir[u] > 0 ? 'en alza' : 'en baja',
       sar: R.sarAlza?.[u] == null ? null : R.sarAlza[u] ? 'debajo del precio' : 'encima del precio', estocasticoK: v('stK'), cci20: v('cci'), williamsR: v('wr'),
@@ -2720,7 +2719,7 @@ function datosFicha(id) {
     if (F?.anual?.fin?.length) {
       const pu = precioSub(id, a, D), M = multiplos(F, pu?.p), T = F.ttm || {};
       out.fundamentales = { empresa: F.nombre, fuente: 'SEC (10-K y 10-Q), en US$', ultimosDoceMesesHasta: T.fin, ventas: T.ventas, gananciaNeta: T.neto, gananciaPorAccion: T.bpa, flujoOperativo: T.fco, inversionCapex: T.capex,
-        margenBrutoPct: pctN(M.mb), margenOperativoPct: pctN(M.mo), margenNetoPct: pctN(M.mn), roePct: pctN(M.roe), crecimientoVentas5AniosPct: pctN(M.cVentas), crecimientoBpa5AniosPct: pctN(M.cBpa),
+        margenBrutoPct: pctN(M.mb), margenOperativoPct: pctN(M.mo), margenNetoPct: pctN(M.mn), roePct: pctN(M.roe), crecimientoVentas5AniosPct: pctN(M.cVentas), crecimientoGananciaNeta5AniosPct: pctN(M.cNeto),
         deudaNeta: M.deudaNeta, deudaNetaSobreEbitda: r5(M.dnEbitda), precioSobreGanancia: r5(M.pe), valorEmpresaSobreEbitda: r5(M.evEbitda), precioSobreVentas: r5(M.ps), precioSobreLibros: r5(M.pb),
         rendimientoFlujoLibrePct: pctN(M.fcfY), rendimientoDividendoPct: pctN(M.divY), capitalizacion: M.cap, ejercicios: F.anual.fin.map((fe, i) => ({ fin: fe, ventas: F.anual.ventas?.[i], neto: F.anual.neto?.[i], bpa: F.anual.bpa?.[i] })).slice(-5) };
     }
@@ -2763,9 +2762,9 @@ function fichaCard(id) {
   const F = fichaDe(id), dias = F?.fecha ? diasEntre(fechaLocal(F.fecha), hoy()) : null;
   let h = `<div class="card"><h2>Ficha con Claude${F ? `<small>${esc(fechaNum(fechaLocal(F.fecha)))}${F.quien ? ' · ' + esc(F.quien) : ''}</small>` : ''}</h2>`;
   if (F) h += (dias > 30 ? `<p class="small" style="margin-top:0">Es de hace ${dias} días: los datos y las noticias pueden haber cambiado.</p>` : '') + fichaHtml(F);
-  else h += `<p class="small mut" style="margin-top:0">Claude resume el precio, los números, las noticias recientes (con fuentes), los riesgos y los escenarios de ${esc(id)}. Describe; no recomienda comprar, vender ni mantener.</p>`;
+  else h += `<p class="small mut" style="margin-top:0">Claude arma la ficha de ${esc(id)}: postura, precio, números, noticias recientes (con fuentes), riesgos, niveles y qué la cambiaría.</p>`;
   if (S.d.iaLista) h += `<button class="btn sec full" style="margin-top:10px" data-act="an-ficha" data-id="${esc(id)}">${F ? 'Armar una nueva' : 'Armar la ficha'}</button>`;
-  return h + `<p class="small mut" style="margin:8px 0 0">Es información, no un consejo de inversión. Para uno personalizado hace falta un asesor matriculado en la CNV.</p></div>`;
+  return h + '</div>';
 }
 /* Formulario de seguimiento (en la hoja de abajo). */
 function abrirSeg(id) {
@@ -3202,7 +3201,9 @@ function multiplos(F, precio) {
   // Control: si la capitalización no cierra con las ventas (más de 300 veces o menos de 1/100), las acciones no son de la misma
   // clase que el precio (Berkshire informa por acción clase A): no se calculan los múltiplos que dependen de ella.
   if (M.cap && T.ventas > 0 && (M.cap / T.ventas > 300 || M.cap / T.ventas < 0.01)) { M.cap = null; M.capDudosa = true; }
-  M.pe = T.bpa > 0 && precio > 0 ? precio / T.bpa : null; M.peNeg = T.bpa != null && T.bpa <= 0;
+  // P/E con capitalización / ganancia neta: la ganancia por acción informada no se corrige por splits (NVDA tiene tres bases).
+  M.pe = M.cap && T.neto > 0 ? M.cap / T.neto : !M.capDudosa && !(acc > 0) && T.bpa > 0 && precio > 0 ? precio / T.bpa : null;
+  M.peNeg = T.neto != null ? T.neto <= 0 : T.bpa != null && T.bpa <= 0;
   M.ps = M.cap && T.ventas > 0 ? M.cap / T.ventas : null;
   M.pb = M.cap && B.patrimonio > 0 ? M.cap / B.patrimonio : null;
   M.deudaNeta = B.deuda != null ? B.deuda - (B.caja || 0) - (B.invCP || 0) : null;
@@ -3214,7 +3215,7 @@ function multiplos(F, precio) {
   M.mb = T.ventas > 0 && T.bruta != null ? T.bruta / T.ventas : null; M.mo = T.ventas > 0 && T.operativo != null ? T.operativo / T.ventas : null; M.mn = T.ventas > 0 && T.neto != null ? T.neto / T.ventas : null;
   M.roe = B.patrimonio > 0 && T.neto != null ? T.neto / B.patrimonio : null;
   M.dnEbitda = M.deudaNeta != null && M.ebitda > 0 ? M.deudaNeta / M.ebitda : null;
-  M.cVentas = cagr(F.anual?.ventas, 5); M.cBpa = cagr(F.anual?.bpa, 5);
+  M.cVentas = cagr(F.anual?.ventas, 5); M.cNeto = cagr(F.anual?.neto, 5);
   return M;
 }
 const usdM = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + 'US$ ' + (Math.abs(x) >= 1e9 ? nc((Math.abs(x) / 1e9).toFixed(1)) + ' mil M' : NF.format(Math.round(Math.abs(x) / 1e6)) + ' M');
@@ -3238,7 +3239,7 @@ function fundCard(id, a, D) {
     ${fila('Rentabilidad sobre el patrimonio', M.roe == null ? '—' : pct(M.roe))}
     ${fila('Deuda neta / EBITDA', M.deudaNeta != null && M.deudaNeta < 0 ? 'caja neta ' + usdM(-M.deudaNeta) : veces(M.dnEbitda))}
     ${fila('Crecimiento anual de las ventas (5 años)', M.cVentas == null ? '—' : pct1(M.cVentas))}
-    ${fila('Crecimiento anual de la ganancia por acción (5 años)', M.cBpa == null ? '—' : pct1(M.cBpa))}</table>
+    ${fila('Crecimiento anual de la ganancia neta (5 años)', M.cNeto == null ? '—' : pct1(M.cNeto))}</table>
     <p class="small mut" style="margin:8px 0 0">${T.fin ? (T.soloAnual ? 'Resultados del último ejercicio, al ' : 'Últimos doce meses al ') + fechaNum(T.fin) + '. ' : ''}${F.balance ? 'Balance al ' + fechaNum(F.balance.fecha) + '. ' : ''}${F.acciones ? cant(F.acciones.cantidad) + ' acciones al ' + fechaNum(F.acciones.fecha) + '.' : 'Sin la cantidad de acciones: faltan la capitalización y los múltiplos que dependen de ella.'}</p>
     ${M.capDudosa ? `<p class="small" style="margin:6px 0 0">La cantidad de acciones informada no corresponde a la clase que cotiza (por ejemplo, Berkshire informa por acción clase A): no se calculan la capitalización ni los múltiplos que dependen de ella.</p>` : ''}
     ${F.acciones?.promedio ? `<p class="small mut" style="margin:6px 0 0">Acciones: promedio diluido del último período (la empresa las informa por clase).</p>` : ''}
@@ -3247,7 +3248,7 @@ function fundCard(id, a, D) {
   const big = Math.max(...A.ventas.filter(x => x != null).map(Math.abs), 0) >= 1e10, u = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + (big ? nc((Math.abs(x) / 1e9).toFixed(1)) : NF.format(Math.round(Math.abs(x) / 1e6)));
   h += `<div style="overflow-x:auto;margin-top:12px"><table class="tbl inv compacta"><tr><th>Cierre</th><th class="r">Ventas</th><th class="r">Margen<br>operat.</th><th class="r">Ganan-<br>cia</th><th class="r">Por<br>acción</th><th class="r">Flujo<br>libre</th></tr>
     ${idx.map(i => { const fcf = A.fco[i] != null ? A.fco[i] - (A.capex[i] || 0) : null; return `<tr><td>${A.fin[i].slice(5, 7)}/${A.fin[i].slice(2, 4)}</td><td class="r num">${u(A.ventas[i])}</td><td class="r num">${A.ventas[i] > 0 && A.operativo[i] != null ? pct(A.operativo[i] / A.ventas[i]) : '—'}</td><td class="r num ${clSigno(A.neto[i])}">${u(A.neto[i])}</td><td class="r num">${A.bpa[i] == null ? '—' : nc(A.bpa[i].toFixed(2))}</td><td class="r num">${u(fcf)}</td></tr>`; }).join('')}</table></div>
-    <p class="small mut" style="margin:4px 0 0">Ventas, ganancia y flujo libre en ${big ? 'miles de millones' : 'millones'} de US$; por acción, en US$ (diluida).</p>
+    <p class="small mut" style="margin:4px 0 0">Ventas, ganancia y flujo libre en ${big ? 'miles de millones' : 'millones'} de US$; por acción, en US$ (diluida, como se informó: los ejercicios anteriores a un split no se corrigen).</p>
     <details style="margin-top:10px"><summary class="small" style="cursor:pointer">Qué significa cada número</summary><p class="small mut">
     <b>Precio / ganancias:</b> cuántos años de la ganancia de los últimos doce meses paga el precio (con la ganancia por acción diluida).<br>
     <b>Valor empresa:</b> capitalización más deuda financiera menos caja e inversiones de corto plazo. <b>EBITDA:</b> resultado operativo más amortizaciones.<br>

@@ -351,16 +351,27 @@ function pagosProximosDe(d, f, n) {
   return out.sort((a, b) => a.f.localeCompare(b.f));
 }
 
+/* ───────── Umbrales de concentración y liquidez (los mismos en la app y el servidor; Config.inversiones.umbrales los pisa) ───────── */
+const UMBRALES_DEF = { activo: 0.2, plataforma: 0.3, cripto: 0.25, deudaAR: 0.4, pesosSinRenta: 0.1 };
+
 /* ───────── Alertas con reglas (Config.reglasInv) ───────── */
-/** Serie para indicadores: en un cedear, la acción en EE. UU. en US$ (como en Análisis); si no, la del activo. D: lo que devuelve serieActivo. */
+/**
+ * Serie para indicadores. D: lo que devuelve serieActivo.
+ * - cedear: la acción en EE. UU. en US$ (como en Análisis), `sub`;
+ * - acción argentina: el precio en pesos pasado a US$ con el CCL de cada día (`D.usd`), `usd`: en pesos nominales la inflación
+ *   la deja siempre sobre sus medias y la tendencia no se puede leer;
+ * - el resto, la serie del activo.
+ */
 function serieIndicDe(d, id, D) {
   if (!D) return null;
   const a = activoEn(d, id);
-  if (a && a.clase === 'cedear' && D.sub && D.sub.serie && D.sub.serie.length > 30) return { serie: velasSub(D), sub: true };
-  return { serie: D.serie || [], sub: false };
+  if (a && a.clase === 'cedear' && D.sub && D.sub.serie && D.sub.serie.length > 30) return { serie: velasSub(D), sub: true, usd: true };
+  if (a && a.clase === 'accion' && D.usd && D.usd.length > 30) return { serie: D.usd, sub: false, usd: true };
+  return { serie: D.serie || [], sub: false, usd: false };
 }
 function txtReglaDe(d, r) {
-  const a = activoEn(d, r.activo), mon = (a && a.moneda) === 'USD' ? 'US$' : '$', v = nc(r.valor), sub = (a && a.clase) === 'cedear' && usaSerie(r.tipo) ? ' (acción en EE. UU.)' : '';
+  const a = activoEn(d, r.activo), mon = (a && a.moneda) === 'USD' ? 'US$' : '$', v = nc(r.valor), cl = a && a.clase;
+  const sub = cl === 'cedear' && usaSerie(r.tipo) ? ' (acción en EE. UU.)' : '';
   return ({ precio_bajo: `precio de ${mon} ${fmtP(Number(r.valor))} o menos`, precio_sobre: `precio de ${mon} ${fmtP(Number(r.valor))} o más`, var_dia: `se mueve ${v}% o más en el día`, caida_max: `cae ${v}% o más desde el máximo de 52 semanas`,
     rsi_bajo: `RSI de 14 ruedas en ${v} o menos`, rsi_sobre: `RSI de 14 ruedas en ${v} o más`, media_bajo: `cotiza debajo de su media de ${v} ruedas`, media_sobre: `cotiza sobre su media de ${v} ruedas`,
     ema_bajo: `cotiza debajo de su media exponencial de ${v} ruedas`, ema_sobre: `cotiza sobre su media exponencial de ${v} ruedas`, adx_sobre: `ADX de 14 ruedas en ${v} o más`,
@@ -395,11 +406,11 @@ function evalReglaDe(d, r, hoyF, serieDe) {
   if (t === 'rsi_bajo' || t === 'rsi_sobre') { const x = R.rsi[u]; return x == null ? out(null, 'Pocas ruedas para el RSI') : out(t === 'rsi_bajo' ? x <= v : x >= v, 'RSI ' + Math.round(x), f); }
   if (t === 'media_bajo' || t === 'media_sobre') {
     const m = (R['s' + v] || [])[u]; if (m == null) return out(null, 'Menos de ' + v + ' ruedas de historial');
-    return out(t === 'media_bajo' ? R.C[u] < m : R.C[u] > m, `${s.sub ? 'US$' : mon} ${fmtP(R.C[u])}, ${pct1(R.C[u] / m - 1)} contra la media`, f);
+    return out(t === 'media_bajo' ? R.C[u] < m : R.C[u] > m, `${s.usd ? 'US$' : mon} ${fmtP(R.C[u])}, ${pct1(R.C[u] / m - 1)} contra la media`, f);
   }
   if (t === 'ema_bajo' || t === 'ema_sobre') {
     const m = (R['e' + v] || [])[u]; if (m == null) return out(null, 'Menos de ' + v + ' ruedas de historial');
-    return out(t === 'ema_bajo' ? c < m : c > m, `${s.sub ? 'US$' : mon} ${fmtP(c)}, ${pct1(c / m - 1)} contra la media exponencial`, f);
+    return out(t === 'ema_bajo' ? c < m : c > m, `${s.usd ? 'US$' : mon} ${fmtP(c)}, ${pct1(c / m - 1)} contra la media exponencial`, f);
   }
   if (REGLAS_OHLC.includes(t) && !R.ohlc) return out(null, s.sub ? 'Falta el máximo y el mínimo de la acción en EE. UU.' : 'La fuente no tiene máximo y mínimo');
   const nivel = (x, nom, bajo) => x == null ? out(null, 'Pocas ruedas para el ' + nom) : out(bajo ? x <= v : x >= v, nom + ' ' + numS(x, 0), f);
@@ -537,7 +548,7 @@ return {
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
   cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
-  REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe,
+  UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe,
   fijosPendientesDe, diasDelMes, fechaMasMeses, recordatoriosDe,
   VENC_ANTES, vencFechasEntre, titularTarjeta, vencimientosDe, esHabil, habilAntes, avisosVencDe
 };

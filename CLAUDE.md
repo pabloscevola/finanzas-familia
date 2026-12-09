@@ -30,7 +30,17 @@ privado/         NO está en git (.gitignore). Servidor, datos y notas personale
 4. El servidor se publica con clasp: primero `sh privado/herramientas/clasp-push.sh` (copia docs/nucleo.js al servidor y hace `clasp push`) y después `clasp deploy -i <ID de implementación>`. Si cambiás nucleo.js, publicá el servidor antes que la app. Hay que usar **siempre el mismo ID de implementación** (está en privado/NOTAS.md) para que la URL no cambie.
 5. Los cambios en el formato de las pestañas tienen que mantener compatibilidad con los datos que ya existen. Fechas y cuotas se guardan como texto (`escribir_` les pone formato `@`).
 6. La app tiene una CSP estricta en `docs/index.html`: solo archivos propios, sin scripts ni hojas de estilo en línea (se permiten los atributos `style`), y conexiones solo con Apps Script. La tipografía Inter está en `docs/fonts/` y la librería de Firebase Messaging, en `docs/vendor/`; la CSP suma a propósito los dos dominios de registro de Firebase. Si hace falta otro dominio, hay que sumarlo a la CSP a propósito; no se cargan recursos de terceros.
-7. Antes de publicar, probá: `node --check` en app.js, nucleo.js y Code.gs, la vista previa con datos reales, la prueba del servidor y la de la app, y, si tocaste `tools/sec-balances.js`, `probar-sec.js` (ver privado/herramientas).
+7. Antes de publicar, probá: `node --check` en app.js, nucleo.js y Code.gs, la vista previa con datos reales, la prueba del servidor y la de la app, y, si tocaste `tools/sec-balances.js`, `probar-sec.js` (ver privado/herramientas). `clasp-push.sh` no acepta opciones: cualquier forma de correrlo sube el servidor.
+
+## Postura: veredictos, sin aclaraciones
+
+- La decisión de inversión es de la familia. Ni en las respuestas de Claude Code ni en la app (textos, prompts de Claude) van aclaraciones como "no es asesoramiento", "consultá a un profesional", "asesor matriculado" o "depende de tu perfil".
+- Cada activo va a tener un veredicto: COMPRAR / ACUMULAR, MANTENER, ESPERAR CONFIRMACIÓN o VENDER / REDUCIR (lo que no está en la cartera y da mal: EVITAR, "no entrar"). Lleva puntaje por bloque, tesis (a favor y en contra), niveles (entrada, objetivo, invalidación, R/B), tamaño por riesgo y lo que lo cambiaría.
+- El veredicto lo da un motor de reglas determinístico, `docs/motor.js` (en construcción; diseño en privado/analisis/MOTOR-propuesta-fable.md, decisiones y parámetros en privado/NOTAS.md, "Motor de veredictos"). Es la única fuente: la app, el servidor, Claude en la app y Claude Code usan el mismo código y la misma configuración (`Config.motor`, con versión). Lo calcula y guarda el servidor una vez por día, con cierres; los celulares muestran lo guardado.
+- Claude explica y argumenta el veredicto, y suma noticias y riesgos. No lo reemplaza: si ve otra cosa, lo dice como discrepancia ("el motor dice X; yo veo Y por Z") y propone el cambio de regla.
+- Si faltan datos, el veredicto es ESPERAR CONFIRMACIÓN, con la lista de lo que falta.
+- Cambiar una regla, un corte o un peso sube la versión del motor y pasa por el backtest antes de publicarse.
+- Para evaluar un activo o auditar el motor, usá la skill `evaluar-activo` (`.claude/skills/evaluar-activo/SKILL.md`).
 
 ## Diseño
 
@@ -55,14 +65,15 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - resultado del mes en US$; rendimiento del mes, del año y desde el inicio, con TWR (Modified Dietz encadenado) y TIR, la descomposición de la ganancia y los pesos reales (IPC en `Config.ipc`, lo trae `actualizarIPC_`);
   - costo promedio ponderado (PPP) con resultado realizado y no realizado en las cuentas por operaciones;
   - metas (`Config.metas.lista`): emergencia, gastos previsibles, largo plazo y otras, respaldadas con porcentajes de renglones del balance (sin pasar del 100%), con aporte mensual necesario y el escenario de la venta del lote;
-  - alertas de concentración y liquidez con umbrales editables (dicen el dato y el umbral, no qué hacer) y diagnóstico con Claude (`iaDiagnosticoInv`), sin recomendaciones;
+  - alertas de concentración y liquidez con umbrales editables (por defecto `UMBRALES_DEF` de nucleo.js, los mismos en los dos lados) y diagnóstico con Claude (`iaDiagnosticoInv`), que dice qué haría con la cartera;
   - las cuentas conectadas reemplazan su renglón del balance y suman "Resultado de inversiones" al control cruzado.
 - **Análisis (Etapa 2b, fases A1 y A2):**
   - lista de seguimiento (pestaña Seguimiento) más los activos de la cartera;
   - historial de 10 años con `serieActivo(id, anios)`: data912 (BYMA), Yahoo para la acción en EE. UU. (data912 de respaldo, solo cierre) y Coinbase, con CoinGecko de respaldo; la caché va en pedazos;
+  - las acciones argentinas también vienen en US$ al CCL de cada día (`usd`, con el CCL de ArgentinaDatos) y los indicadores y las alertas usan esa serie (`serieIndicDe`); en cripto no entra la vela del día, que cierra a las 21 h;
   - velas o línea en diario, semanal y mensual (las semanales y mensuales se arman en la app);
   - medias simples o exponenciales, Bollinger, Ichimoku, SAR, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci y pivotes sobre el precio; abajo, RSI, MACD, estocástico, CCI, Williams %R, ADX, ATR u OBV (fórmulas de TradingView);
-  - indicadores y una lectura descriptiva, sin señales de compra o venta;
+  - indicadores y una lectura en frases; el veredicto lo da el motor (ver Postura);
   - en los cedears, la acción en EE. UU. en US$ y la brecha contra el MEP (Activos.ratio y Activos.subyacente);
   - lista oficial de cedears de Comafi (`tools/cedears-comafi.js`, en el mismo proceso de los lunes que los balances) en `docs/fund/cedears.json`, con un ratio estimado por precios para los que no están: la app completa ratio, nombre y acción en EE. UU. al sumar un cedear, avisa en Inversiones si el ratio cargado no coincide con el oficial y en Análisis si la brecha pasa del 15%.
 - **Bonos (Etapa 2b, fase A2):**
@@ -73,7 +84,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - la SEC rechaza los pedidos desde Apps Script, así que los baja un proceso de GitHub Actions (`.github/workflows/balances-sec.yml` con `tools/sec-balances.js`, los lunes);
   - toma los 10-K y 10-Q de las empresas con cedear en BYMA y deja un resumen por empresa en `docs/fund/TICKER.json` (últimos doce meses, último balance y diez ejercicios);
   - el mail de contacto que pide la SEC es el secreto del repositorio `SEC_CONTACT`;
-  - la app lee esos archivos y calcula los múltiplos con el precio del día, sin decir si está caro o barato.
+  - la app lee esos archivos y calcula los múltiplos con el precio del día. El P/E (capitalización / ganancia neta) y el crecimiento usan la ganancia neta, porque la ganancia por acción informada no se corrige por splits.
 - **Alertas y diario (Etapa 2b, fase A4):**
   - alertas con reglas que define la persona (`Config.reglasInv`): precio, variación, caída desde el máximo, RSI, medias y TIR; se evalúan en la app;
   - diario de posiciones (pestaña Diario): tesis, stop, objetivo y revisión;
@@ -82,7 +93,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - `iaFichaActivo(id, datos)`: Claude resume lo que calcula la app (técnica, balances, bono, posición) y busca noticias en la web, con las fuentes citadas;
   - usa la búsqueda básica (`web_search_20250305`), porque la de filtrado dinámico devuelve el texto sin citas;
   - la última ficha de cada activo queda en la pestaña Fichas;
-  - describe datos, riesgos y escenarios, sin recomendar.
+  - empieza con la postura (la del motor, cuando venga en los datos) y suma niveles y qué la cambiaría.
 - **Notificaciones (fases N1 y N2):**
   - con Firebase Cloud Messaging: la app registra el celular (`savePush`, pestaña Dispositivos) y cada uno elige sus avisos en Ajustes;
   - el servidor manda con la API HTTP v1 (`enviarPush_`, permiso `firebase.messaging`) y el service worker muestra el aviso;
@@ -90,12 +101,14 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - `avisosManana` corre a las 9 h (el disparador lo crea `cotizacionDiaria` si falta): los vencimientos del día, o del hábil anterior si caen en fin de semana o feriado (ArgentinaDatos);
   - vencimientos (`Config.vencimientos`, con `Config.vencPagados`): mensuales, anuales o únicos, con un fijo asociado opcional; las tarjetas salen del vencimiento del último resumen y del próximo impreso (`Resumenes.proxVencimiento`) y avisan solo al titular; el cálculo está en `vencimientosDe` y `avisosVencDe` de nucleo.js;
   - cada aviso sale una vez: lo avisado queda en la propiedad `AVISOS_ESTADO` (se olvida a los 120 días);
-  - dicen lo justo, sin montos, y no recomiendan.
-- **Escenarios (Etapa 3):** en Año, el mes de hoy (promedio de los últimos tres meses cerrados, sin aguinaldo, o el presupuesto del año) contra un escenario con horas extras, suba del dólar, traslado a precios y ajuste de sueldos editables: ingresos, gastos, ahorro en pesos y en US$, meses de fondo de emergencia y patrimonio financiero según lo que está en dólares o sigue al dólar. Los supuestos se guardan en el celular. Mide; no pronostica ni recomienda.
+  - dicen lo justo, sin montos.
+- **Escenarios (Etapa 3):** en Año, el mes de hoy (promedio de los últimos tres meses cerrados, sin aguinaldo, o el presupuesto del año) contra un escenario con horas extras, suba del dólar, traslado a precios y ajuste de sueldos editables: ingresos, gastos, ahorro en pesos y en US$, meses de fondo de emergencia y patrimonio financiero según lo que está en dólares o sigue al dólar. Los supuestos se guardan en el celular. Mide; no pronostica.
 - **Revisión de mitad de mes:** desde el día 16, la primera app que abre pide `analisisQuincena` y el texto queda en `Config.analisisAuto`.
 - **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas, fin de mes (sueldos y débitos de ciertos comercios cobrados desde el día 25 cuentan para el mes siguiente, en `Config.mesSiguiente`), modelo de Claude por tarea y exportación a CSV.
 
 ## Próximas etapas
+
+- **Motor de veredictos** (ver Postura): F0 hecha (app 1.36.0: sin aclaraciones, prompts con postura, acciones argentinas en US$, cripto sin la vela abierta, P/E con ganancia neta y umbrales en nucleo.js). Sigue F1: `docs/motor.js`, pestañas Veredictos y VeredictosHist, evaluación a las 19 h con aviso de cambios y la tarjeta en Análisis e Inversiones. Después: SEC versión 3 (fecha de presentación, trimestres, sector, 20-F), backtest por fecha y bonos, letras, ON y FCI.
 
 - **Etapa 2 (enero):**
   - inversiones por cuenta y por operación: compra, venta, dividendo, renta y comisión;
@@ -105,7 +118,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - metas de ahorro: emergencia, gastos previsibles, largo plazo y venta de un lote;
   - alertas de liquidez y concentración.
 
-  Las cuentas y el detalle están en privado/NOTAS.md; el diseño, en privado/ETAPA2-diseno.md. Es diagnóstico y estructura: no se dan recomendaciones de inversión.
+  Las cuentas y el detalle están en privado/NOTAS.md; el diseño, en privado/ETAPA2-diseno.md.
 - **Etapa 3:**
   - escenarios: sin horas extras o con un salto del dólar (hechos; ver Escenarios);
   - recordatorios y vencimientos (hechos: fijos sin confirmar, resúmenes de tarjeta y vencimientos; ver Notificaciones);
