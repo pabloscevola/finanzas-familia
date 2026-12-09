@@ -6,7 +6,7 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.30.0';
+const VERSION = '1.31.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1155,25 +1155,41 @@ function escenariosCard() {
   const inp = (k, lbl) => `<div><label class="f" for="esc-${k}">${lbl}</label><input id="esc-${k}" type="text" inputmode="decimal" value="${esc(String(P[k]))}" data-on="esc" data-k="${k}"></div>`;
   const usdG = GRUPOS_ESC.reduce((a, g) => a + B.gas[g].usd, 0), gasR = GRUPOS_ESC.reduce((a, g) => a + B.gas[g].ars + B.gas[g].usd, 0);
   const presu = P.gastos === 'presu' && B.presu;
-  let h = `<div class="card"><h2>Escenarios<small>base: ${B.comp.slice().reverse().map(ymCorto).join(', ').toLowerCase()} (cerrados)</small></h2>
+  const pc = esPC(), chips = `<div class="chips" style="margin-top:4px">${ESC_PRE.map(([n, v], i) => `<button class="chip ${Object.keys(v).every(k => Number(P[k]) === v[k]) ? 'on' : ''}" data-act="esc-pre" data-i="${i}">${n}</button>`).join('')}</div>`;
+  const selG = B.presu ? `<label class="f" for="esc-gastos">Gastos</label><select id="esc-gastos" data-on="esc" data-k="gastos">${optsDe([['real', 'Promedio real de esos meses'], ['presu', 'Presupuesto ' + B.presu.anio]], presu ? 'presu' : 'real')}</select>` : '';
+  let h = `<div class="card${pc ? ' esc-card' : ''}"><h2>Escenarios<small>base: ${B.comp.slice().reverse().map(ymCorto).join(', ').toLowerCase()} (cerrados)</small></h2>`;
+  const inpC = (k, lbl, t) => `<div title="${t}"><label class="f" for="esc-${k}">${lbl}</label><span class="esc-pct"><input id="esc-${k}" type="text" inputmode="decimal" value="${esc(String(P[k]))}" data-on="esc" data-k="${k}"><i>%</i></span></div>`;
+  if (pc) h += `<div class="esc-sup"><div><span class="f">Escenario</span>${chips.replace(' style="margin-top:4px"', '')}</div><div class="esc-in">${inpC('he', 'Horas extras', 'Qué parte de las horas extras sigue')}${inpC('dolar', 'Suba del dólar', 'Cuánto sube el dólar MEP')}${inpC('traslado', 'Traslado', 'Qué parte de la suba del dólar pasa a los precios en pesos')}${inpC('sueldos', 'Sueldos', 'Ajuste de los sueldos')}${selG ? `<div class="esc-g">${selG.replace('Promedio real de esos meses', 'Promedio real')}</div>` : ''}</div></div>`;
+  else h += `
     <div class="chips" style="margin-top:4px">${ESC_PRE.map(([n, v], i) => `<button class="chip ${Object.keys(v).every(k => Number(P[k]) === v[k]) ? 'on' : ''}" data-act="esc-pre" data-i="${i}">${n}</button>`).join('')}</div>
     <div class="row">${inp('he', 'Horas extras que siguen (%)')}${inp('dolar', 'Suba del dólar (%)')}</div>
     <div class="row">${inp('traslado', 'Traslado a precios en pesos (%)')}${inp('sueldos', 'Ajuste de sueldos (%)')}</div>
-    ${B.presu ? `<label class="f" for="esc-gastos">Gastos</label><select id="esc-gastos" data-on="esc" data-k="gastos">${optsDe([['real', 'Promedio real de esos meses'], ['presu', 'Presupuesto ' + B.presu.anio]], presu ? 'presu' : 'real')}</select>` : ''}
-    <div class="scroll" style="margin-top:12px"><table class="tbl"><thead><tr><th>Por mes</th><th class="r">Hoy</th><th class="r">Escenario</th><th class="r">Diferencia</th></tr></thead><tbody>
+    ${selG}`;
+  const tabla = `<div class="scroll" style="margin-top:12px"><table class="tbl"><thead><tr><th>Por mes</th><th class="r">Hoy</th><th class="r">Escenario</th><th class="r">Diferencia</th></tr></thead><tbody>
     ${fila('<b>Ingresos</b>', H.ing, E.ing)}${fila('Sueldos', H.sue, E.sue, corto, false, 'mut')}${fila('Horas extras', H.he, E.he, corto, false, 'mut')}${H.otr ? fila('Otros', H.otr, E.otr, corto, false, 'mut') : ''}
     ${fila('<b>Gastos</b>', H.gas, E.gas, corto, true)}${fila('Esenciales', H.g.esencial, E.g.esencial, corto, true, 'mut')}${fila('Discrecionales y otros', H.g.discrecional + H.g.otro, E.g.discrecional + E.g.otro, corto, true, 'mut')}
     ${fila('<b>Ahorro</b>', H.aho, E.aho)}${fila('Tasa de ahorro', H.tasa, E.tasa, pctS, false, '', pp)}${fila('Ahorro en US$ MEP', H.ahoUSD, E.ahoUSD, usdS)}
     ${H.fondoMeses != null ? fila('Fondo de emergencia (meses de esenciales)', H.fondoMeses, E.fondoMeses, meses) : ''}
     ${H.fin != null ? fila('Patrimonio financiero', H.fin, E.fin) + fila('Patrimonio financiero en US$', H.finUSD, E.finUSD, usdS) : ''}
     </tbody></table></div>`;
+  if (!pc) h += tabla;
   const L = [];
   if (E.aho < 0) L.push(`<b>En este escenario se gasta ${ars(-E.aho)} por mes más de lo que entra.</b> Es el ${pct(-E.aho / Math.max(1, E.g.discrecional))} del gasto discrecional${E.fondo > 0 ? ', o el fondo de emergencia alcanzaría para ' + meses(E.fondo / -E.aho) + ' meses de esa diferencia' : ''}.`);
   if (E.cubreSue != null) L.push(`Los sueldos solos cubren el ${pct(E.cubreSue)} de los gastos${E.g.esencial ? ' y el ' + pct(E.sue / E.g.esencial) + ' de los esenciales' : ''}.`);
   if (s) L.push(`El dólar pasa de ${ars(B.mep)} a ${ars(E.mep)}. ${usdG >= 1 ? `Los consumos en dólares de las tarjetas (${corto(usdG)} por mes, ${pct(gasR ? usdG / gasR : 0)} del gasto) suben igual que el dólar; el resto del gasto` : 'En esos meses no hubo consumos en dólares: todo el gasto'} sube el ${esc(String(P.traslado))}% de lo que sube el dólar (el traslado a precios es un supuesto: cambialo arriba).`);
   if (B.fin != null && B.fin > 0) L.push(`En el balance de ${esc(ymNom(B.bym).toLowerCase())}, el ${pct(B.expUSD * B.mep / B.fin)} del patrimonio financiero está en dólares o sigue al dólar${B.ced > 0.5 ? ' (incluye ' + usd(B.ced) + ' en cedears)' : ''}: esa parte sube en pesos con el dólar y el resto baja medido en dólares.`);
   L.push(`No incluye el aguinaldo${B.ing.sac ? ` (en esos meses promedió ${corto(B.ing.sac)} por mes)` : ''}, que es un ingreso extra de junio y diciembre${presu ? '; gastos del presupuesto ' + B.presu.anio + ' (topes y 1/12 de los fondos)' : '; los gastos incluyen los extraordinarios de esos meses'}.`);
-  h += `<div class="small" style="margin-top:10px">${L.map(x => `<p style="margin:0 0 6px">${x}</p>`).join('')}</div>
+  const textos = `<div class="small" style="margin-top:10px">${L.map(x => `<p style="margin:0 0 6px">${x}</p>`).join('')}</div>`;
+  if (pc) {
+    const tile = (n, a, b, f, fd, malo, eps) => { const d = a != null && b != null ? b - a : null, cero = d == null || Math.abs(d) < (eps || (fd ? 0.0005 : 0.5));
+      return `<div class="esc-t"><span>${n}</span><b class="num ${b != null && b < 0 ? 'c-neg' : ''}">${b == null ? '—' : f(b)}</b><span class="${cero ? 'mut' : (d > 0) !== !!malo ? 'c-pos' : 'c-neg'}">${cero ? 'igual que hoy' : (fd ? fd(d) : (d > 0 ? '+' : '−') + f(Math.abs(d))) + ' contra hoy'}</span></div>`; };
+    h += `<div class="esc-pc"><div>${tabla.replace(' style="margin-top:12px"', '')}</div><div><div class="esc-ts">
+      ${tile('Ahorro por mes', H.aho, E.aho, x => (x < 0 ? '−' : '') + corto(Math.abs(x)))}${tile('Tasa de ahorro', H.tasa, E.tasa, pctS, pp)}
+      ${H.fondoMeses != null ? tile('Fondo de emergencia', H.fondoMeses, E.fondoMeses, x => meses(x) + ' meses', null, false, 0.05) : tile('Ahorro en US$', H.ahoUSD, E.ahoUSD, usdS)}${H.fin != null ? tile('Patrimonio financiero en US$', H.finUSD, E.finUSD, usdS) : tile('Gastos por mes', H.gas, E.gas, corto, null, true)}</div>
+      ${textos}<p class="small mut" style="margin:6px 0 0">Es una simulación con los supuestos de arriba, que podés cambiar: no es un pronóstico ni una recomendación.</p></div></div></div>`;
+    return h;
+  }
+  h += `${textos}
     <p class="small mut" style="margin:6px 0 0">Es una simulación con los supuestos de arriba, que podés cambiar: no es un pronóstico ni una recomendación.</p></div>`;
   return h;
 }
