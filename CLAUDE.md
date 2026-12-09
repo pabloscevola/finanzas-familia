@@ -63,7 +63,8 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - velas o línea en diario, semanal y mensual (las semanales y mensuales se arman en la app);
   - medias simples o exponenciales, Bollinger, Ichimoku, SAR, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci y pivotes sobre el precio; abajo, RSI, MACD, estocástico, CCI, Williams %R, ADX, ATR u OBV (fórmulas de TradingView);
   - indicadores y una lectura descriptiva, sin señales de compra o venta;
-  - en los cedears, la acción en EE. UU. en US$ y la brecha contra el MEP (Activos.ratio y Activos.subyacente).
+  - en los cedears, la acción en EE. UU. en US$ y la brecha contra el MEP (Activos.ratio y Activos.subyacente);
+  - lista oficial de cedears de Comafi (`tools/cedears-comafi.js`, en el mismo proceso de los lunes que los balances) en `docs/fund/cedears.json`, con un ratio estimado por precios para los que no están: la app completa ratio, nombre y acción en EE. UU. al sumar un cedear, avisa en Inversiones si el ratio cargado no coincide con el oficial y en Análisis si la brecha pasa del 15%.
 - **Bonos (Etapa 2b, fase A2):**
   - cronogramas de los soberanos en dólares del canje 2020 (`BONOS_SOB`) y condiciones a mano para ON y letras (`Config.bonos`);
   - TIR, duration modificada, paridad, valor técnico y flujo de pagos (30/360, precio limpio);
