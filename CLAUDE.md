@@ -86,7 +86,9 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
 - **Notificaciones (fases N1 y N2):**
   - con Firebase Cloud Messaging: la app registra el celular (`savePush`, pestaña Dispositivos) y cada uno elige sus avisos en Ajustes;
   - el servidor manda con la API HTTP v1 (`enviarPush_`, permiso `firebase.messaging`) y el service worker muestra el aviso;
-  - `avisosDiarios_` corre con la cotización de las 19 h: alertas de reglas (cuando empiezan a cumplirse, con el historial del día), pagos de bonos (hasta 5 días antes), revisión del diario, mes sin cerrar (días 5, 10 y 15), fijos sin confirmar y resúmenes de tarjeta por vencer o que faltan cargar; la revisión de mitad de mes la dispara `analisisQuincena`;
+  - `avisosDiarios_` corre con la cotización de las 19 h: alertas de reglas (cuando empiezan a cumplirse, con el historial del día), pagos de bonos (hasta 5 días antes), revisión del diario, mes sin cerrar (días 5, 10 y 15), fijos sin confirmar, resúmenes de tarjeta que faltan cargar y vencimientos desde unos días antes; la revisión de mitad de mes la dispara `analisisQuincena`;
+  - `avisosManana` corre a las 9 h (el disparador lo crea `cotizacionDiaria` si falta): los vencimientos del día, o del hábil anterior si caen en fin de semana o feriado (ArgentinaDatos);
+  - vencimientos (`Config.vencimientos`, con `Config.vencPagados`): mensuales, anuales o únicos, con un fijo asociado opcional; las tarjetas salen del vencimiento del último resumen y del próximo impreso (`Resumenes.proxVencimiento`) y avisan solo al titular; el cálculo está en `vencimientosDe` y `avisosVencDe` de nucleo.js;
   - cada aviso sale una vez: lo avisado queda en la propiedad `AVISOS_ESTADO` (se olvida a los 120 días);
   - dicen lo justo, sin montos, y no recomiendan.
 - **Escenarios (Etapa 3):** en Año, el mes de hoy (promedio de los últimos tres meses cerrados, sin aguinaldo, o el presupuesto del año) contra un escenario con horas extras, suba del dólar, traslado a precios y ajuste de sueldos editables: ingresos, gastos, ahorro en pesos y en US$, meses de fondo de emergencia y patrimonio financiero según lo que está en dólares o sigue al dólar. Los supuestos se guardan en el celular. Mide; no pronostica ni recomienda.
@@ -106,5 +108,6 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   Las cuentas y el detalle están en privado/NOTAS.md; el diseño, en privado/ETAPA2-diseno.md. Es diagnóstico y estructura: no se dan recomendaciones de inversión.
 - **Etapa 3:**
   - escenarios: sin horas extras o con un salto del dólar (hechos; ver Escenarios);
-  - recordatorios (hechos: fijos sin confirmar y resúmenes de tarjeta; ver Notificaciones);
+  - recordatorios y vencimientos (hechos: fijos sin confirmar, resúmenes de tarjeta y vencimientos; ver Notificaciones);
+  - importes ocultos (hecho: el ojo de arriba, `OCULTO` en app.js) y entrada con huella o PIN (decidida, falta hacer: ver privado/NOTAS.md);
   - comparación interanual.
