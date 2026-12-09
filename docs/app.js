@@ -6,7 +6,7 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.32.0';
+const VERSION = '1.33.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -3243,29 +3243,44 @@ function presuCard() {
 }
 function vAjustes() {
   const c = cfg(), tc = S.d.tc;
-  let h = `<div class="grid2"><div>
-  <div class="card"><h2>Este celular</h2><label class="f">¿Quién usa este celular?</label><div class="chips">${c.personas.map(p => `<button class="chip ${S.conf?.persona === p ? 'on' : ''}" data-act="soy" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+  const A = [];
+  A.push(['celular', `<div class="card"><h2>Este celular</h2><label class="f">¿Quién usa este celular?</label><div class="chips">${c.personas.map(p => `<button class="chip ${S.conf?.persona === p ? 'on' : ''}" data-act="soy" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>
     <p class="small mut">Se usa como “quién” por defecto al cargar.</p><button class="btn sec" data-act="setup">Cambiar conexión</button>
-    ${S.d.dbUrl ? ` <a class="btn sec" href="${esc(S.d.dbUrl)}" target="_blank" rel="noopener" style="text-decoration:none">Abrir la base de datos</a>` : ''}</div>
-  ${pushCard()}
-  <div class="card"><h2>Dólar</h2>${tc ? `<table class="tbl">${[['MEP', tc.mep], ['Oficial', tc.oficial], ['Tarjeta', tc.tarjeta], ['Blue', tc.blue], ['CCL', tc.ccl]].map(([n, v]) => `<tr><td>${n}</td><td class="r num">${ars(v)}</td></tr>`).join('')}</table><p class="small mut">Fuente: ${esc(tc.fuente)} · se actualiza solo. Cada mes guarda el MEP de su último día.</p>` : '<p class="mut">Sin cotización disponible ahora.</p>'}</div>
-  ${presuCard()}
-  </div><div>
-  <div class="card"><h2>Ingresos y gastos fijos</h2><p class="small mut" style="margin-top:0">Aparecen cada mes para confirmar con un toque. Los que se pagan con tarjeta conviene dejarlos al resumen.</p>
+    ${S.d.dbUrl ? ` <a class="btn sec" href="${esc(S.d.dbUrl)}" target="_blank" rel="noopener" style="text-decoration:none">Abrir la base de datos</a>` : ''}</div>`]);
+  A.push(['avisos', pushCard()]);
+  A.push(['dolar', `<div class="card"><h2>Dólar</h2>${tc ? `<table class="tbl">${[['MEP', tc.mep], ['Oficial', tc.oficial], ['Tarjeta', tc.tarjeta], ['Blue', tc.blue], ['CCL', tc.ccl]].map(([n, v]) => `<tr><td>${n}</td><td class="r num">${ars(v)}</td></tr>`).join('')}</table><p class="small mut">Fuente: ${esc(tc.fuente)} · se actualiza solo. Cada mes guarda el MEP de su último día.</p>` : '<p class="mut">Sin cotización disponible ahora.</p>'}</div>
+`]);
+  A.push(['presu', presuCard()]);
+  A.push(['fijos', `<div class="card"><h2>Ingresos y gastos fijos</h2><p class="small mut" style="margin-top:0">Aparecen cada mes para confirmar con un toque. Los que se pagan con tarjeta conviene dejarlos al resumen.</p>
     ${S.d.fijos.map((f, i) => `<div class="pn" style="grid-template-columns:minmax(0,1fr) 120px 44px"><div><input type="text" data-fijo="${i}" data-k="desc" value="${esc(f.desc)}"><div class="d mut">${esc(f.tipo)} · ${esc(f.categoria)} · día <input type="number" min="1" max="31" data-fijo="${i}" data-k="dia" value="${f.dia}" style="width:64px;min-height:32px;padding:2px 6px;display:inline-block"></div></div>
       <input type="text" inputmode="decimal" data-fijo="${i}" data-k="monto" value="${esc(montoTxt(f.monto))}"><button class="ibtn" data-act="fijo-del" data-i="${i}" aria-label="Quitar">✕</button></div>`).join('')}
     <div class="row" style="margin-top:12px"><button class="btn" data-act="fijos-guardar">Guardar fijos</button><button class="btn sec" data-act="fijo-nuevo">Agregar desde un formulario</button></div></div>
-  ${mediosCard()}
-  ${finDeMesCard()}
-  ${iaCard()}
-  <div class="card"><h2>Etiquetas “para”</h2>
+`]);
+  A.push(['medios', mediosCard()]); A.push(['finmes', finDeMesCard()]); A.push(['claude', iaCard()]);
+  A.push(['etiquetas', `<div class="card"><h2>Etiquetas “para”</h2>
     <label class="f" for="aj-et">Separadas por coma</label><input type="text" id="aj-et" value="${esc(c.etiquetas.join(', '))}">
     <button class="btn full" style="margin-top:12px" data-act="etiquetas-guardar">Guardar etiquetas</button></div>
-  ${catsCard()}
-  <div class="card"><h2>Reglas aprendidas<small>${Object.keys(c.reglas || {}).length}</small></h2><div class="chips">${Object.entries(c.reglas || {}).map(([k, v]) => `<button class="chip" data-act="regla-del" data-k="${esc(k)}" title="Tocar para borrar">${esc(k)} → ${esc(v[1] || v[0])} ✕</button>`).join('')}</div></div>
-  ${respaldoCard()}
-  </div></div>`;
+`]);
+  A.push(['cats', catsCard()]);
+  A.push(['reglas', `<div class="card"><h2>Reglas aprendidas<small>${Object.keys(c.reglas || {}).length}</small></h2><div class="chips">${Object.entries(c.reglas || {}).map(([k, v]) => `<button class="chip" data-act="regla-del" data-k="${esc(k)}" title="Tocar para borrar">${esc(k)} → ${esc(v[1] || v[0])} ✕</button>`).join('')}</div></div>
+`]);
+  A.push(['respaldo', respaldoCard()]);
+  const H = Object.fromEntries(A);
+  if (esPC()) { $('#v-ajustes').innerHTML = ajustesPC(H); return; }
+  const col = ks => ks.map(k => H[k]).join(' ');
+  const h = `<div class="grid2"><div>${col(['celular', 'avisos', 'dolar', 'presu'])}</div><div>${col(['fijos', 'medios', 'finmes', 'claude', 'etiquetas', 'cats', 'reglas', 'respaldo'])}</div></div>`;
   $('#v-ajustes').innerHTML = h;
+}
+/* Ajustes en la computadora: un índice al costado y una sección a la vez (como los ajustes de Stripe o Linear). */
+const AJ_INDICE = [['General', [['celular', 'Este celular'], ['avisos', 'Notificaciones'], ['dolar', 'Dólar']]],
+  ['Plata del mes', [['presu', 'Presupuesto'], ['fijos', 'Ingresos y gastos fijos'], ['finmes', 'Fin de mes']]],
+  ['Cómo se carga', [['medios', 'Medios de pago y tarjetas'], ['cats', 'Categorías'], ['etiquetas', 'Etiquetas “para”'], ['reglas', 'Reglas aprendidas']]],
+  ['Claude y datos', [['claude', 'Modelos de Claude'], ['respaldo', 'Respaldo y exportación']]]];
+function ajustesPC(H) {
+  const ks = AJ_INDICE.flatMap(g => g[1].map(x => x[0])).filter(k => H[k]);
+  const k = ks.includes(S.ajSec) ? S.ajSec : ks[0];
+  const nav = AJ_INDICE.map(([g, L]) => `<div class="aj-g">${g}</div>${L.filter(x => H[x[0]]).map(([id, n]) => `<button class="${id === k ? 'on' : ''}" data-act="aj-sec" data-v="${id}"${id === k ? ' aria-current="page"' : ''}>${n}</button>`).join('')}`).join('');
+  return `<div class="aj-pc"><nav class="aj-nav card" aria-label="Secciones de Ajustes">${nav}</nav><div class="aj-c">${H[k]}</div></div>`;
 }
 
 /* ───────── Notificaciones (Firebase Cloud Messaging) ───────── */
@@ -3505,6 +3520,13 @@ const ACT = {
   'imp-guardar': () => impGuardar(),
   'imp-cancelar': () => { S.imp = null; vImportar(); },
   'imp-sel': b => { S.impSel = Number(b.dataset.i); vImportar(); },
+  'aj-sec': b => {
+    // Presupuesto, categorías y medios guardan el borrador al cambiar de sección; en las demás, lo escrito sin guardar se avisa antes.
+    leerPres(); leerCats(); leerEd();
+    const sucio = !['presu', 'cats', 'medios'].includes(S.ajSec) && $$('.aj-c input, .aj-c textarea, .aj-c select').some(el => el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked : el.tagName === 'SELECT' ? [...el.options].some(o => o.selected !== o.defaultSelected) : el.value !== el.defaultValue);
+    if (sucio && S.ajAviso !== b.dataset.v) { S.ajAviso = b.dataset.v; toast('Hay cambios sin guardar en esta sección. Guardalos, o tocá de nuevo para salir sin guardar.'); return; }
+    S.ajAviso = ''; S.ajSec = b.dataset.v; vAjustes(); scrollTo(0, 0);
+  },
   'imp-fil': b => { S.impFil = b.dataset.v; vImportar(); },
   'inv-op': b => abrirOp(b.dataset.c, null, b.dataset.t),
   'inv-op-ed': b => { const o = INV().ops.find(x => x.id === b.dataset.id); if (o) abrirOp(o.cuenta, o); },
@@ -3871,5 +3893,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }
