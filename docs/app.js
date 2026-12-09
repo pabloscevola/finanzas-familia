@@ -6,7 +6,7 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.27.1';
+const VERSION = '1.28.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2185,11 +2185,12 @@ function vAnalisis() {
   if (!S.d.inv) { el.innerHTML = '<div class="card"><h2>Análisis</h2><p class="mut" style="margin-top:8px">Falta actualizar el servidor.</p></div>'; return; }
   const A = S.an || (S.an = { id: '', rango: '1A', panel: 'rsi', vista: 'sub', bb: false, tab: 'activos', tf: 'D', tipo: 'velas', media: 'sma' });
   pedirSeries(idsSeries());
-  if (A.id) { analisisDetalle(el, A); return; }
+  if (A.id && !esPC()) { analisisDetalle(el, A); return; }
   const tabs = `<div class="chips" style="margin-bottom:12px">${[['activos', 'Activos'], ['alertas', 'Alertas'], ['diario', 'Diario']].map(([k, n]) => `<button class="chip ${(A.tab || 'activos') === k ? 'on' : ''}" data-act="an-op" data-k="tab" data-v="${k}">${n}</button>`).join('')}</div>`;
   if (A.tab === 'alertas') { el.innerHTML = tabs + alertasRegHtml(); return; }
   if (A.tab === 'diario') { el.innerHTML = tabs + diarioHtml(); return; }
   const L = listaAnalisis(), f = hoy(), hit = new Set(reglasInv().map(evalRegla).filter(x => x.cumple).map(x => x.r.activo));
+  if (esPC()) { analisisPC(el, A, tabs, L); return; }
   el.innerHTML = tabs + `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
     <p class="small mut" style="margin-top:0">Los activos de la cartera y los que sumes para mirar. Tocá uno para ver el gráfico y los indicadores. Todo es descriptivo: no son señales de compra o venta.</p>
     ${L.map(x => { const p = precioEn(x.id, f); return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> <span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
@@ -2201,6 +2202,63 @@ function vAnalisis() {
     <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares (sin el ruido del tipo de cambio), y la brecha del cedear contra el MEP.<br>
     <b>Fuentes:</b> data912 (BYMA), Yahoo Finance (EE. UU., con data912 de respaldo), Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.<br>
     La app calcula y describe. Las decisiones son tuyas; para un consejo personalizado hace falta un asesor matriculado en la CNV.</p></div></div></div>`;
+}
+/* ───────── Análisis en la computadora: los activos en una tabla con filtros (Stripe) y el detalle del elegido al costado (Linear) ───────── */
+/** Último precio y variación del día y de 30 días: con el historial si ya se trajo y, si no, con la pestaña Precios (19 h). */
+function varPrecio(id) {
+  const D = S.series?.[id], P = D?.serie?.length ? D.serie.map(x => [x[0], x[4]]) : [];
+  const ult = P.length ? P[P.length - 1][0] : '';
+  for (const x of INV().precios?.[id] || []) if (x[0] > ult && Number(x[1]) > 0) P.push([x[0], Number(x[1])]);
+  if (!P.length) return null;
+  const u = P.length - 1, [f, c] = P[u], f30 = restarDias(f, 30), i30 = idxHasta(P.map(x => x[0]), f30);
+  const d = u > 0 && diasEntre(P[u - 1][0], f) <= 5 ? c / P[u - 1][1] - 1 : null;
+  const m = i30 >= 0 && i30 < u && diasEntre(P[i30][0], f30) <= 7 ? c / P[i30][1] - 1 : null;
+  return { f, c, d, m };
+}
+/** Lo que está superpuesto en el gráfico, para el resumen del plegable. */
+function supActivos(A, R, X, med) {
+  const L = [med === 'ema' ? 'medias exponenciales' : med === 'no' ? 'sin medias' : 'medias simples'];
+  for (const [k, n, ok] of [['bb', 'Bollinger', true], ['ichi', 'Ichimoku', R.ichA], ['sar', 'SAR', R.sar], ['st', 'SuperTrend', R.st], ['vwap', 'VWAP', X.vwap], ['perfil', 'perfil de volumen', X.perfil], ['fib', 'Fibonacci', X.fib], ['piv', 'pivotes', X.piv]]) if (A[k] && ok) L.push(n);
+  L.push((PANELES.find(p => p[0] === A.panel) || PANELES[0])[1].replace(/ \(.*/, '') + ' abajo');
+  return L.join(', ');
+}
+/** Detalle de un activo en la computadora: el gráfico a la vista y lo demás en pestañas (Notion: lo avanzado a un clic). */
+function detalleTabsPC(A, P) {
+  const T = [['graf', 'Gráfico'], ['ind', 'Indicadores'], P.bono && ['bono', 'Bono'], (P.brecha || P.fund) && ['ced', 'Cedear y empresa'], ['ficha', 'Ficha con Claude'], ['alert', 'Alertas y seguimiento']].filter(Boolean);
+  const k = T.some(t => t[0] === A.dt) ? A.dt : 'graf';
+  const cuerpo = { graf: `<div class="an-2c g">${P.graf}${P.lect}</div>`, ind: `<div class="an-2c">${P.ind}<div>${P.niv || ''}</div></div>`, bono: P.bono,
+    ced: `<div class="an-2c">${P.brecha}<div>${P.fund}</div></div>`, ficha: P.ficha, alert: `<div class="an-2c">${P.alert}</div>` }[k];
+  return `<div class="dtabs" role="tablist">${T.map(([v, n]) => `<button role="tab" aria-selected="${v === k}" class="${v === k ? 'on' : ''}" data-act="an-op" data-k="dt" data-v="${v}">${n}</button>`).join('')}</div><div class="dtab-c">${cuerpo}</div>`;
+}
+const FIL_AN = [['todos', 'Todos'], ['cartera', 'Cartera'], ['seg', 'Seguimiento'], ['alertas', 'Con alertas']];
+function analisisPC(el, A, tabs, L) {
+  const ev = reglasInv().filter(r => r.activa !== false).map(evalRegla), nR = {}, nSi = {};
+  for (const x of ev) { nR[x.r.activo] = (nR[x.r.activo] || 0) + 1; if (x.cumple) nSi[x.r.activo] = (nSi[x.r.activo] || 0) + 1; }
+  const fil = A.fil || 'todos', ok = { todos: () => true, cartera: x => x.tiene, seg: x => !!x.seg, alertas: x => nR[x.id] };
+  const vis = L.filter(ok[fil] || ok.todos);
+  if (!vis.some(x => x.id === A.id)) A.id = vis[0]?.id || '';
+  S.anVis = vis.map(x => x.id);
+  const filas = vis.map(x => {
+    const v = varPrecio(x.id), mon = x.a.moneda === 'USD' ? 'USD' : 'ARS', viejo = v && diasEntre(v.f, hoy()) > 4;
+    const al = nR[x.id] ? `<span class="al-n${nSi[x.id] ? ' on' : ''}" title="${nR[x.id]} alerta${nR[x.id] > 1 ? 's' : ''} activa${nR[x.id] > 1 ? 's' : ''}${nSi[x.id] ? ', ' + nSi[x.id] + ' se cumple' + (nSi[x.id] > 1 ? 'n' : '') : ''}">${nR[x.id]}</span>` : '<span class="mut">—</span>';
+    return `<tr class="${x.id === A.id ? 'sel' : ''}" data-act="an-ver" data-id="${esc(x.id)}"><td class="det"><b>${esc(x.id)}</b><div class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</div></td>
+      <td class="r num">${v ? precioTxt(v.c, mon) : '—'}${viejo ? `<div class="small mut">al ${ddmm(v.f)}</div>` : ''}</td>
+      <td class="r num ${clSigno(v?.d)}">${v ? pct1(v.d) : '—'}</td><td class="r num ${clSigno(v?.m)}">${v ? pct1(v.m) : '—'}</td><td class="r">${al}</td></tr>`;
+  }).join('');
+  const cnt = k => L.filter(ok[k]).length;
+  el.innerHTML = tabs.replace('<div class="chips"', '<div class="chips an-tabs"') + `<div class="an-pc"><div class="an-l"><div class="card tabla">
+    <div class="an-hd"><div class="chips">${FIL_AN.map(([k, n]) => `<button class="chip ${fil === k ? 'on' : ''}" data-act="an-op" data-k="fil" data-v="${k}">${n} <span class="mut">${cnt(k)}</span></button>`).join('')}</div></div>
+    ${vis.length ? `<table class="tbl movt ant"><thead><tr><th>Activo</th><th class="r">Precio</th><th class="r">Día</th><th class="r" title="Contra el precio de hace 30 días">30 días</th><th class="r" title="Alertas activas; en color, las que se cumplen">Alertas</th></tr></thead><tbody>${filas}</tbody></table>`
+      : `<div class="empty">${L.length ? 'Ningún activo con este filtro.' : 'Todavía no hay activos en la cartera ni en seguimiento.'}</div>`}
+    <div class="an-pie"><button class="btn sec" data-act="an-seg" data-id="">Sumar un activo para mirar</button><span class="small mut">↑ ↓ para recorrer</span></div>
+    <details class="plg-in an-info" data-plg="an-info"${S.plg?.['an-info'] ? ' open' : ''}><summary>Qué muestra y de dónde salen los datos</summary><p class="small mut">
+    Los activos de la cartera (sin efectivo ni stablecoins) y los que sumes para mirar. Precio y variaciones en la moneda en que cotiza, con el último historial o la pestaña Precios (19 h).<br>
+    <b>Gráfico:</b> velas diarias, semanales o mensuales (hasta 10 años) con medias, volumen y, a un clic, Bollinger, Ichimoku, SAR, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci, pivotes y un panel de indicador abajo.<br>
+    <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares, y la brecha contra el MEP.<br>
+    <b>Fuentes:</b> data912 (BYMA), Yahoo Finance, Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.<br>
+    Todo es descriptivo: no son señales de compra o venta. Para un consejo personalizado hace falta un asesor matriculado en la CNV.</p></details>
+    </div></div><div class="an-det" id="an-det"></div></div>`;
+  if (A.id) analisisDetalle($('#an-det'), A); else $('#an-det').innerHTML = '<div class="card empty">Elegí un activo para ver el gráfico y los indicadores.</div>';
 }
 /** Historial de un activo: 4 años para las alertas; 10 en Análisis (velas semanales y mensuales). */
 async function cargarSerie(id, anios = 4) {
@@ -2214,7 +2272,7 @@ async function cargarSerie(id, anios = 4) {
 }
 function analisisDetalle(el, A) {
   const a = activoDe(A.id) || { id: A.id, nombre: A.id, clase: 'otro', moneda: 'USD' }, seg = (INV().seguimiento || []).find(s => s.activo === A.id), D = S.series?.[A.id];
-  let h = `<div class="row" style="margin-bottom:12px;align-items:center"><button class="btn sec" data-act="an-lista">← Lista</button><div style="flex:1"><b style="font-size:18px">${esc(A.id)}</b> <span class="mut">${esc(a.nombre && a.nombre !== a.id ? a.nombre : '')} · ${esc(NOM_CLASE[a.clase] || a.clase)}</span></div></div>`;
+  let h = `<div class="row" style="margin-bottom:12px;align-items:center"><button class="btn sec cel" data-act="an-lista">← Lista</button><div style="flex:1"><b style="font-size:18px">${esc(A.id)}</b> <span class="mut">${esc(a.nombre && a.nombre !== a.id ? a.nombre : '')} · ${esc(NOM_CLASE[a.clase] || a.clase)}</span></div></div>`;
   if (!D) { cargarSerie(A.id); el.innerHTML = h + '<div class="card"><p class="mut"><span class="spin"></span> Buscando el historial…</p></div>'; return; }
   if (!D.error && (D.anios || 4) < 10) cargarSerie(A.id, 10);
   const tf = UNIDADES[A.tf] ? A.tf : (A.tf = 'D'), UN = UNIDADES[tf];
@@ -2239,27 +2297,31 @@ function analisisDetalle(el, A) {
   if (A.piv && X.piv) ley.push(`<span style="color:var(--c-ess)">┄</span> pivotes con ${X.piv.base}`);
   if (!R.ohlc) ley.push(usaSub ? 'solo cierre: Yahoo no respondió, así que no hay velas ni los indicadores que usan máximo y mínimo' : 'la fuente da solo el cierre');
   else if (!R.conVol) ley.push('sin volumen en la fuente');
-  h += `<div class="grid2"><div><div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><div><div class="big num" style="font-size:26px">${mon} ${fmtP(R.ultimo.c)}</div>
+  const P = {};
+  P.graf = `<div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><div><div class="big num" style="font-size:26px">${mon} ${fmtP(R.ultimo.c)}</div>
     <div class="small mut">${fechaNum(R.ultimo.fecha)} · ${UN[0]} <span class="${clSigno(R.var.d)}">${pct1(R.var.d)}</span>${tf !== 'M' ? ` · mes <span class="${clSigno(R.var.m)}">${pct1(R.var.m)}</span>` : ''} · año <span class="${clSigno(R.var.a)}">${pct1(R.var.a)}</span></div></div></div>
     ${a.clase === 'cedear' && D.sub?.serie?.length ? `<div class="chips" style="margin-top:10px">${[['sub', 'Acción en EE. UU. (US$)'], ['local', 'Cedear en pesos']].map(([k, n]) => chip('vista', k, n, A.vista === k)).join('')}</div>` : ''}
     <div class="chips" style="margin-top:8px">${Object.keys(UNIDADES).map(k => chip('tf', k, UNIDADES[k][2], tf === k)).join('')}${R.ohlc ? chip('tipo', 'velas', 'Velas', velas) + chip('tipo', 'linea', 'Línea', !velas) : ''}</div>
     <div class="chips" style="margin-top:8px">${RANGOS_TF[tf].map(k => chip('rango', k, k, A.rango === k)).join('')}</div>
+    ${esPC() ? `<details class="plg-in an-sup" data-plg="an-sup"${S.plg?.['an-sup'] ? ' open' : ''}><summary>Superponer y panel de abajo<span class="mut" style="font-weight:400"> · ${esc(supActivos(A, R, X, med))}</span></summary>` : ''}
     <div class="chips" style="margin-top:8px">${chip('media', med === 'sma' ? 'no' : 'sma', 'Medias simples', med === 'sma')}${chip('media', med === 'ema' ? 'no' : 'ema', 'Exponenciales', med === 'ema')}${chip('bb', A.bb ? '' : '1', 'Bandas', A.bb)}
       ${R.ichA ? chip('ichi', A.ichi ? '' : '1', 'Ichimoku', A.ichi) + chip('sar', A.sar ? '' : '1', 'SAR', A.sar) + chip('st', A.st ? '' : '1', 'SuperTrend', A.st) : ''}
       ${X.vwap ? chip('vwap', A.vwap ? '' : '1', 'VWAP anclado', A.vwap) + chip('perfil', A.perfil ? '' : '1', 'Perfil de volumen', A.perfil) : ''}
       ${X.fib ? chip('fib', A.fib ? '' : '1', 'Fibonacci', A.fib) : ''}${X.piv ? chip('piv', A.piv ? '' : '1', 'Pivotes', A.piv) : ''}</div>
     ${A.vwap && X.vwap ? `<div class="chips" style="margin-top:8px"><span class="small mut" style="align-self:center">VWAP desde:</span>${chip('vwapA', 'min', 'el mínimo del período', X.vwapModo === 'min')}${chip('vwapA', 'max', 'el máximo', X.vwapModo === 'max')}${X.entrada ? chip('vwapA', 'entrada', 'tu entrada (' + fechaNum(X.entrada) + ')', X.vwapModo === 'entrada') : ''}</div>` : ''}
-    <div class="row" style="margin-top:8px;align-items:center"><label class="small mut" for="an-panel" style="flex:0 0 auto">Panel de abajo</label><select id="an-panel" data-on="an-panel" style="flex:1">${optsDe(PANELES.filter(p => panelOk(p[0], R)).map(p => [p[0], p[1]]), A.panel)}</select></div>
+    <div class="row" style="margin-top:8px;align-items:center"><label class="small mut" for="an-panel" style="flex:0 0 auto">Panel de abajo</label><select id="an-panel" data-on="an-panel" style="flex:1">${optsDe(PANELES.filter(p => panelOk(p[0], R)).map(p => [p[0], p[1]]), A.panel)}</select></div>${esPC() ? '</details>' : ''}
     <div class="fig" id="fig-an" style="height:380px;margin-top:10px" role="img" aria-label="Gráfico de ${esc(A.id)}"><svg></svg></div>
     <div class="small mut" style="margin-top:6px">${ley.join(' · ')}</div></div>`;
   const L = lecturaTecnica(R);
-  h += `<div class="card" style="margin-top:16px"><h2>Lectura de los indicadores<small>${UN[2].toLowerCase()}</small></h2><ul class="small" style="margin:0;padding-left:18px;line-height:1.6">${L.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-    <p class="small mut" style="margin:10px 0 0">Describe lo que muestran los indicadores con los nombres que usa el análisis técnico. No es una señal de compra o venta ni una predicción.</p></div>${nivelesHtml(R, X)}</div><div>`;
+  P.lect = `<div class="card" style="margin-top:16px"><h2>Lectura de los indicadores<small>${UN[2].toLowerCase()}</small></h2><ul class="small" style="margin:0;padding-left:18px;line-height:1.6">${L.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    <p class="small mut" style="margin:10px 0 0">Describe lo que muestran los indicadores con los nombres que usa el análisis técnico. No es una señal de compra o venta ni una predicción.</p></div>`;
+  P.niv = nivelesHtml(R, X);
   const u = R.n - 1, c = R.C[u], fila = (n, v) => `<tr><td>${n}</td><td class="r num">${v}</td></tr>`, sec = t => `<tr><td colspan="2" class="small" style="padding-top:12px"><b>${t}</b></td></tr>`;
   const v3 = (...xs) => xs.map(fmtP).join(' / '), ent = x => x == null ? '—' : numS(x, 0), falta = '<span class="small mut">falta máximo y mínimo</span>', sh = (a, b) => `${a}<div class="small mut">${b}</div>`;
   const desde = arr => { let j = u; while (j > 0 && arr[j - 1] === arr[u]) j--; return j > 0 && arr[j - 1] != null ? ' desde el ' + fechaNum(R.F[j]) : ''; };
   const O = (f, ok) => R.ohlc ? (ok ? f() : '—') : falta;
-  h += fichaCard(A.id) + `<div class="card" style="margin-top:16px"><h2>Indicadores<small>${esc(fechaNum(R.ultimo.fecha))} · ${UN[2].toLowerCase()}</small></h2><table class="tbl inv">
+  P.ficha = fichaCard(A.id);
+  P.ind = `<div class="card" style="margin-top:16px"><h2>Indicadores<small>${esc(fechaNum(R.ultimo.fecha))} · ${UN[2].toLowerCase()}</small></h2><table class="tbl inv">
     ${sec('Tendencia')}
     ${fila('Medias simples 20 / 50 / 200', v3(R.s20[u], R.s50[u], R.s200[u]))}
     ${fila('Medias exponenciales 20 / 50 / 200', v3(R.e20[u], R.e50[u], R.e200[u]))}
@@ -2285,15 +2347,16 @@ function analisisDetalle(el, A) {
     ${fila('Máximo', fmtP(R.max52.v) + `<div class="small mut">${fechaNum(R.max52.f)}</div>`)}
     ${fila('Mínimo', fmtP(R.min52.v) + `<div class="small mut">${fechaNum(R.min52.f)}</div>`)}
     ${fila('Caída desde el máximo', `<span class="${clSigno(R.caida)}">${pct1(R.caida)}</span>`)}</table></div>`;
-  if (esBono) h += bonoCard(A.id, a);
-  if (a.clase === 'cedear') h += `<div class="card" style="margin-top:16px"><h2>Brecha del cedear</h2>${B ? `<table class="tbl inv">
+  P.bono = esBono ? bonoCard(A.id, a) : '';
+  P.brecha = a.clase !== 'cedear' ? '' : `<div class="card" style="margin-top:16px"><h2>Brecha del cedear</h2>${B ? `<table class="tbl inv">
     ${fila('Cedear en pesos', '$ ' + fmtP(B.ced))}${fila('Acción en EE. UU.', 'US$ ' + fmtP(B.sub))}${fila('Ratio', cant(Number(a.ratio)) + ' cedears por acción')}
     ${fila('Dólar implícito', ars(B.ccl))}${fila('Dólar MEP', ars(B.mep))}${fila('<b>Brecha</b>', `<b>${pct1(B.brecha)}</b>`)}</table>
     <p class="small mut" style="margin:8px 0 0">Al ${fechaNum(B.f)}. Positiva: el cedear cuesta más que comprar la acción con dólares MEP; negativa, menos.</p>${Math.abs(B.brecha) > 0.15 ? `<p class="small" style="margin:8px 0 0">Una brecha de más del 15% suele ser un ratio mal cargado o un precio viejo${ratioLista(A.id) ? ': según la lista de cedears, el ratio es ' + ratioTxt(ratioLista(A.id).r) : ''}.</p>` : ''}`
     : `<p class="small mut" style="margin-top:0">${Number(a.ratio) > 0 ? 'Falta el historial de la acción en EE. UU.' + (D.nota ? ' (' + esc(D.nota) + ')' : '') : 'Cargá el ratio del cedear (cuántos cedears equivalen a una acción; lo publica BYMA) para ver la brecha.'}</p>`}
     <button class="btn sec full" style="margin-top:8px" data-act="inv-activo" data-id="${esc(A.id)}">Editar ratio y subyacente</button></div>`;
-  if (a.clase === 'cedear') h += fundCard(A.id, a, D);
-  h += alertasActivoHtml(A.id) + segHtml(A.id, seg) + '</div></div>';
+  P.fund = a.clase === 'cedear' ? fundCard(A.id, a, D) : '';
+  P.alert = alertasActivoHtml(A.id) + segHtml(A.id, seg);
+  h += esPC() ? detalleTabsPC(A, P) : `<div class="grid2"><div>${P.graf}${P.lect}${P.niv}</div><div>${P.ficha}${P.ind}${P.bono}${P.brecha}${P.fund}${P.alert}</div></div>`;
   el.innerHTML = h;
   dibujarAnalisis(R, A, X);
 }
@@ -3327,7 +3390,7 @@ const ACT = {
   'inv-op-ed': b => { const o = INV().ops.find(x => x.id === b.dataset.id); if (o) abrirOp(o.cuenta, o); },
   'inv-saldos': b => abrirSaldos(b.dataset.c),
   'inv-activo': b => abrirActivo(b.dataset.id),
-  'an-ver': b => { S.an = Object.assign(S.an || { rango: '1A', panel: 'rsi', vista: 'sub', bb: false }, { id: b.dataset.id }); vAnalisis(); scrollTo(0, 0); },
+  'an-ver': b => { S.an = Object.assign(S.an || { rango: '1A', panel: 'rsi', vista: 'sub', bb: false }, { id: b.dataset.id }); vAnalisis(); if (!esPC() || scrollY > 200) scrollTo(0, 0); },
   'an-lista': () => { S.an.id = ''; vAnalisis(); },
   'an-op': b => { const k = b.dataset.k; S.an[k] = ['bb', 'ichi', 'sar', 'st', 'vwap', 'perfil', 'fib', 'piv'].includes(k) ? !!b.dataset.v : b.dataset.v; if (k === 'tf' && !RANGOS_TF[S.an.tf]?.includes(S.an.rango)) S.an.rango = RANGO_DEF[S.an.tf]; vAnalisis(); },
   'an-seg': b => abrirSeg(b.dataset.id),
@@ -3634,12 +3697,19 @@ document.addEventListener('input', e => { const el = e.target.closest('[data-on]
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && (S.f || S.fi)) { cerrarSheet(); return; }
   // Movimientos en la computadora: flechas para recorrer la tabla y Enter para editar (como una bandeja).
+  if (S.view === 'analisis' && S.an && (S.an.tab || 'activos') === 'activos' && !S.f && !S.fi && esPC() && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const L = S.anVis || [], i = L.indexOf(S.an.id), j = e.key === 'ArrowDown' || e.key === 'j' ? i + 1 : e.key === 'ArrowUp' || e.key === 'k' ? i - 1 : -1;
+    if (j >= 0 && j < L.length && j !== i) { e.preventDefault(); S.an.id = L[j]; vAnalisis(); $('.ant tr.sel')?.scrollIntoView({ block: 'nearest' }); }
+    return;
+  }
   if (S.view !== 'movs' || S.f || S.fi || !esPC() || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '') || e.ctrlKey || e.metaKey || e.altKey) return;
   const L = S.movVis || [], i = L.indexOf(S.movSel);
   if ((e.key === 'ArrowDown' || e.key === 'j') && i < L.length - 1) { e.preventDefault(); S.movSel = L[i + 1]; vMovs(); $('.movt tr.sel')?.scrollIntoView({ block: 'nearest' }); }
   else if ((e.key === 'ArrowUp' || e.key === 'k') && i > 0) { e.preventDefault(); S.movSel = L[i - 1]; vMovs(); $('.movt tr.sel')?.scrollIntoView({ block: 'nearest' }); }
   else if (e.key === 'Enter' && S.movSel) { const m = S.d.movs.find(x => x.id === S.movSel); if (m) { e.preventDefault(); abrirForm(m); } }
 });
+// Plegables con data-plg: quedan abiertos o cerrados entre redibujos.
+document.addEventListener('toggle', e => { const d = e.target; if (d && d.dataset && d.dataset.plg) (S.plg || (S.plg = {}))[d.dataset.plg] = d.open; }, true);
 // Al cruzar el ancho de la computadora, la vista cambia de diseño.
 if (typeof matchMedia === 'function') matchMedia('(min-width:980px)').addEventListener?.('change', () => { if (S.d) render(); });
 document.addEventListener('dragover', e => { if (e.target.closest('#drop')) { e.preventDefault(); $('#drop').classList.add('over'); } });
@@ -3676,5 +3746,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }

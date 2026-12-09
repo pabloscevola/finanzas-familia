@@ -1,5 +1,5 @@
 // Guarda la app para que abra rápido y sin conexión. Los datos NO pasan por acá.
-const CACHE = 'finanzas-v1.27.1';
+const CACHE = 'finanzas-v1.28.0';
 const ARCHIVOS = ['./', 'index.html', 'styles.css', 'nucleo.js', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'fonts/inter-latin.woff2'];
 // Al instalar baja todo del servidor ('reload'), nunca del caché del navegador, para no quedar con un archivo viejo.
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
