@@ -89,6 +89,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - `avisosDiarios_` corre con la cotización de las 19 h: alertas de reglas (cuando empiezan a cumplirse, con el historial del día), pagos de bonos (hasta 5 días antes), revisión del diario, mes sin cerrar (días 5, 10 y 15), fijos sin confirmar y resúmenes de tarjeta por vencer o que faltan cargar; la revisión de mitad de mes la dispara `analisisQuincena`;
   - cada aviso sale una vez: lo avisado queda en la propiedad `AVISOS_ESTADO` (se olvida a los 120 días);
   - dicen lo justo, sin montos, y no recomiendan.
+- **Escenarios (Etapa 3):** en Año, el mes de hoy (promedio de los últimos tres meses cerrados, sin aguinaldo, o el presupuesto del año) contra un escenario con horas extras, suba del dólar, traslado a precios y ajuste de sueldos editables: ingresos, gastos, ahorro en pesos y en US$, meses de fondo de emergencia y patrimonio financiero según lo que está en dólares o sigue al dólar. Los supuestos se guardan en el celular. Mide; no pronostica ni recomienda.
 - **Revisión de mitad de mes:** desde el día 16, la primera app que abre pide `analisisQuincena` y el texto queda en `Config.analisisAuto`.
 - **Ajustes:** quién usa el celular, presupuestos, fijos, medios de pago y tarjetas editables (si se renombra uno, se corrigen los movimientos que lo usan), categorías, reglas aprendidas, fin de mes (sueldos y débitos de ciertos comercios cobrados desde el día 25 cuentan para el mes siguiente, en `Config.mesSiguiente`), modelo de Claude por tarea y exportación a CSV.
 
@@ -104,6 +105,6 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
 
   Las cuentas y el detalle están en privado/NOTAS.md; el diseño, en privado/ETAPA2-diseno.md. Es diagnóstico y estructura: no se dan recomendaciones de inversión.
 - **Etapa 3:**
-  - escenarios: sin horas extras o con un salto del dólar;
+  - escenarios: sin horas extras o con un salto del dólar (hechos; ver Escenarios);
   - recordatorios (hechos: fijos sin confirmar y resúmenes de tarjeta; ver Notificaciones);
   - comparación interanual.
