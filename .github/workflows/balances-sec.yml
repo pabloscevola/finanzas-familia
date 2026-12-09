@@ -1,4 +1,5 @@
-# Balances de la SEC para la pantalla Análisis (ver tools/sec-balances.js).
+# Balances de la SEC para la pantalla Análisis (ver tools/sec-balances.js) y lista oficial de cedears de Comafi
+# (ver tools/cedears-comafi.js). Si falla uno de los dos, se guarda lo del otro.
 # Corre los lunes a la mañana (hora argentina) y se puede lanzar a mano desde la pestaña Actions.
 name: Balances de la SEC
 
@@ -23,16 +24,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Lista de cedears
+        id: cedears
+        continue-on-error: true
+        run: node tools/cedears-comafi.js
       - name: Bajar balances
+        id: sec
+        continue-on-error: true
         run: node tools/sec-balances.js
         env:
           SEC_CONTACT: ${{ secrets.SEC_CONTACT }}
       - name: Guardar cambios
+        env:
+          SEC: ${{ steps.sec.outcome }}
+          CEDEARS: ${{ steps.cedears.outcome }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add docs/fund
-          if git diff --cached --quiet; then echo 'Sin cambios'; exit 0; fi
-          git commit -m 'Balances de la SEC: actualización semanal'
-          git pull --rebase
-          git push
+          if [ "$SEC" = success ]; then git add docs/fund; fi
+          if [ "$CEDEARS" = success ]; then git add docs/fund/cedears.json; fi
+          if git diff --cached --quiet; then echo 'Sin cambios'; else
+            git commit -m 'Balances de la SEC y lista de cedears: actualización semanal'
+            git pull --rebase
+            git push
+          fi
+          if [ "$SEC" != success ] || [ "$CEDEARS" != success ]; then echo "Falló un paso (balances: $SEC, cedears: $CEDEARS)"; exit 1; fi

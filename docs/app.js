@@ -6,7 +6,7 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.24.0';
+const VERSION = '1.25.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1200,8 +1200,33 @@ function parseCant(v) {
 /** Sugerencias para un activo nuevo según su clase y su ticker (se pueden cambiar). */
 function activoSugerido(id, clase) {
   const cripto = ['cripto', 'stable'].includes(clase);
-  return { id, nombre: id, clase, moneda: cripto || /^[A-Z0-9]{3,}D$/.test(id) ? 'USD' : 'ARS', base: ['bono', 'on', 'letra'].includes(clase) ? 100 : clase === 'fci' ? 1000 : 1,
+  const a = { id, nombre: id, clase, moneda: cripto || /^[A-Z0-9]{3,}D$/.test(id) ? 'USD' : 'ARS', base: ['bono', 'on', 'letra'].includes(clase) ? 100 : clase === 'fci' ? 1000 : 1,
     fuente: ['cedear', 'accion', 'bono', 'on', 'letra'].includes(clase) ? 'byma' : cripto ? 'cripto' : clase === 'fci' ? 'fci' : 'manual', idFuente: clase === 'fci' ? '' : id, emisor: '', pais: '' };
+  return clase === 'cedear' ? conListaCedears(a) : a;
+}
+/* Lista de cedears (docs/fund/cedears.json): la oficial de Comafi, el depositario, y un ratio estimado con los precios del día
+   para los que no están en ella. La arma el proceso semanal de GitHub (tools/cedears-comafi.js). */
+async function cargarCedears() {
+  if (S.cedears || cargarCedears.en || typeof fetch !== 'function') return S.cedears;
+  cargarCedears.en = true;
+  try { const r = await fetch('fund/cedears.json', { cache: 'no-cache' }); const J = r.ok ? await r.json() : null; if (J && J.lista && typeof J.lista === 'object') S.cedears = J; } catch (e) { /* sin conexión: sin lista */ }
+  cargarCedears.en = false;
+  if (!S.cedears) S.cedears = { lista: {}, estimados: { lista: {} }, error: true };
+  else if (S.view === 'inversiones' && !S.fi) render();
+  return S.cedears;
+}
+/** Ratio de un cedear según la lista: {r, oficial, o (ticker en EE. UU.), n (nombre), imp (el implícito, si es estimado)} o null. AAPLD y AAPLC son AAPL. */
+function ratioLista(id) {
+  const C = S.cedears; if (!C || !id) return null;
+  const busca = t => { const a = C.lista?.[t]; if (a) return { r: a.r, oficial: true, o: a.o, n: a.n, t }; const e = C.estimados?.lista?.[t]; return e ? { r: e.r, oficial: false, o: e.o, imp: e.imp, t } : null; };
+  return busca(id) || (/[DC]$/.test(id) ? busca(id.slice(0, -1)) : null);
+}
+const ratioTxt = r => r >= 1 ? cant(r) + ':1' : '1:' + cant(Math.round(1 / r));
+/** Un cedear nuevo toma de la lista oficial el ratio, la acción en EE. UU. y el nombre (los estimados no se cargan solos). */
+function conListaCedears(a) {
+  const L = ratioLista(a.id);
+  if (L && L.oficial) { if (!(Number(a.ratio) > 0)) a.ratio = L.r; if (L.o && L.o !== L.t && !a.subyacente) a.subyacente = L.o; if (L.n && (!a.nombre || a.nombre === a.id)) a.nombre = L.n; }
+  return a;
 }
 const CRIPTOS = ['BTC', 'ETH', 'USDT', 'USDC', 'DAI', 'SOL', 'BNB', 'ADA', 'XRP', 'DOT', 'NEXO', 'AVAX', 'LINK', 'DOGE', 'LTC', 'TRX', 'TON', 'POL', 'MATIC'];
 const claseSugerida = id => /^(USDT|USDC|DAI)$/.test(id) ? 'stable' : CRIPTOS.includes(id) ? 'cripto' : 'cedear';
@@ -1377,6 +1402,7 @@ function costosCuenta(c, fecha) {
 /* ───────── Vista: Inversiones ───────── */
 function vInversiones() {
   const ym = S.ym, d = invDesde(), el = $('#v-inversiones');
+  if (!S.cedears && S.d.inv?.activos?.some(x => x.clase === 'cedear')) cargarCedears();
   if (!S.d.inv || !d) { el.innerHTML = '<div class="card"><h2>Inversiones</h2><p class="mut" style="margin-top:8px">Falta actualizar el servidor para usar Inversiones.</p></div>'; return; }
   if (ym < d) {
     el.innerHTML = `<div class="card"><h2>Inversiones</h2><p class="mut" style="margin-top:8px">La medición arranca con las tenencias al ${fechaNum(finMes(d))}, a valor de mercado. Lo anterior no se reconstruye.</p>
@@ -1530,7 +1556,7 @@ function alertasInv(ym, K, M, b) {
     if (dAR / T > U.deudaAR) sup('La deuda argentina (bonos, ON y letras)', dAR / T, U.deudaAR);
   }
   for (const x of pagosProximos(15)) A.push({ nivel: 'i', txt: `${x.id} paga el ${fechaNum(x.f)} (o el día hábil siguiente): ${x.moneda === 'USD' ? usd2(x.monto) : ars(x.monto)} por ${cant(x.vn)} nominales (renta ${x.moneda === 'USD' ? usd2(x.renta) : ars(x.renta)}${x.amort > 0.005 ? ', amortización ' + (x.moneda === 'USD' ? usd2(x.amort) : ars(x.amort)) : ''}).` });
-  A.push(...avisosReglas());
+  A.push(...avisosReglas(), ...avisosCedears());
   const em = (M || []).find(m => m.tipo === 'emergencia'), pv = (M || []).find(m => m.tipo === 'previsibles');
   if (em && em.esen > 0) { const mc = em.actual / em.esen; if (mc < 3) A.unshift({ nivel: 'x', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses de gastos esenciales: menos de 3.` }); else if (mc < em.nE) A.unshift({ nivel: 'w', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses; la meta es ${em.nE}.` }); }
   if (b && pv && b.liq < b.tj + pv.objetivo) A.unshift({ nivel: 'w', txt: `Las disponibilidades (${ars(b.liq)}) no cubren las tarjetas a pagar (${ars(b.tj)}) más lo apartado y no gastado de los fondos anuales (${ars(pv.objetivo)}).` });
@@ -1693,6 +1719,12 @@ function abrirSaldos(cuenta) {
 }
 function abrirActivo(id) { const a = activoDe(id); if (!a || EFECTIVO[id]) return; S.fi = Object.assign({ k: 'activo' }, a); fiRender(); abrirSheet(); }
 const optsDe = (lista, v) => lista.map(([k, n]) => `<option value="${esc(k)}" ${k === v ? 'selected' : ''}>${esc(n)}</option>`).join('');
+/** Lo que dice la lista de cedears sobre el ratio, con un botón para usarlo si no es el cargado. */
+function ratioHint(a) {
+  const L = ratioLista(idAct(a.id)); if (!L) return S.cedears && !S.cedears.error ? '<div class="small mut" style="margin-top:4px">No está en la lista de cedears: cargá el ratio del prospecto o del broker.</div>' : '';
+  const usar = !(Math.abs(Number(a.ratio) / L.r - 1) <= 1e-6) || (L.o && L.o !== L.t && idAct(a.subyacente) !== L.o) ? ` <button class="lnk" data-act="fi-ratio" data-r="${L.r}" data-o="${esc(L.o && L.o !== L.t ? L.o : '')}">Usar</button>` : ' ✓';
+  return `<div class="small mut" style="margin-top:4px">${L.oficial ? 'Lista oficial de Comafi' : `Estimado con los precios del ${fechaNum(S.cedears.estimados.fecha)} (implícito ${cant(L.imp)}; no está en la lista oficial de Comafi, confirmalo con el broker)`}: ${ratioTxt(L.r)}${L.o && L.o !== L.t ? ' · en EE. UU.: ' + esc(L.o) : ''}${usar}</div>`;
+}
 function campoActivoNuevo(a) {
   return `<div class="ai" style="margin-top:10px"><b>Activo nuevo: ${esc(a.id)}</b><div class="small mut">Revisá cómo cotiza. Los bonos y las ON cotizan cada 100 nominales; los FCI, cada 1000 cuotapartes.</div>
     <label class="f" for="fi-an">Nombre</label><input id="fi-an" type="text" value="${esc(a.nombre)}">
@@ -1702,11 +1734,12 @@ function campoActivoNuevo(a) {
     <div class="row"><div><label class="f" for="fi-af">Fuente del precio</label><select id="fi-af">${optsDe(FUENTES, a.fuente)}</select></div>
     <div><label class="f" for="fi-ai">Código en la fuente</label><input id="fi-ai" type="text" value="${esc(a.idFuente)}" placeholder="${a.clase === 'fci' ? 'mercadoDinero|Nombre del fondo' : a.id}"></div></div>
     ${a.clase === 'cedear' ? `<div class="row"><div><label class="f" for="fi-asub">Acción en EE. UU.</label><input id="fi-asub" type="text" value="${esc(a.subyacente || '')}" placeholder="${esc(a.id)}" autocapitalize="characters"></div>
-    <div><label class="f" for="fi-arat">Ratio (cedears por acción)</label><input id="fi-arat" type="text" inputmode="decimal" value="${esc(a.ratio || '')}" placeholder="Ej.: 20"></div></div>` : ''}
+    <div><label class="f" for="fi-arat">Ratio (cedears por acción)</label><input id="fi-arat" type="text" inputmode="decimal" value="${esc(a.ratio || '')}" placeholder="Ej.: 20"></div></div>${ratioHint(a)}` : ''}
     <div class="small mut" style="margin-top:4px">BYMA: el ticker (en dólares MEP, con "D": AL30D, SPYD). Cripto: el símbolo (BTC). FCI: "tipo|nombre" como figura en CAFCI; tipos: mercadoDinero, rentaFija, rentaMixta, rentaVariable, otros.</div></div>`;
 }
 function fiRender() {
   const f = S.fi; if (!f) return;
+  if (!S.cedears && !cargarCedears.en) cargarCedears().then(() => { if (S.fi !== f) return; leerFi(); if (f.nuevo?.clase === 'cedear') conListaCedears(f.nuevo); fiRender(); });
   const hd = t => `<div class="hd"><h2>${t}</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>`;
   let h = '';
   if (f.k === 'op') {
@@ -2040,7 +2073,7 @@ function analisisDetalle(el, A) {
   if (a.clase === 'cedear') h += `<div class="card" style="margin-top:16px"><h2>Brecha del cedear</h2>${B ? `<table class="tbl inv">
     ${fila('Cedear en pesos', '$ ' + fmtP(B.ced))}${fila('Acción en EE. UU.', 'US$ ' + fmtP(B.sub))}${fila('Ratio', cant(Number(a.ratio)) + ' cedears por acción')}
     ${fila('Dólar implícito', ars(B.ccl))}${fila('Dólar MEP', ars(B.mep))}${fila('<b>Brecha</b>', `<b>${pct1(B.brecha)}</b>`)}</table>
-    <p class="small mut" style="margin:8px 0 0">Al ${fechaNum(B.f)}. Positiva: el cedear cuesta más que comprar la acción con dólares MEP; negativa, menos.</p>`
+    <p class="small mut" style="margin:8px 0 0">Al ${fechaNum(B.f)}. Positiva: el cedear cuesta más que comprar la acción con dólares MEP; negativa, menos.</p>${Math.abs(B.brecha) > 0.15 ? `<p class="small" style="margin:8px 0 0">Una brecha de más del 15% suele ser un ratio mal cargado o un precio viejo${ratioLista(A.id) ? ': según la lista de cedears, el ratio es ' + ratioTxt(ratioLista(A.id).r) : ''}.</p>` : ''}`
     : `<p class="small mut" style="margin-top:0">${Number(a.ratio) > 0 ? 'Falta el historial de la acción en EE. UU.' + (D.nota ? ' (' + esc(D.nota) + ')' : '') : 'Cargá el ratio del cedear (cuántos cedears equivalen a una acción; lo publica BYMA) para ver la brecha.'}</p>`}
     <button class="btn sec full" style="margin-top:8px" data-act="inv-activo" data-id="${esc(A.id)}">Editar ratio y subyacente</button></div>`;
   if (a.clase === 'cedear') h += fundCard(A.id, a, D);
@@ -2451,6 +2484,17 @@ function alertasActivoHtml(id) {
   return `<div class="card" style="margin-top:16px"><h2>Alertas y diario</h2>${L.map(reglaFila).join('') || '<p class="small mut" style="margin-top:0">Sin alertas para este activo.</p>'}
     ${D.length ? `<p class="small" style="margin-top:0">En el diario: ${ab} abierta${ab === 1 ? '' : 's'} y ${D.length - ab} cerrada${D.length - ab === 1 ? '' : 's'}.</p>` : ''}
     <div class="row"><button class="btn sec" data-act="rg-ed" data-id="" data-a="${esc(id)}">Agregar alerta</button><button class="btn sec" data-act="di-nuevo" data-a="${esc(id)}">Anotar en el diario</button></div></div>`;
+}
+/** Cedears con el ratio vacío o distinto del de la lista oficial. Un cambio de ratio (por ejemplo, por un split) también cambia la cantidad que se tiene. */
+function avisosCedears() {
+  const A = []; if (!S.cedears || S.cedears.error) return A;
+  for (const a of INV().activos.filter(x => x.clase === 'cedear')) {
+    const L = ratioLista(a.id), r = Number(a.ratio), btn = ` <button class="lnk" data-act="inv-activo" data-id="${esc(a.id)}">Revisar</button>`;
+    if (!L || !L.oficial) continue;
+    if (!(r > 0)) A.push({ nivel: 'i', txt: `Falta el ratio de ${esc(a.id)}: según la lista oficial de Comafi es ${ratioTxt(L.r)}.${btn}` });
+    else if (Math.abs(r / L.r - 1) > 1e-6) A.push({ nivel: 'w', txt: `El ratio de ${esc(a.id)} en la lista oficial de Comafi es ${ratioTxt(L.r)} y está cargado ${ratioTxt(r)}. Si cambió, también cambia la cantidad de cedears que tienen: revisala en el broker.${btn}` });
+  }
+  return A;
 }
 /** Avisos para la tarjeta de alertas de Inversiones: reglas que se cumplen y posiciones del diario que tocaron su plan. */
 function avisosReglas() {
@@ -3000,6 +3044,7 @@ async function quincenaAuto(f = hoy()) {
   } catch (e) { reintentar(600000); }
 }
 const ACT = {
+  'fi-ratio': b => { leerFi(); const n = S.fi?.k === 'activo' ? S.fi : S.fi?.nuevo; if (!n) return; n.ratio = Number(b.dataset.r); if (b.dataset.o) n.subyacente = b.dataset.o; fiRender(); },
   'ir': b => { if (b.dataset.v === 'ajustes') { S.ed = null; S.edCats = null; S.edPres = null; } S.view = b.dataset.v; $('#menu').classList.add('hide'); S.verMas = 300; render(); scrollTo(0, 0); },
   'ir-mes': b => { S.ym = b.dataset.ym; S.view = 'mes'; render(); scrollTo(0, 0); },
   'mes-ant': () => { S.ym = ymAdd(S.ym, -1); render(); },
@@ -3399,7 +3444,7 @@ const cache = store.get('data', null);
 if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 'Demo' }; }
 if (irHash(location.hash)) try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* file:// no deja cambiar la dirección */ }
 if (!S.conf) vSetup();
-else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) setTimeout(refrescarPush, 8000); }
+else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }
