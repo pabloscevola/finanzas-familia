@@ -367,3 +367,15 @@ details.plg-in>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(-
  .ld{grid-template-columns:minmax(0,1fr) 300px}
  .movt th:nth-child(5),.movt td:nth-child(5){display:none}
 }
+/* Computadora: el contenido usa todo el ancho de la pantalla (sin márgenes vacíos en monitores grandes) */
+@media(min-width:980px){
+ main{max-width:none;padding:24px 32px}
+ .top-in{max-width:none;padding:10px 32px}
+ .nav button:focus{outline:none}
+ .nav button:focus-visible{outline:none;box-shadow:0 0 0 2px var(--acc)}
+}
+@media(min-width:1600px){
+ .ld{grid-template-columns:minmax(0,1fr) 440px}
+ .grid-pc{grid-template-columns:minmax(0,2fr) minmax(420px,1fr)}
+ .movt td.det{max-width:520px}
+}
