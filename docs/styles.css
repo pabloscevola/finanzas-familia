@@ -445,3 +445,15 @@ details.plg-in>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(-
  .pn.vac .row>*{flex:none!important;width:auto!important;min-width:0}
  .pn.vac .btn{min-height:34px;padding:0 12px;font-size:13px}
 }
+/* Patrimonio en la computadora: el balance en dos columnas, activo y pasivo + patrimonio */
+@media(min-width:980px){
+ .bal2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+ .bal2>div>.card+.card,.bal2>div>.card+details.card{margin-top:16px!important}
+ .bal2 .pnh:first-of-type{margin-top:0}
+ .bal2 .pn{padding:6px 0;grid-template-columns:minmax(0,1fr) 150px}
+ .bal2 .pn.tj{grid-template-columns:minmax(0,1fr) 120px 84px}
+ .bal2 .pn input{min-height:34px;font-size:13.5px}
+ .bal2 .pn .d{line-height:1.35}
+ .sum.neto{font-size:16px;border-top:2px solid var(--line)}
+ .bal-acc{margin-top:10px}
+}

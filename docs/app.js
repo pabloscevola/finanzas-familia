@@ -6,7 +6,7 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe } = NUCLEO;
-const VERSION = '1.29.0';
+const VERSION = '1.30.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1328,11 +1328,13 @@ function vPatrimonio() {
   const u = n => usd(n / mep), fin = finMes(ym);
   const comp = comparables(ym, 3), esen = promedio(y => tot(y).ess, comp) || 0;
   const nMeta = cfg().metas?.emergenciaMeses || 6, meta = esen * nMeta, emM = (evalMetas(ym, b) || []).find(m => m.tipo === 'emergencia'), liqN = emM ? emM.actual : b.liqNeta;
-  let h = `<div class="grid2"><div><div class="hero"><span class="est${b.hay && !b.faltan.length ? ' ok' : ' open'}">Balance al ${fechaNum(fin)}</span><div class="lbl0">Patrimonio neto</div>
+  let h = `<div class="hero"><span class="est${b.hay && !b.faltan.length ? ' ok' : ' open'}">Balance al ${fechaNum(fin)}</span><div class="lbl0">Patrimonio neto</div>
     <div class="big num">${b.hay ? u(b.neto) : '—'}</div><div class="lbl">${b.hay ? ars(b.neto) + ' · ' : ''}MEP ${ars(mep)}</div>
     <div class="kpis"><div><span>Patrimonio financiero</span><b>${b.hay ? u(b.fin) : '—'}</b></div><div><span>Liquidez neta</span><b>${b.hay ? u(liqN) : '—'}</b></div>
     <div><span>Control del mes</span><b class="${ctl ? (ctl.nivel === 'ok' ? 'c-pos' : ctl.nivel === 'x' ? 'c-neg' : '') : ''}">${ctl ? (ctl.nivel === 'ok' ? 'Cierra' : corto(ctl.dif)) : '—'}</b></div></div></div>`;
+  const heroH = h; h = '';
   if (b.faltan.length && b.hay) h += `<div class="alert" style="margin-top:16px"><div><b>Faltan ${b.faltan.length} saldo${b.faltan.length > 1 ? 's' : ''}:</b> ${esc(b.faltan.join(', '))}. Si una cuenta está en cero, poné 0.</div></div>`;
+  const faltaH = h; h = '';
   // Control cruzado
   h += `<div class="card" style="margin-top:16px"><h2>Control con el ahorro del mes</h2>`;
   if (ctl) {
@@ -1355,10 +1357,11 @@ function vPatrimonio() {
       ${hist.map(c => `<tr><td>${esc(ymNom(c.ym))}</td><td class="r num">${corto(c.ahorro)}</td><td class="r num">${corto(c.real)}</td><td class="r num ${c.nivel === 'ok' ? 'c-pos' : c.nivel === 'x' ? 'c-neg' : ''}">${corto(c.dif)}</td></tr>`).join('')}</table></details>`;
   } else h += `<p class="mut small" style="margin-top:8px">${desde && ymAdd(ym, -1) < desde ? 'Este es el primer balance. Desde ' + esc(ymNom(ymAdd(desde, 1))) + ', cada mes se compara la variación del patrimonio con el ahorro del mes, y se explican las diferencias (tipo de cambio, cuotas, cobros de fin de mes).' : 'Para el control hacen falta los saldos de ' + esc(ymNom(ymAdd(ym, -1))) + ' y de ' + esc(ymNom(ym)) + '.'}</p>`;
   h += `</div>`;
+  const ctlH = h; h = '';
   if (esen) h += `<div class="card" style="margin-top:16px"><h2>Fondo de emergencia</h2><p class="mut" style="margin-top:0">Meta: ${nMeta} meses de gastos esenciales (${ars(esen)} por mes, promedio de los últimos meses cerrados).</p>
     <div class="brow" style="cursor:default"><span class="n">Asignado al fondo</span><span class="v num">${u(liqN)} <span class="mut">/ ${u(meta)}</span></span><span class="track"><i class="${liqN < esen * 3 ? 'w' : ''}" style="width:${Math.max(0, Math.min(100, liqN / (meta || 1) * 100))}%"></i><b style="left:${3 / nMeta * 100}%"></b></span></div>
     <p class="small mut">Lo asignado al fondo (en Inversiones → Metas; si no se eligió, todas las disponibilidades) menos lo que hay que pagar de tarjetas. ${!b.hay ? '' : liqN >= meta ? 'Meta cumplida: lo que exceda puede ir a metas de más largo plazo.' : liqN >= esen * 3 ? 'Cubre más de 3 meses; falta ' + u(meta - liqN) + ' para la meta.' : 'Por debajo de 3 meses: conviene priorizar completarlo.'}</p></div>`;
-  h += `</div><div class="card"><h2>Balance al ${fechaNum(fin)}</h2>`;
+  const fondoH = h; h = '';
   const ant = (id, mon) => Vp[id] != null ? ' · mes anterior ' + (mon === 'USD' ? usd(Vp[id]) : ars(Vp[id])) : '';
   const inp = (id, mon) => `<input type="text" inputmode="decimal" data-pn="${esc(id)}" data-tenia="${V[id] != null ? 1 : ''}" placeholder="${mon === 'USD' ? 'US$' : '$'}" aria-label="${mon === 'USD' ? 'En dólares' : 'En pesos'}" value="${V[id] != null ? esc(V[id] ? montoTxt(V[id]) : '0') : ''}">`;
   const subt = (n, v) => `<div class="sum"><span>${n}</span><span class="num">${ars(v)} <span class="mut">· ${u(v)}</span></span></div>`;
@@ -1369,7 +1372,9 @@ function vPatrimonio() {
     const f = filas(t); if (!f) continue;
     h += `<div class="pnh"><b>${nom}</b><span class="num mut">${b.porTipo[t] ? ars(b.porTipo[t]) : ''}</span></div>${d ? `<div class="small mut">${d}</div>` : ''}${f}`;
   }
-  h += subt('Total activo', b.act + b.bienes) + `<div class="grp">Pasivo</div><div class="pnh"><b>Tarjetas: saldo a pagar</b><span class="num mut">${b.tj ? ars(b.tj) : ''}</span></div>
+  h += subt('Total activo', b.act + b.bienes);
+  const actH = h; h = '';
+  h += `<div class="grp">Pasivo</div><div class="pnh"><b>Tarjetas: saldo a pagar</b><span class="num mut">${b.tj ? ars(b.tj) : ''}</span></div>
     <div class="small mut">Resumen sin pagar más lo comprado después del cierre, sin las cuotas que vienen después.</div>`;
   for (const o of pnTarjetas(ym)) {
     const sg = o.k && cfg().tarjetas.includes(o.t) ? tjSugerido(o.t, ym) : null;
@@ -1378,16 +1383,44 @@ function vPatrimonio() {
   }
   h += `<div class="pn"><div><b>Cuotas a vencer</b><div class="d mut">${b.cuotas.n ? b.cuotas.n + ' cuota' + (b.cuotas.n > 1 ? 's' : '') + ' hasta ' + esc(ymNom(b.cuotas.hasta)) + ' · se calcula con los movimientos' : 'No hay cuotas pendientes'}</div></div><span class="num" style="text-align:right">${ars(b.cuotas.t)}</span></div>`;
   const fd = filas('deuda'); if (fd) h += `<div class="pnh"><b>Préstamos y otras deudas</b><span class="num mut">${b.deu ? ars(b.deu) : ''}</span></div>${fd}`;
-  h += subt('Total pasivo', b.pas) + `<div class="sum"><span>Patrimonio financiero</span><span class="num">${ars(b.fin)} <span class="mut">· ${u(b.fin)}</span></span></div>
-    <div class="sum" style="font-size:16px"><span>Patrimonio neto</span><span class="num">${ars(b.neto)} <span class="mut">· ${u(b.neto)}</span></span></div>
-    <button class="btn full" style="margin-top:14px" data-act="pn-guardar">Guardar saldos</button>
+  h += subt('Total pasivo', b.pas);
+  const pasH = h; h = '';
+  h += `<div class="sum"><span>Patrimonio financiero</span><span class="num">${ars(b.fin)} <span class="mut">· ${u(b.fin)}</span></span></div>
+    <div class="sum" style="font-size:16px"><span>Patrimonio neto</span><span class="num">${ars(b.neto)} <span class="mut">· ${u(b.neto)}</span></span></div>`;
+  const cierreH = h; h = '';
+  h += `<button class="btn full" style="margin-top:14px" data-act="pn-guardar">Guardar saldos</button>
     <p class="small mut">Saldos al ${fechaNum(fin)}, en la moneda de cada cuenta. Los dólares se pasan a pesos al MEP del cierre del mes.</p>
     <details style="margin-top:14px"><summary class="small" style="cursor:pointer">Agregar cuenta, inversión, bien o deuda</summary>
     <div class="row" style="margin-top:8px"><input type="text" id="pn-n" placeholder="Nombre (ej.: Plazo fijo BBVA)"><select id="pn-t">${PN_TIPOS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select><select id="pn-m"><option value="ARS">$</option><option value="USD">US$</option></select></div>
-    <button class="btn sec full" style="margin-top:8px" data-act="pn-nuevo">Agregar</button></details></div></div>`;
+    <button class="btn sec full" style="margin-top:8px" data-act="pn-nuevo">Agregar</button></details>`;
+  const accH = h;
+  if (esPC()) { $('#v-patrimonio').innerHTML = patrimonioPC(ym, b, ctl, liqN, esen, nMeta, { faltaH, ctlH, fondoH, actH, pasH, accH }); return; }
+  h = `<div class="grid2"><div>${heroH}${faltaH}${ctlH}${fondoH}</div><div class="card"><h2>Balance al ${fechaNum(fin)}</h2>${actH}${pasH}${cierreH}${accH}</div></div>`;
   $('#v-patrimonio').innerHTML = h;
 }
 
+/* Patrimonio en la computadora: cuatro cifras arriba, el balance como estado contable (activo a la izquierda; pasivo
+   y patrimonio a la derecha) y, abajo, el control con el ahorro y el fondo de emergencia, lado a lado. */
+function patrimonioPC(ym, b, ctl, liqN, esen, nMeta, P) {
+  const mep = b.mep, u = n => usd(n / mep), fin = finMes(ym), meses = esen > 0 ? liqN / esen : null;
+  const ctlTxt = ctl ? (ctl.nivel === 'ok' ? 'Cierra' : corto(ctl.dif)) : '—';
+  const h = `<div class="stat kpi4">
+    <div><span>Patrimonio neto</span><b class="num">${b.hay ? u(b.neto) : '—'}</b><span>${b.hay ? '$ ' + corto(b.neto) + ' · ' : ''}MEP ${ars(mep)}</span></div>
+    <div><span>Patrimonio financiero</span><b class="num">${b.hay ? u(b.fin) : '—'}</b><span>${b.hay ? '$ ' + corto(b.fin) + ' · sin bienes' : ''}</span></div>
+    <div><span>Liquidez neta</span><b class="num">${b.hay ? u(liqN) : '—'}</b><span>${meses != null && b.hay ? numS(meses, 1) + ' meses de gastos esenciales (meta: ' + nMeta + ')' : ''}</span></div>
+    <div><span>Control con el ahorro</span><b class="num ${ctl ? (ctl.nivel === 'ok' ? 'c-pos' : ctl.nivel === 'x' ? 'c-neg' : '') : ''}">${ctlTxt}</b><span>${ctl ? (ctl.nivel === 'ok' ? 'diferencia menor al 2% de los ingresos' : 'sin explicar' + (ctl.rel != null ? ' · ' + pct(ctl.rel) + ' de los ingresos' : '')) : 'hace falta el balance anterior'}</span></div></div>
+  ${P.faltaH.replace('style="margin-top:16px"', 'style="margin:0 0 16px"')}
+  <div class="bal2"><div class="card bal-a"><h2>Activo<small>balance al ${fechaNum(fin)}</small></h2>${P.actH.replace('<div class="grp" style="margin-top:8px">Activo</div>', '')}</div>
+    <div><div class="card bal-p"><h2>Pasivo y patrimonio<small>dólares al MEP del cierre</small></h2>${P.pasH.replace('<div class="grp">Pasivo</div>', '')}
+      <div class="grp">Patrimonio</div>
+      <div class="sum"><span>Patrimonio financiero<div class="small mut" style="font-weight:400">Activo sin bienes, menos el pasivo</div></span><span class="num">${ars(b.fin)} <span class="mut">· ${u(b.fin)}</span></span></div>
+      <div class="sum"><span>Bienes</span><span class="num">${ars(b.bienes)} <span class="mut">· ${u(b.bienes)}</span></span></div>
+      <div class="sum neto"><span>Patrimonio neto</span><span class="num">${ars(b.neto)} <span class="mut">· ${u(b.neto)}</span></span></div>
+      <div class="sum"><span>Pasivo + patrimonio neto</span><span class="num">${ars(b.pas + b.neto)} <span class="mut">· ${u(b.pas + b.neto)}</span></span></div>
+      <div class="bal-acc">${P.accH}</div></div>
+    ${P.fondoH}${plegarCard(P.ctlH, 'pn-ctl', !ctl || ctl.nivel !== 'ok')}</div></div>`;
+  return h;
+}
 /* ───────── Inversiones (Etapa 2): cuentas, operaciones, saldos y valuación ───────── */
 // Las tenencias se calculan, no se guardan. Cuentas "por operaciones": con el libro de Operaciones (el efectivo de la
 // cuenta son los activos ARS y USD). Cuentas "por saldos": con los saldos de cada activo al cierre del mes.
@@ -3789,5 +3822,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
 }
