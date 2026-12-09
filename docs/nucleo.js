@@ -188,6 +188,76 @@ function indicadores(serie, uni = 'ruedas') {
 /** Velas de la acción en EE. UU. de un cedear: las de Yahoo o, si no hay, el cierre de data912 como vela plana. */
 const velasSub = D => D && D.sub && D.sub.velas && D.sub.velas.length ? D.sub.velas : ((D && D.sub && D.sub.serie) || []).map(([f, c]) => [f, c, c, c, c, 0]);
 
+/* ───────── Niveles (los usan el gráfico de Análisis y el motor de veredictos) ───────── */
+/** VWAP anclado: promedio del precio típico ponderado por volumen desde la vela `a`. */
+function vwapDesde(R, a) { const out = new Array(R.n).fill(null); let pv = 0, v = 0; for (let i = Math.max(0, a); i < R.n; i++) { pv += (R.H[i] + R.L[i] + R.C[i]) / 3 * R.V[i]; v += R.V[i]; out[i] = v > 0 ? pv / v : null; } return out; }
+/** Perfil de volumen aproximado con velas: reparte el volumen de cada vela entre su mínimo y su máximo, en `nb` niveles. */
+function perfilVol(R, i0, i1, nb) {
+  nb = nb || 24;
+  let lo = Infinity, hi = -Infinity; for (let i = i0; i <= i1; i++) { lo = Math.min(lo, R.L[i]); hi = Math.max(hi, R.H[i]); }
+  if (!(hi > lo)) return null;
+  const paso = (hi - lo) / nb, v = new Array(nb).fill(0), bin = p => Math.min(nb - 1, Math.max(0, Math.floor((p - lo) / paso)));
+  for (let i = i0; i <= i1; i++) {
+    const V = R.V[i], l = R.L[i], h = R.H[i]; if (!V) continue;
+    if (!(h > l)) { v[bin(R.C[i])] += V; continue; }
+    for (let b = bin(l); b <= bin(h); b++) { const a = Math.max(l, lo + b * paso), z = Math.min(h, lo + (b + 1) * paso); if (z > a) v[b] += V * (z - a) / (h - l); }
+  }
+  const tot = v.reduce((a, b) => a + b, 0); if (!tot) return null;
+  let poc = 0; v.forEach((x, b) => { if (x > v[poc]) poc = b; });
+  let a = poc, z = poc, acum = v[poc];
+  while (acum < 0.7 * tot && (a > 0 || z < nb - 1)) { const dn = a > 0 ? v[a - 1] : -1, up = z < nb - 1 ? v[z + 1] : -1; if (up >= dn) acum += v[++z]; else acum += v[--a]; }
+  return { lo, paso, v, poc, a, z, pocP: lo + (poc + 0.5) * paso, vaLo: lo + a * paso, vaHi: lo + (z + 1) * paso };
+}
+/** Retrocesos y extensiones de Fibonacci entre el máximo y el mínimo de las velas i0..i1. */
+function fibo(R, i0, i1) {
+  let im = i0, iM = i0; for (let i = i0; i <= i1; i++) { if (R.L[i] < R.L[im]) im = i; if (R.H[i] > R.H[iM]) iM = i; }
+  const hi = R.H[iM], lo = R.L[im], d = hi - lo; if (!(d > 0)) return null;
+  const sube = iM > im;
+  return { hi, lo, im, iM, sube, ret: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].map(r => ({ r, p: sube ? hi - d * r : lo + d * r })),
+    ext: [1.272, 1.618, 2.618].map(r => ({ r, p: sube ? lo + d * r : hi - d * r })).filter(x => x.p > 0) };
+}
+/** Lunes de la semana de una fecha. */
+const semanaDe = f => restarDias(f, (new Date(f + 'T00:00:00Z').getUTCDay() + 6) % 7);
+/** Velas semanales (de lunes a viernes) o mensuales armadas con las diarias; la fecha es la del último día del período. */
+function agruparVelas(serie, tf) {
+  const k = tf === 'S' ? semanaDe : f => f.slice(0, 7), out = []; let cur = null, kc = '';
+  for (const x of serie) {
+    const kk = k(x[0]);
+    if (!cur || kk !== kc) { if (cur) out.push(cur); cur = [x[0], x[1], x[2], x[3], x[4], x[5] || 0]; kc = kk; }
+    else { cur[0] = x[0]; cur[2] = Math.max(cur[2], x[2]); cur[3] = Math.min(cur[3], x[3]); cur[4] = x[4]; cur[5] += x[5] || 0; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/* ───────── Balances de empresas (docs/fund) ───────── */
+/** Crecimiento anual compuesto de los últimos n ejercicios (null si falta un extremo o no son positivos). */
+const cagr = (L, n) => { if (!L || L.length < n + 1) return null; const a = L[L.length - 1 - n], b = L[L.length - 1]; return a > 0 && b > 0 ? Math.pow(b / a, 1 / n) - 1 : null; };
+/** Múltiplos y ratios con los últimos doce meses, el último balance y el precio en US$. */
+function multiplos(F, precio) {
+  const T = F.ttm || {}, B = F.balance || {}, acc = F.acciones && F.acciones.cantidad, M = {}, A = F.anual || {};
+  M.cap = precio > 0 && acc > 0 ? precio * acc : null;
+  // Control: si la capitalización no cierra con las ventas (más de 300 veces o menos de 1/100), las acciones no son de la misma
+  // clase que el precio (Berkshire informa por acción clase A): no se calculan los múltiplos que dependen de ella.
+  if (M.cap && T.ventas > 0 && (M.cap / T.ventas > 300 || M.cap / T.ventas < 0.01)) { M.cap = null; M.capDudosa = true; }
+  // P/E con capitalización / ganancia neta: la ganancia por acción informada no se corrige por splits (NVDA tiene tres bases).
+  M.pe = M.cap && T.neto > 0 ? M.cap / T.neto : !M.capDudosa && !(acc > 0) && T.bpa > 0 && precio > 0 ? precio / T.bpa : null;
+  M.peNeg = T.neto != null ? T.neto <= 0 : T.bpa != null && T.bpa <= 0;
+  M.ps = M.cap && T.ventas > 0 ? M.cap / T.ventas : null;
+  M.pb = M.cap && B.patrimonio > 0 ? M.cap / B.patrimonio : null;
+  M.deudaNeta = B.deuda != null ? B.deuda - (B.caja || 0) - (B.invCP || 0) : null;
+  M.conDA = T.da != null; M.ebitda = T.operativo != null ? T.operativo + (T.da || 0) : null;
+  M.ev = M.cap != null && M.deudaNeta != null ? M.cap + M.deudaNeta : null;
+  M.evEbitda = M.ev != null && M.ebitda > 0 ? M.ev / M.ebitda : null;
+  M.fcf = T.fco != null ? T.fco - (T.capex || 0) : null; M.fcfY = M.fcf != null && M.cap ? M.fcf / M.cap : null;
+  M.divY = M.cap && T.dividendos != null ? T.dividendos / M.cap : null;
+  M.mb = T.ventas > 0 && T.bruta != null ? T.bruta / T.ventas : null; M.mo = T.ventas > 0 && T.operativo != null ? T.operativo / T.ventas : null; M.mn = T.ventas > 0 && T.neto != null ? T.neto / T.ventas : null;
+  M.roe = B.patrimonio > 0 && T.neto != null ? T.neto / B.patrimonio : null;
+  M.dnEbitda = M.deudaNeta != null && M.ebitda > 0 ? M.deudaNeta / M.ebitda : null;
+  M.cVentas = cagr(A.ventas, 5); M.cNeto = cagr(A.neto, 5);
+  return M;
+}
+
 /* ───────── Textos ───────── */
 const pct1 = x => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '−') + Math.abs(x * 100).toFixed(1).replace('.', ',') + '%';
 const numS = (x, d) => (x < 0 ? '−' : '') + Math.abs(x).toFixed(d).replace('.', ',');
@@ -265,7 +335,7 @@ function metricasBono(c, precio, fechaPrecio) {
 
 /* ───────── Reglas que usan el historial ───────── */
 const REGLAS_OHLC = ['adx_sobre', 'estoc_bajo', 'estoc_sobre', 'cci_bajo', 'cci_sobre', 'wr_bajo', 'wr_sobre', 'st_alza', 'st_baja', 'nube_sobre', 'nube_bajo', 'atr_sobre'];
-const usaSerie = t => ['var_dia', 'caida_max', 'rsi_bajo', 'rsi_sobre', 'media_bajo', 'media_sobre', 'ema_bajo', 'ema_sobre'].concat(REGLAS_OHLC).includes(t);
+const usaSerie = t => ['cierre_bajo', 'cierre_sobre', 'var_dia', 'caida_max', 'rsi_bajo', 'rsi_sobre', 'media_bajo', 'media_sobre', 'ema_bajo', 'ema_sobre'].concat(REGLAS_OHLC).includes(t);
 
 /* ───────── Formato de números (es-AR sin Intl: Apps Script no tiene los formatos regionales) ───────── */
 /** Número con punto de miles y coma decimal, hasta `dec` decimales y sin ceros de más (como toLocaleString('es-AR')). */
@@ -353,6 +423,30 @@ function pagosProximosDe(d, f, n) {
 
 /* ───────── Umbrales de concentración y liquidez (los mismos en la app y el servidor; Config.inversiones.umbrales los pisa) ───────── */
 const UMBRALES_DEF = { activo: 0.2, plataforma: 0.3, cripto: 0.25, deudaAR: 0.4, pesosSinRenta: 0.1 };
+const umbralesDe = d => Object.assign({}, UMBRALES_DEF, (d.cfg && d.cfg.inversiones && d.cfg.inversiones.umbrales) || {});
+
+/**
+ * La cartera de inversiones de hoy, resumida para el motor de veredictos (la usan el servidor y la app):
+ * total en US$, y por activo, clase y plataforma (cuenta), con el efectivo de las cuentas aparte. Con el último saldo de las
+ * cuentas por saldos (como la app en el mes en curso) y el MEP que se pasa (el del momento).
+ */
+function carteraLiteDe(d, fecha, mep) {
+  const K = { fecha, mep, totalUSD: 0, activos: {}, clases: {}, plataformas: {}, efectivoUSD: 0, sinPrecio: [] };
+  for (const c of invDeD(d).cuentas) {
+    const t = tenenciasDe(d, c, fecha, false); if (!t) continue;
+    for (const id of Object.keys(t.T).sort()) {
+      const q = t.T[id]; if (Math.abs(q) < 1e-9) continue;
+      const a = activoEn(d, id) || { id, clase: 'otro', moneda: 'USD', base: 1 }, pr = precioEnDe(d, id, fecha);
+      if (!pr) { if (K.sinPrecio.indexOf(id) < 0) K.sinPrecio.push(id); continue; }
+      const val = q * pr[1] / (Number(a.base) || 1), usd = a.moneda === 'USD' ? val : val / mep, cl = EFECTIVO[id] ? 'efectivo' : a.clase || 'otro';
+      K.totalUSD += usd; K.clases[cl] = (K.clases[cl] || 0) + usd; K.plataformas[c.id] = (K.plataformas[c.id] || 0) + usd;
+      if (EFECTIVO[id]) { K.efectivoUSD += usd; continue; }
+      const x = K.activos[id] || (K.activos[id] = { id, clase: cl, q: 0, usd: 0, cuentas: {} });
+      x.q += q; x.usd += usd; x.cuentas[c.id] = (x.cuentas[c.id] || 0) + usd;
+    }
+  }
+  return K;
+}
 
 /* ───────── Alertas con reglas (Config.reglasInv) ───────── */
 /**
@@ -371,8 +465,10 @@ function serieIndicDe(d, id, D) {
 }
 function txtReglaDe(d, r) {
   const a = activoEn(d, r.activo), mon = (a && a.moneda) === 'USD' ? 'US$' : '$', v = nc(r.valor), cl = a && a.clase;
-  const sub = cl === 'cedear' && usaSerie(r.tipo) ? ' (acción en EE. UU.)' : '';
-  return ({ precio_bajo: `precio de ${mon} ${fmtP(Number(r.valor))} o menos`, precio_sobre: `precio de ${mon} ${fmtP(Number(r.valor))} o más`, var_dia: `se mueve ${v}% o más en el día`, caida_max: `cae ${v}% o más desde el máximo de 52 semanas`,
+  const sub = cl === 'cedear' && usaSerie(r.tipo) ? ' (acción en EE. UU.)' : cl === 'accion' && /^cierre_/.test(r.tipo) ? ' (en US$ al CCL)' : '';
+  const monS = (cl === 'cedear' || cl === 'accion') ? 'US$' : mon;
+  return ({ precio_bajo: `precio de ${mon} ${fmtP(Number(r.valor))} o menos`, precio_sobre: `precio de ${mon} ${fmtP(Number(r.valor))} o más`,
+    cierre_bajo: `cierre diario de ${monS} ${fmtP(Number(r.valor))} o menos`, cierre_sobre: `cierre diario de ${monS} ${fmtP(Number(r.valor))} o más`, var_dia: `se mueve ${v}% o más en el día`, caida_max: `cae ${v}% o más desde el máximo de 52 semanas`,
     rsi_bajo: `RSI de 14 ruedas en ${v} o menos`, rsi_sobre: `RSI de 14 ruedas en ${v} o más`, media_bajo: `cotiza debajo de su media de ${v} ruedas`, media_sobre: `cotiza sobre su media de ${v} ruedas`,
     ema_bajo: `cotiza debajo de su media exponencial de ${v} ruedas`, ema_sobre: `cotiza sobre su media exponencial de ${v} ruedas`, adx_sobre: `ADX de 14 ruedas en ${v} o más`,
     estoc_bajo: `estocástico %K en ${v} o menos`, estoc_sobre: `estocástico %K en ${v} o más`, cci_bajo: `CCI de 20 ruedas en ${v} o menos`, cci_sobre: `CCI de 20 ruedas en ${v} o más`,
@@ -401,6 +497,11 @@ function evalReglaDe(d, r, hoyF, serieDe) {
   if (!s) return out(null, 'Buscando el historial…', null, { cargando: true });
   if (s.serie.length < 2) return out(null, 'Sin historial');
   const R = D._R || (D._R = indicadores(s.serie)), u = R.n - 1, f = R.ultimo.fecha, c = R.C[u];
+  if (t === 'cierre_bajo' || t === 'cierre_sobre') {
+    // El valor está en la serie del motor: en US$ para cedears (la acción en EE. UU.) y acciones argentinas (al CCL). Sin esa serie, sin datos.
+    if ((a && (a.clase === 'cedear' || a.clase === 'accion')) && !s.usd) return out(null, 'Sin la serie en US$');
+    return out(t === 'cierre_bajo' ? c <= v : c >= v, `${s.usd ? 'US$' : mon} ${fmtP(c)}`, f);
+  }
   if (t === 'var_dia') return R.var.d == null ? out(null, 'Sin datos') : out(Math.abs(R.var.d) * 100 >= v, 'día ' + pct1(R.var.d), f);
   if (t === 'caida_max') return out(-R.caida * 100 >= v, pct1(R.caida) + ' desde el máximo', f);
   if (t === 'rsi_bajo' || t === 'rsi_sobre') { const x = R.rsi[u]; return x == null ? out(null, 'Pocas ruedas para el RSI') : out(t === 'rsi_bajo' ? x <= v : x >= v, 'RSI ' + Math.round(x), f); }
@@ -546,6 +647,7 @@ function avisosVencDe(d, f, franja, feriados) {
 return {
   restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, numAR, fmtP, pct1, numS, nc,
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
+  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, umbralesDe, carteraLiteDe, invDeD,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
   cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe,

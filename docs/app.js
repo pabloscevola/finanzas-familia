@@ -5,8 +5,9 @@
 // Cálculos compartidos con el servidor (docs/nucleo.js, cargado antes que este archivo).
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
-  UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe } = NUCLEO;
-const VERSION = '1.36.0';
+  UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
+  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe } = NUCLEO;
+const VERSION = '1.37.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1784,12 +1785,15 @@ function vInversiones() {
   const viejos = K.esHoy ? [...new Set(K.filas.flatMap(x => x.v ? x.v.items.filter(i => i.pr && !EFECTIVO[i.id] && (new Date(fecha) - new Date(i.pr[0])) / 864e5 > 4).map(i => i.id) : []))] : [];
   const faltan = K.filas.filter(x => x.c.modo === 'saldos' && !ymSaldo(x.c, ym, true)).map(x => x.c.nombre);
   const masViejo = K.filas.reduce((m, x) => x.v && x.v.precioMasViejo && (!m || x.v.precioMasViejo < m) ? x.v.precioMasViejo : m, '');
-  if (esPC()) { el.innerHTML = inversionesPC(ym, K, { hay, sinPrecio, viejos, faltan, masViejo, d }); return; }
+  motorCtxSync();
+  const VR = K.esHoy ? resumenVer([...new Set(K.filas.flatMap(x => x.v ? x.v.items.filter(i => !EFECTIVO[i.id]).map(i => i.id) : []))]) : '';
+  if (esPC()) { el.innerHTML = inversionesPC(ym, K, { hay, sinPrecio, viejos, faltan, masViejo, d, VR }); return; }
   let h = `<div class="grid2"><div><div class="hero"><span class="est${hay && !sinPrecio.length ? ' ok' : ' open'}">${K.esHoy ? 'Hoy, ' + fechaNum(fecha) : 'Cierre al ' + fechaNum(fecha)}</span><div class="lbl0">Inversiones</div>
     <div class="big num">${hay ? usd(K.tot) : '—'}</div><div class="lbl">${hay ? ars(K.tot * mep) + ' · ' : ''}MEP ${ars(mep)}</div>
     <div class="kpis"><div><span>Aportes netos del mes</span><b>${K.hayR ? usd(K.ap) : '—'}</b></div>
     <div><span>Resultado del mes</span><b class="${K.hayR ? (K.res >= 0 ? 'c-pos' : 'c-neg') : ''}">${K.hayR ? usd(K.res) + (K.base > 0 ? ' · ' + pct1(K.res / K.base) : '') : '—'}</b></div>
     <div><span>Precios</span><b>${masViejo ? 'al ' + ddmm(masViejo) : '—'}</b></div></div></div>`;
+  if (VR) h += VR.replace('class="card verres"', 'class="card verres" style="margin-top:16px"');
   if (!hay) h += `<div class="alert info" style="margin-top:16px"><div><b>Para empezar:</b> cargá las tenencias al ${fechaNum(finMes(d))}. En las cuentas por operaciones, un "Saldo inicial" por cada activo y otro por el efectivo en pesos (ARS) y en dólares (USD). En las cuentas por saldos, la cantidad de cada activo al cierre del mes.</div></div>`;
   if (sinPrecio.length) h += `<div class="alert" style="margin-top:16px"><div><b>Sin precio:</b> ${esc(sinPrecio.join(', '))}. No suman en la valuación: cargá el precio en Precios o revisá la fuente del activo.</div></div>`;
   if (viejos.length) h += `<div class="alert" style="margin-top:16px"><div><b>Precios de hace más de 4 días:</b> ${esc(viejos.join(', '))}. Probá "Actualizar ahora" o revisá la fuente.</div></div>`;
@@ -1952,7 +1956,7 @@ const sinTags = t => String(t).replace(/<button[\s\S]*?<\/button>/g, '').replace
 /* Inversiones en la computadora: cuatro cifras arriba, las alertas en una línea que se despliega (Stripe, Notion),
    las cuentas a la izquierda y, a la derecha, la composición, las metas y lo de consulta plegado. */
 function inversionesPC(ym, K, X) {
-  const { fecha, mep } = K, { hay, sinPrecio, viejos, faltan, masViejo, d } = X;
+  const { fecha, mep } = K, { hay, sinPrecio, viejos, faltan, masViejo, d, VR } = X;
   const bR = balanceReciente(ym), M = evalMetas(ym, bR), R = hay ? alertasInv(ym, K, M, bR) : null;
   const ini = ymAdd(d, 1), anio = ym.slice(0, 4) + '-01', Y = ym >= ini ? rendPeriodo(anio > ini ? anio : ini, ym) : null;
   const E = (M || []).find(m => m.tipo === 'emergencia'), fm = (v, mon) => mon === 'USD' ? usd(v) : '$ ' + corto(v);
@@ -1976,6 +1980,7 @@ function inversionesPC(ym, K, X) {
       <div class="alin-l">${A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : a.nivel === 'i' ? ' info' : ''}"><div>${a.txt}</div></div>`).join('')}
       <p class="small mut" style="margin:4px 0 0">Los umbrales se cambian en Composición.</p></div></details>`;
   } else if (hay) h += `<div class="card alin ok"><i></i><b>Sin alertas</b><span class="mut">con los umbrales configurados</span></div>`;
+  h += VR || '';
   // Las cuentas sin datos, juntas en una tarjeta corta
   const vacias = K.filas.filter(x => !x.v), mesN = esc(ymNom(K.ym).split(' ')[0]);
   const vac = vacias.length ? `<div class="card"><h2>Sin datos en ${esc(ymNom(ym).toLowerCase())}<small>${vacias.length} cuenta${vacias.length > 1 ? 's' : ''}</small></h2>${vacias.map(({ c }) => `<div class="pn vac"><div><b>${esc(c.nombre)}</b><div class="d mut">${c.modo === 'saldos' ? 'Por saldos: todavía no hay saldos cargados' : 'Por operaciones: empezá con el saldo inicial al ' + fechaNum(finMes(d))}</div></div>
@@ -2075,7 +2080,7 @@ function cuentaInvCard(x, K) {
   if (!v) h += `<p class="small mut" style="margin-top:6px">${saldos ? 'Todavía no hay saldos cargados.' : 'Todavía no hay operaciones. Empezá con el saldo inicial al ' + fechaNum(finMes(invDesde())) + '.'}</p>`;
   else {
     h += `${v.ym && v.ym !== K.ym ? `<p class="small mut" style="margin:4px 0 0">Saldos de ${esc(ymNom(v.ym))}.</p>` : ''}<table class="tbl inv" style="margin-top:8px"><tr><th>Activo</th><th class="r">Cantidad</th><th class="r">Precio</th><th class="r">US$</th></tr>
-      ${v.items.map(i => `<tr><td><b>${esc(i.id)}</b><div class="small mut">${esc(i.a.nombre || '')}${cc(i) ? ' · PPP ' + precioTxt(cc(i).orig / cc(i).q * (Number(i.a.base) || 1), i.a.moneda) : ''}</div></td><td class="r num">${cant(i.q)}</td>
+      ${v.items.map(i => `<tr><td><b>${esc(i.id)}</b>${!EFECTIVO[i.id] && verDe(i.id) ? ' ' + verChip(verDe(i.id)) : ''}<div class="small mut">${esc(i.a.nombre || '')}${cc(i) ? ' · PPP ' + precioTxt(cc(i).orig / cc(i).q * (Number(i.a.base) || 1), i.a.moneda) : ''}</div></td><td class="r num">${cant(i.q)}</td>
         <td class="r num">${EFECTIVO[i.id] ? '—' : i.pr ? precioTxt(i.pr[1], i.a.moneda) + `<div class="small mut">${ddmm(i.pr[0])}${Number(i.a.base) > 1 ? ' · c/' + i.a.base : ''}</div>` : '<span class="c-neg">sin precio</span>'}</td>
         <td class="r num">${i.usd == null ? '—' : usd(i.usd)}${cc(i) && i.usd != null ? `<div class="small ${clSigno(i.usd - costoDe(i))}">${pct1(i.usd / costoDe(i) - 1)}</div>` : ''}</td></tr>`).join('')}
       <tr><td><b>Total</b></td><td></td><td></td><td class="r num"><b>${usd(v.totUSD)}</b></td></tr></table>`;
@@ -2282,33 +2287,6 @@ const RANGOS = [['3M', 92], ['6M', 183], ['1A', 366], ['3A', 1096], ['5A', 1827]
 const RANGOS_TF = { D: ['3M', '6M', '1A', '3A', '5A'], S: ['1A', '3A', '5A', '10A'], M: ['3A', '5A', '10A'] }, RANGO_DEF = { D: '1A', S: '3A', M: '10A' };
 const UNIDADES = { D: ['día', 'ruedas', 'Diario'], S: ['semana', 'semanas', 'Semanal'], M: ['mes', 'meses', 'Mensual'] };
 /* ───────── Indicadores de la lista ampliada (Etapa 2b): mismas fórmulas y parámetros por defecto que TradingView ───────── */
-/** VWAP anclado: promedio del precio típico ponderado por volumen desde la vela `a`. */
-function vwapDesde(R, a) { const out = new Array(R.n).fill(null); let pv = 0, v = 0; for (let i = Math.max(0, a); i < R.n; i++) { pv += (R.H[i] + R.L[i] + R.C[i]) / 3 * R.V[i]; v += R.V[i]; out[i] = v > 0 ? pv / v : null; } return out; }
-/** Perfil de volumen aproximado con velas: reparte el volumen de cada vela entre su mínimo y su máximo, en `nb` niveles. */
-function perfilVol(R, i0, i1, nb = 24) {
-  let lo = Infinity, hi = -Infinity; for (let i = i0; i <= i1; i++) { lo = Math.min(lo, R.L[i]); hi = Math.max(hi, R.H[i]); }
-  if (!(hi > lo)) return null;
-  const paso = (hi - lo) / nb, v = new Array(nb).fill(0), bin = p => Math.min(nb - 1, Math.max(0, Math.floor((p - lo) / paso)));
-  for (let i = i0; i <= i1; i++) {
-    const V = R.V[i], l = R.L[i], h = R.H[i]; if (!V) continue;
-    if (!(h > l)) { v[bin(R.C[i])] += V; continue; }
-    for (let b = bin(l); b <= bin(h); b++) { const a = Math.max(l, lo + b * paso), z = Math.min(h, lo + (b + 1) * paso); if (z > a) v[b] += V * (z - a) / (h - l); }
-  }
-  const tot = v.reduce((a, b) => a + b, 0); if (!tot) return null;
-  let poc = 0; v.forEach((x, b) => { if (x > v[poc]) poc = b; });
-  let a = poc, z = poc, acum = v[poc];
-  while (acum < 0.7 * tot && (a > 0 || z < nb - 1)) { const dn = a > 0 ? v[a - 1] : -1, up = z < nb - 1 ? v[z + 1] : -1; if (up >= dn) acum += v[++z]; else acum += v[--a]; }
-  return { lo, paso, v, poc, a, z, pocP: lo + (poc + 0.5) * paso, vaLo: lo + a * paso, vaHi: lo + (z + 1) * paso };
-}
-/** Retrocesos y extensiones de Fibonacci entre el máximo y el mínimo de las velas i0..i1. */
-function fibo(R, i0, i1) {
-  let im = i0, iM = i0; for (let i = i0; i <= i1; i++) { if (R.L[i] < R.L[im]) im = i; if (R.H[i] > R.H[iM]) iM = i; }
-  const hi = R.H[iM], lo = R.L[im], d = hi - lo; if (!(d > 0)) return null;
-  const sube = iM > im;
-  return { hi, lo, im, iM, sube, ret: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].map(r => ({ r, p: sube ? hi - d * r : lo + d * r })),
-    ext: [1.272, 1.618, 2.618].map(r => ({ r, p: sube ? lo + d * r : hi - d * r })).filter(x => x.p > 0) };
-}
-const semanaDe = f => restarDias(f, (new Date(f + 'T00:00:00Z').getUTCDay() + 6) % 7);
 const PIV_BASE = { D: 'la semana anterior', S: 'el mes anterior', M: 'el año anterior' };
 /** Puntos pivote clásicos con el máximo, el mínimo y el cierre del período anterior (velas diarias: la semana; semanales: el mes; mensuales: el año). */
 function pivotes(R, tf) {
@@ -2320,17 +2298,6 @@ function pivotes(R, tf) {
   for (; j >= 0 && k(R.F[j]) === kp; j--) { H = Math.max(H, R.H[j]); L = Math.min(L, R.L[j]); }
   const P = (H + L + C) / 3;
   return { base: PIV_BASE[tf] || PIV_BASE.D, desde: i + 1, H, L, C, P, R1: 2 * P - L, S1: 2 * P - H, R2: P + (H - L), S2: P - (H - L), R3: H + 2 * (P - L), S3: L - 2 * (H - P) };
-}
-/** Velas semanales (de lunes a viernes) o mensuales armadas con las diarias; la fecha es la del último día del período. */
-function agruparVelas(serie, tf) {
-  const k = tf === 'S' ? semanaDe : f => f.slice(0, 7), out = []; let cur = null, kc = '';
-  for (const x of serie) {
-    const kk = k(x[0]);
-    if (!cur || kk !== kc) { if (cur) out.push(cur); cur = [x[0], x[1], x[2], x[3], x[4], x[5] || 0]; kc = kk; }
-    else { cur[0] = x[0]; cur[2] = Math.max(cur[2], x[2]); cur[3] = Math.min(cur[3], x[3]); cur[4] = x[4]; cur[5] += x[5] || 0; }
-  }
-  if (cur) out.push(cur);
-  return out;
 }
 /** Lectura de los indicadores, en frases. */
 function lecturaTecnica(R) {
@@ -2379,7 +2346,7 @@ function vAnalisis() {
   const el = $('#v-analisis');
   if (!S.d.inv) { el.innerHTML = '<div class="card"><h2>Análisis</h2><p class="mut" style="margin-top:8px">Falta actualizar el servidor.</p></div>'; return; }
   const A = S.an || (S.an = { id: '', rango: '1A', panel: 'rsi', vista: 'sub', bb: false, tab: 'activos', tf: 'D', tipo: 'velas', media: 'sma' });
-  pedirSeries(idsSeries());
+  pedirSeries(idsSeries()); motorCtxSync();
   if (A.id && !esPC()) { analisisDetalle(el, A); return; }
   const tabs = `<div class="chips" style="margin-bottom:12px">${[['activos', 'Activos'], ['alertas', 'Alertas'], ['diario', 'Diario']].map(([k, n]) => `<button class="chip ${(A.tab || 'activos') === k ? 'on' : ''}" data-act="an-op" data-k="tab" data-v="${k}">${n}</button>`).join('')}</div>`;
   if (A.tab === 'alertas') { el.innerHTML = tabs + alertasRegHtml(); return; }
@@ -2388,7 +2355,7 @@ function vAnalisis() {
   if (esPC()) { analisisPC(el, A, tabs, L); return; }
   el.innerHTML = tabs + `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
     <p class="small mut" style="margin-top:0">Los activos de la cartera y los que sumes para mirar. Tocá uno para ver el gráfico y los indicadores.</p>
-    ${L.map(x => { const p = precioEn(x.id, f); return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> <span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
+    ${L.map(x => { const p = precioEn(x.id, f); return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> ${verDe(x.id) ? verChip(verDe(x.id)) + ' ' : ''}<span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
       <span class="v num">${p ? precioTxt(p[1], x.a.moneda) : '—'}</span></div>
       <p class="small mut" style="margin:-4px 0 10px">${esc(NOM_CLASE[x.a.clase] || x.a.clase)}${x.tiene ? ' · en cartera' : ''}${x.seg?.horizonte ? ' · ' + esc((HORIZONTES.find(h => h[0] === x.seg.horizonte) || ['', ''])[1].toLowerCase()) : ''}${x.seg?.motivo ? ' · ' + esc(x.seg.motivo) : ''}${p ? ' · precio del ' + ddmm(p[0]) : ''}${hit.has(x.id) ? ' · <b style="color:var(--acc)">alerta</b>' : ''}</p>`; }).join('') || '<p class="small mut">Todavía no hay activos en la cartera ni en seguimiento.</p>'}
     <button class="btn sec full" data-act="an-seg" data-id="">Sumar un activo para mirar</button></div></div>
@@ -2424,11 +2391,11 @@ function detalleTabsPC(A, P) {
     ced: `<div class="an-2c">${P.brecha}<div>${P.fund}</div></div>`, ficha: P.ficha, alert: `<div class="an-2c">${P.alert}</div>` }[k];
   return `<div class="dtabs" role="tablist">${T.map(([v, n]) => `<button role="tab" aria-selected="${v === k}" class="${v === k ? 'on' : ''}" data-act="an-op" data-k="dt" data-v="${v}">${n}</button>`).join('')}</div><div class="dtab-c">${cuerpo}</div>`;
 }
-const FIL_AN = [['todos', 'Todos'], ['cartera', 'Cartera'], ['seg', 'Seguimiento'], ['alertas', 'Con alertas']];
+const FIL_AN = [['todos', 'Todos'], ['cartera', 'Cartera'], ['seg', 'Seguimiento'], ['actuar', 'Para actuar'], ['alertas', 'Con alertas']];
 function analisisPC(el, A, tabs, L) {
   const ev = reglasInv().filter(r => r.activa !== false).map(evalRegla), nR = {}, nSi = {};
   for (const x of ev) { nR[x.r.activo] = (nR[x.r.activo] || 0) + 1; if (x.cumple) nSi[x.r.activo] = (nSi[x.r.activo] || 0) + 1; }
-  const fil = A.fil || 'todos', ok = { todos: () => true, cartera: x => x.tiene, seg: x => !!x.seg, alertas: x => nR[x.id] };
+  const fil = A.fil || 'todos', ok = { todos: () => true, cartera: x => x.tiene, seg: x => !!x.seg, actuar: x => ['comprar', 'acumular', 'reducir', 'vender'].includes(verDe(x.id)?.estado), alertas: x => nR[x.id] };
   const vis = L.filter(ok[fil] || ok.todos);
   if (!vis.some(x => x.id === A.id)) A.id = vis[0]?.id || '';
   S.anVis = vis.map(x => x.id);
@@ -2436,13 +2403,13 @@ function analisisPC(el, A, tabs, L) {
     const v = varPrecio(x.id), mon = x.a.moneda === 'USD' ? 'USD' : 'ARS', viejo = v && diasEntre(v.f, hoy()) > 4;
     const al = nR[x.id] ? `<span class="al-n${nSi[x.id] ? ' on' : ''}" title="${nR[x.id]} alerta${nR[x.id] > 1 ? 's' : ''} activa${nR[x.id] > 1 ? 's' : ''}${nSi[x.id] ? ', ' + nSi[x.id] + ' se cumple' + (nSi[x.id] > 1 ? 'n' : '') : ''}">${nR[x.id]}</span>` : '<span class="mut">—</span>';
     return `<tr class="${x.id === A.id ? 'sel' : ''}" data-act="an-ver" data-id="${esc(x.id)}"><td class="det"><b>${esc(x.id)}</b><div class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</div></td>
-      <td class="r num">${v ? precioTxt(v.c, mon) : '—'}${viejo ? `<div class="small mut">al ${ddmm(v.f)}</div>` : ''}</td>
+      <td>${verChip(verDe(x.id))}</td><td class="r num">${v ? precioTxt(v.c, mon) : '—'}${viejo ? `<div class="small mut">al ${ddmm(v.f)}</div>` : ''}</td>
       <td class="r num ${clSigno(v?.d)}">${v ? pct1(v.d) : '—'}</td><td class="r num ${clSigno(v?.m)}">${v ? pct1(v.m) : '—'}</td><td class="r">${al}</td></tr>`;
   }).join('');
   const cnt = k => L.filter(ok[k]).length;
   el.innerHTML = tabs.replace('<div class="chips"', '<div class="chips an-tabs"') + `<div class="an-pc"><div class="an-l"><div class="card tabla">
     <div class="an-hd"><div class="chips">${FIL_AN.map(([k, n]) => `<button class="chip ${fil === k ? 'on' : ''}" data-act="an-op" data-k="fil" data-v="${k}">${n} <span class="mut">${cnt(k)}</span></button>`).join('')}</div></div>
-    ${vis.length ? `<table class="tbl movt ant"><thead><tr><th>Activo</th><th class="r">Precio</th><th class="r">Día</th><th class="r" title="Contra el precio de hace 30 días">30 días</th><th class="r" title="Alertas activas; en color, las que se cumplen">Alertas</th></tr></thead><tbody>${filas}</tbody></table>`
+    ${vis.length ? `<table class="tbl movt ant"><thead><tr><th>Activo</th><th title="Veredicto del motor (19 h, con los cierres)">Veredicto</th><th class="r">Precio</th><th class="r">Día</th><th class="r" title="Contra el precio de hace 30 días">30 días</th><th class="r" title="Alertas activas; en color, las que se cumplen">Alertas</th></tr></thead><tbody>${filas}</tbody></table>`
       : `<div class="empty">${L.length ? 'Ningún activo con este filtro.' : 'Todavía no hay activos en la cartera ni en seguimiento.'}</div>`}
     <div class="an-pie"><button class="btn sec" data-act="an-seg" data-id="">Sumar un activo para mirar</button><span class="small mut">↑ ↓ para recorrer</span></div>
     <details class="plg-in an-info" data-plg="an-info"${S.plg?.['an-info'] ? ' open' : ''}><summary>Qué muestra y de dónde salen los datos</summary><p class="small mut">
@@ -2466,14 +2433,15 @@ async function cargarSerie(id, anios = 4) {
 function analisisDetalle(el, A) {
   const a = activoDe(A.id) || { id: A.id, nombre: A.id, clase: 'otro', moneda: 'USD' }, seg = (INV().seguimiento || []).find(s => s.activo === A.id), D = S.series?.[A.id];
   let h = `<div class="row" style="margin-bottom:12px;align-items:center"><button class="btn sec cel" data-act="an-lista">← Lista</button><div style="flex:1"><b style="font-size:18px">${esc(A.id)}</b> <span class="mut">${esc(a.nombre && a.nombre !== a.id ? a.nombre : '')} · ${esc(NOM_CLASE[a.clase] || a.clase)}</span></div></div>`;
-  if (!D) { cargarSerie(A.id); el.innerHTML = h + '<div class="card"><p class="mut"><span class="spin"></span> Buscando el historial…</p></div>'; return; }
+  const VC = veredictoCard(A.id, a);
+  if (!D) { cargarSerie(A.id); el.innerHTML = h + VC + '<div class="card"><p class="mut"><span class="spin"></span> Buscando el historial…</p></div>'; return; }
   if (!D.error && (D.anios || 4) < 10) cargarSerie(A.id, 10);
   const tf = UNIDADES[A.tf] ? A.tf : (A.tf = 'D'), UN = UNIDADES[tf];
   const sv = A.vista !== 'sub' ? null : a.clase === 'cedear' ? velasSub(D) : a.clase === 'accion' ? D.usd || null : null, usaSub = !!sv && sv.length > 30;
   const base = usaSub ? sv : D.serie || [], serie = tf === 'D' ? base : agruparVelas(base, tf);
   const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
   const esBono = ['bono', 'on', 'letra'].includes(a.clase) || !!familiaSob(A.id);
-  if (serie.length < 2) { el.innerHTML = h + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p></div>${esBono ? bonoCard(A.id, a) : ''}${a.clase === 'cedear' ? fundCard(A.id, a, D) : ''}</div><div>${fichaCard(A.id)}${alertasActivoHtml(A.id)}${segHtml(A.id, seg)}</div></div>`; return; }
+  if (serie.length < 2) { el.innerHTML = h + VC + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p></div>${esBono ? bonoCard(A.id, a) : ''}${a.clase === 'cedear' ? fundCard(A.id, a, D) : ''}</div><div>${fichaCard(A.id)}${alertasActivoHtml(A.id)}${segHtml(A.id, seg)}</div></div>`; return; }
   if (!RANGOS_TF[tf].includes(A.rango)) A.rango = RANGO_DEF[tf];
   const R = indicadores(serie, UN[1]), B = a.clase === 'cedear' ? brechaCedear(D.serie || [], D.sub, Number(a.ratio)) : null, X = extrasGrafico(R, A, A.id);
   if (!panelOk(A.panel, R)) A.panel = 'rsi';
@@ -2509,7 +2477,7 @@ function analisisDetalle(el, A) {
     <div class="small mut" style="margin-top:6px">${ley.join(' · ')}</div></div>`;
   const L = lecturaTecnica(R);
   P.lect = `<div class="card" style="margin-top:16px"><h2>Lectura de los indicadores<small>${UN[2].toLowerCase()}</small></h2><ul class="small" style="margin:0;padding-left:18px;line-height:1.6">${L.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-    <p class="small mut" style="margin:10px 0 0">Describe lo que muestran los indicadores con los nombres que usa el análisis técnico. No es una señal de compra o venta ni una predicción.</p></div>`;
+    <p class="small mut" style="margin:10px 0 0">Describe lo que muestran los indicadores con los nombres que usa el análisis técnico. El veredicto es el del motor, arriba.</p></div>`;
   P.niv = nivelesHtml(R, X);
   const u = R.n - 1, c = R.C[u], fila = (n, v) => `<tr><td>${n}</td><td class="r num">${v}</td></tr>`, sec = t => `<tr><td colspan="2" class="small" style="padding-top:12px"><b>${t}</b></td></tr>`;
   const v3 = (...xs) => xs.map(fmtP).join(' / '), ent = x => x == null ? '—' : numS(x, 0), falta = '<span class="small mut">falta máximo y mínimo</span>', sh = (a, b) => `${a}<div class="small mut">${b}</div>`;
@@ -2551,7 +2519,7 @@ function analisisDetalle(el, A) {
     <button class="btn sec full" style="margin-top:8px" data-act="inv-activo" data-id="${esc(A.id)}">Editar ratio y subyacente</button></div>`;
   P.fund = a.clase === 'cedear' ? fundCard(A.id, a, D) : '';
   P.alert = alertasActivoHtml(A.id) + segHtml(A.id, seg);
-  h += esPC() ? detalleTabsPC(A, P) : `<div class="grid2"><div>${P.graf}${P.lect}${P.niv}</div><div>${P.ficha}${P.ind}${P.bono}${P.brecha}${P.fund}${P.alert}</div></div>`;
+  h += VC + (esPC() ? detalleTabsPC(A, P) : `<div class="grid2"><div>${P.graf}${P.lect}${P.niv}</div><div>${P.ficha}${P.ind}${P.bono}${P.brecha}${P.fund}${P.alert}</div></div>`);
   el.innerHTML = h;
   dibujarAnalisis(R, A, X);
 }
@@ -2869,7 +2837,8 @@ const TIPOS_REGLA = [
   ['st_alza', 'SuperTrend (10, 3) en alza', 'nada'], ['st_baja', 'SuperTrend (10, 3) en baja', 'nada'],
   ['nube_sobre', 'Cotiza por encima de la nube de Ichimoku', 'nada'], ['nube_bajo', 'Cotiza por debajo de la nube de Ichimoku', 'nada'],
   ['atr_sobre', 'ATR de 14 ruedas, en % del precio, igual o mayor a', 'pct'],
-  ['tir_sobre', 'TIR del bono igual o mayor a', 'tir'], ['tir_bajo', 'TIR del bono igual o menor a', 'tir']
+  ['tir_sobre', 'TIR del bono igual o mayor a', 'tir'], ['tir_bajo', 'TIR del bono igual o menor a', 'tir'],
+  ['cierre_bajo', 'Cierre diario igual o menor a (en US$, como el motor)', 'cierre'], ['cierre_sobre', 'Cierre diario igual o mayor a (en US$, como el motor)', 'cierre']
 ];
 const usdS = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + (Math.abs(x) < 1000 ? usd2(Math.abs(x)) : usd(Math.abs(x)));
 const reglasInv = () => (cfg().reglasInv || []).filter(r => r && r.id && r.activo);
@@ -3040,7 +3009,7 @@ function abrirRegla(id, activo) {
 }
 function reglaFormHtml(f) {
   const a = activoDe(idAct(f.activo)), mon = a?.moneda === 'USD' ? 'US$' : '$', t = TIPOS_REGLA.find(x => x[0] === f.tipo) || TIPOS_REGLA[0];
-  const ayuda = { precio: `En ${mon}, como cotiza en la pestaña Precios${a && Number(a.base) > 1 ? ' (cada ' + a.base + ' nominales)' : ''}.`, pct: 'En %. Por ejemplo, 15.', rsi: 'Entre 0 y 100. El análisis técnico suele mirar 30 y 70.', adx: 'Entre 0 y 100. El análisis técnico llama tendencia fuerte a 25 o más.', estoc: 'Entre 0 y 100. El análisis técnico suele mirar 20 y 80.', cci: 'Por ejemplo, 100 o −100.', wr: 'Entre −100 y 0. El análisis técnico suele mirar −20 y −80.', nada: 'No lleva valor: avisa mientras se cumpla.', media: '20, 50 o 200 ruedas.', tir: 'En % anual. Hacen falta las condiciones del bono (los soberanos AL y GD ya están).' }[t[2]];
+  const ayuda = { precio: `En ${mon}, como cotiza en la pestaña Precios${a && Number(a.base) > 1 ? ' (cada ' + a.base + ' nominales)' : ''}.`, pct: 'En %. Por ejemplo, 15.', rsi: 'Entre 0 y 100. El análisis técnico suele mirar 30 y 70.', adx: 'Entre 0 y 100. El análisis técnico llama tendencia fuerte a 25 o más.', estoc: 'Entre 0 y 100. El análisis técnico suele mirar 20 y 80.', cci: 'Por ejemplo, 100 o −100.', wr: 'Entre −100 y 0. El análisis técnico suele mirar −20 y −80.', nada: 'No lleva valor: avisa mientras se cumpla.', media: '20, 50 o 200 ruedas.', tir: 'En % anual. Hacen falta las condiciones del bono (los soberanos AL y GD ya están).', cierre: 'En US$, sobre la serie del motor: la acción en EE. UU. en los cedears, el precio al CCL en las acciones argentinas y el precio en dólares en cripto. Mira el cierre del día, no el precio de la rueda.' }[t[2]];
   return `<div class="hd"><h2>${f.id ? 'Alerta de ' + esc(f.activo) : 'Nueva alerta'}</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>
     ${f.fijo ? '' : `<label class="f" for="rg-a">Activo</label><input id="rg-a" type="text" list="rg-acts" value="${esc(f.activo)}" placeholder="Ticker: BTC, GGAL, AL30D" autocapitalize="characters">
       <datalist id="rg-acts">${INV().activos.filter(x => x.clase !== 'stable').map(x => `<option value="${esc(x.id)}">`).join('')}</datalist>`}
@@ -3060,7 +3029,7 @@ function guardarRegla(borrar) {
   if (!activoDe(id)) { toast('Primero sumá ' + id + ' en Análisis, así tiene precio'); return; }
   if (!t) { toast('Elegí la condición'); return; }
   if (t[2] !== 'nada' && (String(f.valor).trim() === '' || !isFinite(v))) { toast('Falta el valor'); return; }
-  const ok = { precio: v > 0, pct: v > 0 && v < 100, rsi: v > 0 && v < 100, adx: v > 0 && v < 100, estoc: v > 0 && v < 100, cci: v >= -1000 && v <= 1000, wr: v >= -100 && v <= 0, nada: true, media: [20, 50, 200].includes(v), tir: v > -100 && v < 1000 }[t[2]];
+  const ok = { precio: v > 0, pct: v > 0 && v < 100, rsi: v > 0 && v < 100, adx: v > 0 && v < 100, estoc: v > 0 && v < 100, cci: v >= -1000 && v <= 1000, wr: v >= -100 && v <= 0, nada: true, media: [20, 50, 200].includes(v), tir: v > -100 && v < 1000, cierre: v > 0 }[t[2]];
   if (!ok) { toast(t[2] === 'media' ? 'La media tiene que ser de 20, 50 o 200 ruedas' : 'Revisá el valor'); return; }
   if (t[2] === 'tir' && !condBono(id)) { toast(id + ' no tiene condiciones de bono: cargalas en Análisis'); return; }
   L.push({ id: f.id || 'rg' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), activo: id, tipo: t[0], valor: t[2] === 'nada' ? '' : v, activa: f.estado !== 'no', nota: String(f.nota || '').trim().slice(0, 120), creada: f.creada || hoy() });
@@ -3158,17 +3127,135 @@ function guardarDiario(borrar) {
   const x = { id: f.id || nuevoIdDi(), activo: id, horizonte: f.horizonte || '', estrategia: String(f.estrategia || '').trim().slice(0, 60), tesis: String(f.tesis || '').trim(), fEntrada: f.fEntrada, pEntrada: pE, cantidad: q,
     moneda: f.moneda === 'USD' ? 'USD' : 'ARS', comisiones: com === '' ? '' : com, objetivo: ob, stop: st, revisar: f.revisar || (f.horizonte ? restarDias(f.fEntrada, -PLAZO_HZ[f.horizonte]) : ''),
     fSalida: fS, pSalida: fS ? pS : '', cumplida: fS ? f.cumplida || '' : '', notaSalida: fS ? String(f.notaSalida || '').trim() : '' };
+  if (f.motor && f.modo === 'nuevo') { Object.assign(x, f.motor); if (String(f.stop ?? '').trim() !== String(f.motorStop ?? '')) x.nivelesMotor = ''; }
+  else if (f.modo === 'ed') { const e0 = diarioL().find(z => z.id === f.id); if (e0 && e0.nivelesMotor && Number(e0.stop) !== Number(st)) x.nivelesMotor = ''; }
   encolar('saveDiario', [[x]], { msg: f.id ? 'Diario actualizado' : 'Posición anotada en el diario' }); cerrarSheet();
+}
+
+/* ───────── Motor de veredictos (F1): lo calcula el servidor a las 19 h con docs/motor.js; la app lo muestra ─────────
+   El veredicto es el del motor. La tarjeta dice qué hacer, con qué plan y tamaño, por qué, y qué lo cambiaría. */
+const VER_CL = { comprar: 'c', acumular: 'c', mantener: 'm', esperar: 'e', sin: 'e', reducir: 'v', vender: 'v', evitar: 'v' };
+const MODELO_NOM = { empresa: 'empresa', financiera: 'financiera', indice: 'índice', accionAR: 'acción argentina', cripto: 'cripto', stable: 'stablecoin', sinModelo: 'sin modelo' };
+const CON_MOTOR = ['cedear', 'accion', 'cripto', 'stable'];
+const mayus = t => t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
+/** Último veredicto guardado por el servidor (o el provisorio pedido desde esta pantalla). */
+const verDe = id => INV().veredictos?.[id] || (S.verProv?.[id]?.estado ? S.verProv[id] : null);
+const verViejo = o => !!(o && o.fecha && !o.provisorio && diasEntre(o.fecha, hoy()) > 6);
+const verChip = (o, largo) => o ? `<span class="ver ${VER_CL[o.estado] || 'e'}${verViejo(o) ? ' viejo' : ''}" title="${esc(o.etiqueta + (o.desde ? ' desde el ' + fechaNum(o.desde) : '') + (verViejo(o) ? '. Es del ' + fechaNum(o.fecha) + ': no se pudo evaluar después' : ''))}">${esc(largo ? o.etiqueta : MOTOR.CORTO[o.estado] || o.etiqueta)}</span>` : '<span class="mut">—</span>';
+const ptsTxt = x => x == null ? '—' : (x > 0 ? '+' : '') + numS(x, 0);
+/** Pide al servidor un veredicto provisorio (sin guardar) de un activo que todavía no tiene uno. */
+function pedirVeredicto(id) {
+  S.verProv = S.verProv || {}; S.verPend = S.verPend || {};
+  if (S.verPend[id] || S.verProv[id]) return;
+  S.verPend[id] = true;
+  api('evaluarActivo', id).then(o => { S.verProv[id] = o; }, e => { S.verProv[id] = { error: e.message }; })
+    .finally(() => { delete S.verPend[id]; if (S.view === 'analisis' && S.an?.id === id) vAnalisis(); });
+}
+/** Un nivel de la serie del motor (US$) en la moneda en que cotiza el activo: el cedear en pesos con su dólar implícito; la acción argentina, al CCL. */
+function nivelLocal(o, a) {
+  const ep = o.plan?.enPesos, r = Number(a?.ratio) || 0;
+  return v => v == null || !isFinite(v) ? null : a?.clase === 'cedear' ? (a.moneda === 'USD' ? (r > 0 ? v / r : null) : ep?.ccl && r > 0 ? v * ep.ccl / r : null)
+    : a?.clase === 'accion' ? (ep?.ccl ? v * ep.ccl : null) : v;
+}
+/** Resumen de la cartera para Inversiones: "2 para reducir · 1 para acumular". */
+function resumenVer(ids) {
+  const n = {}; let con = 0;
+  for (const id of ids) { const o = verDe(id); if (!o) continue; con++; if (o.estado !== 'mantener' && o.estado !== 'sin') n[o.estado] = (n[o.estado] || 0) + 1; }
+  if (!con) return '';
+  const txt = [['vender', 'para vender'], ['reducir', 'para reducir'], ['acumular', 'para acumular'], ['esperar', 'para mantener sin sumar']].filter(([k]) => n[k]).map(([k, t]) => n[k] + ' ' + t);
+  return `<div class="card verres"><b>Veredictos de la cartera</b><span>${txt.length ? txt.join(' · ') : 'todos para mantener'}</span><button class="lnk" data-act="ver-actuar">Ver en Análisis</button></div>`;
+}
+function veredictoCard(id, a) {
+  const o = verDe(id), prov = S.verProv?.[id];
+  if (!o) {
+    if (!CON_MOTOR.includes(a.clase)) return `<div class="card ver-card"><h2>Veredicto</h2><p class="small mut" style="margin:0">El modelo de bonos, ON, letras y FCI llega después: por ahora, sin veredicto.</p></div>`;
+    if (prov?.error) return `<div class="card ver-card"><h2>Veredicto</h2><p class="small mut" style="margin:0 0 10px">No se pudo calcular: ${esc(prov.error)}</p><button class="btn sec" data-act="ver-calc" data-id="${esc(id)}">Probar de nuevo</button></div>`;
+    pedirVeredicto(id);
+    return `<div class="card ver-card"><h2>Veredicto</h2><p class="small mut" style="margin:0"><span class="spin"></span> Calculando el veredicto con los últimos cierres…</p></div>`;
+  }
+  const pl = o.plan || {}, loc = nivelLocal(o, a), enPesos = (a.clase === 'cedear' && a.moneda !== 'USD') || a.clase === 'accion', loc2 = a.clase === 'cedear' || a.clase === 'accion';
+  const dos = v => `US$ ${fmtP(v)}${loc2 && loc(v) != null ? `<div class="small mut">${enPesos ? '$' : 'US$'} ${fmtP(loc(v))} ${a.clase === 'cedear' ? 'el cedear' : ''}</div>` : ''}`;
+  const fila = (n, v) => `<tr><td>${n}</td><td class="r num">${v}</td></tr>`;
+  let h = `<div class="card ver-card"><div class="ver-hd">${verChip(o, true)}<div class="ver-q small mut">${verViejo(o) ? '<b>al ' + fechaNum(o.fecha) + ' (no se pudo evaluar después)</b> · ' : ''}${o.desde ? 'desde el ' + fechaNum(o.desde) + ' · ' : ''}${esc(o.horizonte)} plazo · ${esc(MODELO_NOM[o.modelo] || o.modelo)}${o.provisorio ? ' · <b>provisorio</b>' : ''}</div>
+    ${o.puntaje != null ? `<div class="ver-p num" title="Puntaje suavizado (10 ruedas), de −100 a +100">${ptsTxt(o.puntaje)}<small> / 100</small></div>` : ''}</div>
+    <p class="ver-acc">${esc(o.accion || '')}</p>`;
+  if (pl.zona && !pl.sinPlan) h += `<table class="tbl inv ver-plan">${fila(pl.modo === 'ruptura' ? 'Entrada (ruptura)' : 'Zona de entrada', `US$ ${fmtP(pl.zona[0])} – ${fmtP(pl.zona[1])}${loc2 && loc(pl.zona[0]) != null ? `<div class="small mut">${enPesos ? '$' : 'US$'} ${fmtP(loc(pl.zona[0]))} – ${fmtP(loc(pl.zona[1]))}</div>` : ''}`)}
+    ${fila('Stop (dos cierres debajo)', dos(pl.stop) + (pl.pctStop != null ? `<div class="small mut">${pct1(-pl.pctStop)} desde la entrada</div>` : ''))}${fila('Objetivo 1', dos(pl.tp1))}${pl.tp2 ? fila('Objetivo 2', dos(pl.tp2)) : ''}
+    ${fila('Riesgo / beneficio', pl.rb == null ? '—' : numS(pl.rb, 1) + ' a 1')}${pl.ruptura ? fila('O ruptura', 'cierre sobre ' + dos(pl.ruptura.disparo) + '<div class="small mut">con volumen de 1,5 veces</div>') : ''}</table>`;
+  else if (pl.modo === 'giro' && pl.disparo) h += `<p class="small" style="margin:8px 0 0"><b>Disparo:</b> ${esc(pl.disparoTxt)}.</p>`;
+  if (o.gestion) h += `<p class="small" style="margin:8px 0 0"><b>Stop vigente de tu posición:</b> US$ ${fmtP(o.gestion.stop)}${o.gestion.stopPesos ? ' ($ ' + fmtP(o.gestion.stopPesos) + ')' : ''}${o.gestion.tocoTp1 ? ', subió después de tocar el objetivo 1' : ''}${o.gestion.de === 'propio' ? ' (el de tu diario, pasado a la serie del motor)' : ''}.</p>`;
+  const T = o.tamano;
+  if (T && !T.sin && T.posUSD > 0 && ['comprar', 'acumular'].includes(o.estado)) h += `<p class="small" style="margin:8px 0 0"><b>Tamaño:</b> hasta ${usd(T.posUSD)} (${pct(T.pctCartera)} de la cartera${T.cantidad > 0 ? ', ' + cant(T.cantidad) + (a.clase === 'cedear' ? ' cedears' : a.clase === 'accion' ? ' acciones' : '') : ''}). Lo limita: ${esc(T.limitanteTxt)}.${T.notas.length ? ' ' + esc(mayus(T.notas.join('. '))) + '.' : ''}</p>`;
+  const tz = o.tesis || {};
+  if ((tz.aFavor || []).length || (tz.enContra || []).length) h += `<div class="ver-tz"><div><b class="small">A favor</b><ul>${(tz.aFavor || []).map(x => `<li>${esc(mayus(x))}</li>`).join('') || '<li class="mut">—</li>'}</ul></div>
+    <div><b class="small">En contra</b><ul>${(tz.enContra || []).map(x => `<li>${esc(mayus(x))}</li>`).join('') || '<li class="mut">—</li>'}</ul></div></div>`;
+  if ((o.riesgos || []).length) h += `<div class="ver-ri"><b class="small">Qué lo cambiaría</b><ul>${o.riesgos.map(r => `<li>${esc(r.si)}</li>`).join('')}</ul></div>`;
+  if ((o.faltan || []).length) h += `<p class="small mut" style="margin:8px 0 0"><b>Falta:</b> ${esc(o.faltan.join('; '))}.</p>`;
+  const puedeDiario = o.modelo === 'indice' || (pl.zona && !pl.sinPlan && pl.stop > 0), compra = ['comprar', 'acumular'].includes(o.estado);
+  if (puedeDiario || o.regla) h += `<div class="row" style="margin-top:12px">${puedeDiario ? `<button class="btn${compra ? '' : ' sec'}" data-act="ver-diario" data-id="${esc(id)}">Anotar en el diario con este plan</button>` : ''}
+    ${o.regla ? `<button class="btn sec" data-act="ver-avisar" data-id="${esc(id)}" title="${esc(mayus(txtRegla({ activo: id, tipo: o.regla.tipo, valor: o.regla.valor })))}">Avisarme</button>` : ''}</div>`;
+  // Lo avanzado, plegado: puntaje por bloque y factor, compuertas, niveles y memoria
+  const B = o.bloques || {}, bl = Object.keys(B).map(k => { const b = B[k]; return `<tr><td colspan="3" class="small" style="padding-top:10px"><b>${esc(b.nombre)}</b> <span class="mut">peso ${b.peso}${b.cob < 1 ? ' · ' + pct(b.cob) + ' con datos' : ''}</span></td><td class="r num"><b>${ptsTxt(b.p)}</b></td></tr>`
+    + b.factores.map(f => `<tr><td>${esc(f.nombre)}</td><td class="small mut">${esc(f.frase ? mayus(f.frase) : f.falta || 'sin dato')}</td><td class="r small mut">${f.peso}</td><td class="r num">${f.puntos == null ? '—' : ptsTxt(f.puntos)}</td></tr>`).join(''); }).join('');
+  const G = (o.compuertas || []).map(g => `<li class="${g.pasa ? '' : 'no'}"><span>${g.pasa ? '✓' : '✗'}</span> ${esc(mayus(g.txt))}${g.dura ? '' : ' <span class="mut">(blanda)</span>'}</li>`).join('');
+  const N = o.niveles, lvl = L => L.map(x => `<tr><td class="small">${esc(x.de.join(', '))}${x.fuerte ? ' <b>(fuerte)</b>' : ''}</td><td class="r num">${fmtP(x.p)}</td></tr>`).join('');
+  const nv = N ? `<table class="tbl inv"><tr><th>Resistencias</th><th class="r">US$</th></tr>${lvl(N.resistencias) || '<tr><td class="small mut" colspan="2">ninguna cerca</td></tr>'}
+    <tr><th>Soportes</th><th></th></tr>${lvl(N.soportes) || '<tr><td class="small mut" colspan="2">ninguno cerca</td></tr>'}</table>
+    <p class="small mut" style="margin:6px 0 0">Sobre ${esc(N.de)}. ATR ${fmtP(N.atr)} (${pct1(N.atrPct)} del precio) · media de 50 ${fmtP(N.media50)} · media de 200 ${fmtP(N.media200)}.</p>` : '';
+  const m = o.memoria;
+  h += `<details class="plg-in ver-mas" data-plg="ver-mas"${S.plg?.['ver-mas'] ? ' open' : ''}><summary>Cómo se calculó</summary>
+    ${bl ? `<table class="tbl inv ver-bl"><tr><th>Factor</th><th>Dato</th><th class="r">Peso</th><th class="r">Puntos</th></tr>${bl}</table>
+    <p class="small mut" style="margin:6px 0 0">Cada factor suma de −2 a +2; cada bloque va de −100 a +100 y el puntaje combina los bloques con los pesos del horizonte. Hoy: ${ptsTxt(o.puntajeHoy)}; suavizado (10 ruedas): ${ptsTxt(o.puntaje)}. Datos disponibles: ${pct(o.cobertura)}.</p>` : ''}
+    ${G ? `<p class="small" style="margin:12px 0 4px"><b>Compuertas</b></p><ul class="ver-g small">${G}</ul>` : ''}
+    ${nv ? `<p class="small" style="margin:12px 0 4px"><b>Niveles</b></p>${nv}` : ''}
+    <p class="small mut" style="margin:10px 0 0">${m ? `Estado por puntaje: ${esc(MOTOR.ETIQUETA[m.base] || '—')}${m.pend ? `, con ${esc(MOTOR.ETIQUETA[m.pend])} en confirmación (${m.nPend} de ${m.confirmar} cierres)` : ''}. ` : ''}Lo calcula el servidor a las 19 h con los cierres del día${o.fecha ? ' (último cierre: ' + fechaNum(o.fecha) + ')' : ''}. Motor ${esc(o.v || '')}.</p></details></div>`;
+  return h;
+}
+/** Abre el diario con el plan del motor: horizonte, stop, objetivo y cantidad en la moneda del activo, y los niveles del motor para seguir la posición. */
+function anotarConPlan(id) {
+  const o = verDe(id), a = activoDe(id); if (!o || !a) return;
+  const pl = o.plan || {}, loc = nivelLocal(o, a), idx = o.modelo === 'indice', r4 = x => x == null ? '' : nc(red4(x));
+  abrirDiario('', id);
+  const f = S.fi, tz = o.tesis || {};
+  Object.assign(f, { horizonte: o.horizonte, estrategia: 'motor', stop: idx ? '' : r4(loc(pl.stop)), objetivo: idx ? '' : r4(loc(pl.tp1)), cantidad: o.tamano?.cantidad > 0 ? nc(o.tamano.cantidad) : f.cantidad,
+    tesis: `Motor ${o.v}, ${fechaNum(o.fecha)}: ${o.etiqueta} (${ptsTxt(o.puntaje)}).` + (tz.aFavor?.length ? ' A favor: ' + tz.aFavor.join('; ') + '.' : '') + (tz.enContra?.length ? ' En contra: ' + tz.enContra.join('; ') + '.' : ''),
+    motor: { veredicto: o.etiqueta, puntaje: o.puntaje, motorV: o.v, plan: 'motor', nivelesMotor: idx ? '' : JSON.stringify({ entrada: pl.entrada, stop: pl.stop, tp1: pl.tp1, tp2: pl.tp2 || null, calidad: o.calidadHoy ?? null, moneda: 'US$', fecha: o.fecha, cierre: o.precio }) } });
+  f.motorStop = f.stop;
+  fiRender();
+}
+/** Agrega la alerta del motor (cierre diario sobre o debajo de un nivel de la serie del motor). */
+function avisarConMotor(id) {
+  const o = verDe(id), r = o?.regla; if (!r) return;
+  const v = Number(Number(r.valor).toPrecision(6)), L0 = cfg().reglasInv || [];
+  if (L0.some(x => x.activo === id && x.tipo === r.tipo && Math.abs(Number(x.valor) - v) <= 1e-9 * Math.max(1, v))) { toast('Esa alerta ya está'); return; }
+  const L = L0.filter(x => !(x.motor && x.activo === id && x.tipo === r.tipo)), cambia = L.length < L0.length; // la del motor de antes, con otro nivel, se reemplaza
+  const x = { id: 'rg' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), activo: id, tipo: r.tipo, valor: v, activa: true, motor: true, nota: (r.nota + ' (' + MOTOR.CORTO[o.estado] + ', ' + ddmm(o.fecha) + ')').slice(0, 120), creada: hoy() };
+  L.push(x);
+  encolar('saveConfig', ['reglasInv', L], { msg: (cambia ? 'Alerta del motor actualizada: ' : 'Alerta guardada: ') + txtRegla(x) });
+}
+/**
+ * Contexto para el motor (Config.motorCtx): el fondo de emergencia en meses y su meta, y la liquidez que queda arriba de la meta, en US$.
+ * Lo mide la app (con el balance y las metas) y el servidor lo usa para el tamaño. Se escribe si cambió o una vez por día, sin avisar.
+ */
+function motorCtxSync() {
+  try {
+    if (!S.d?.inv || !S.d.cfg) return;
+    const ym = hoy().slice(0, 7), E = (evalMetas(ym, balanceReciente(ym)) || []).find(m => m.tipo === 'emergencia'); if (!E || !(E.esen > 0)) return;
+    const mep = mepEn(hoy()); if (!(mep > 0)) return;
+    const n = { fondoMeses: Math.round(E.actual / E.esen * 10) / 10, fondoMeta: E.nE, liquidezInvertibleUSD: Math.round(Math.max(0, E.actual - E.objetivo) / mep), actualizado: hoy() };
+    const v = cfg().motorCtx, igual = !!v && v.fondoMeses === n.fondoMeses && v.fondoMeta === n.fondoMeta && Math.abs((Number(v.liquidezInvertibleUSD) || 0) - n.liquidezInvertibleUSD) <= Math.max(50, 0.02 * n.liquidezInvertibleUSD);
+    if (igual && v.actualizado && diasEntre(String(v.actualizado).slice(0, 10), hoy()) < 1) return;
+    const k = JSON.stringify(n); if (S.motorCtxEnv === k) return;
+    S.motorCtxEnv = k; S.d.cfg.motorCtx = n;
+    api('saveConfig', 'motorCtx', n).catch(() => { S.motorCtxEnv = ''; });
+  } catch (e) { /* sin metas o sin balance: el motor lo marca como faltante */ }
 }
 
 /* ───────── Balances de empresas de EE. UU. (Etapa 2b, A3): SEC EDGAR y múltiplos con el precio del día ───────── */
 // La SEC rechaza los pedidos desde Apps Script y no deja pedirlos desde el navegador: un proceso semanal de GitHub
 // (tools/sec-balances.js) deja un resumen por empresa en docs/fund/TICKER.json, que la app lee como archivo propio.
 /** Tickers en la SEC para buscar los balances: la acción en EE. UU. (BRK.B → BRK-B) y, si no está, con guion antes de la última letra. */
-function tickersSec(a, id) {
-  const t = String(a?.subyacente || a?.idFuente || id || '').toUpperCase().replace(/\./g, '-');
-  return /^[A-Z]{4,5}$/.test(t) ? [t, t.slice(0, -1) + '-' + t.slice(-1)] : [t];
-}
+const tickersSec = MOTOR.tickersSec;
 async function cargarFund(id) {
   S.fund = S.fund || {};
   if (S.fund[id] || cargarFund.en === id) return;
@@ -3191,32 +3278,6 @@ function precioSub(id, a, D) {
   const L = D?.sub?.serie; if (L?.length) return { p: L[L.length - 1][1], f: L[L.length - 1][0], de: 'sub' };
   const pr = precioEn(id, hoy()); if (pr && Number(a?.ratio) > 0) return { p: pr[1] * Number(a.ratio) / mepEn(pr[0]), f: pr[0], de: 'cedear' };
   return null;
-}
-/** Crecimiento anual compuesto de los últimos n ejercicios (null si falta un extremo o no son positivos). */
-const cagr = (L, n) => { if (!L || L.length < n + 1) return null; const a = L[L.length - 1 - n], b = L[L.length - 1]; return a > 0 && b > 0 ? Math.pow(b / a, 1 / n) - 1 : null; };
-/** Múltiplos y ratios con los últimos doce meses, el último balance y el precio en US$. Miden; no dicen si es caro o barato. */
-function multiplos(F, precio) {
-  const T = F.ttm || {}, B = F.balance || {}, acc = F.acciones?.cantidad, M = {};
-  M.cap = precio > 0 && acc > 0 ? precio * acc : null;
-  // Control: si la capitalización no cierra con las ventas (más de 300 veces o menos de 1/100), las acciones no son de la misma
-  // clase que el precio (Berkshire informa por acción clase A): no se calculan los múltiplos que dependen de ella.
-  if (M.cap && T.ventas > 0 && (M.cap / T.ventas > 300 || M.cap / T.ventas < 0.01)) { M.cap = null; M.capDudosa = true; }
-  // P/E con capitalización / ganancia neta: la ganancia por acción informada no se corrige por splits (NVDA tiene tres bases).
-  M.pe = M.cap && T.neto > 0 ? M.cap / T.neto : !M.capDudosa && !(acc > 0) && T.bpa > 0 && precio > 0 ? precio / T.bpa : null;
-  M.peNeg = T.neto != null ? T.neto <= 0 : T.bpa != null && T.bpa <= 0;
-  M.ps = M.cap && T.ventas > 0 ? M.cap / T.ventas : null;
-  M.pb = M.cap && B.patrimonio > 0 ? M.cap / B.patrimonio : null;
-  M.deudaNeta = B.deuda != null ? B.deuda - (B.caja || 0) - (B.invCP || 0) : null;
-  M.conDA = T.da != null; M.ebitda = T.operativo != null ? T.operativo + (T.da || 0) : null;
-  M.ev = M.cap != null && M.deudaNeta != null ? M.cap + M.deudaNeta : null;
-  M.evEbitda = M.ev != null && M.ebitda > 0 ? M.ev / M.ebitda : null;
-  M.fcf = T.fco != null ? T.fco - (T.capex || 0) : null; M.fcfY = M.fcf != null && M.cap ? M.fcf / M.cap : null;
-  M.divY = M.cap && T.dividendos != null ? T.dividendos / M.cap : null;
-  M.mb = T.ventas > 0 && T.bruta != null ? T.bruta / T.ventas : null; M.mo = T.ventas > 0 && T.operativo != null ? T.operativo / T.ventas : null; M.mn = T.ventas > 0 && T.neto != null ? T.neto / T.ventas : null;
-  M.roe = B.patrimonio > 0 && T.neto != null ? T.neto / B.patrimonio : null;
-  M.dnEbitda = M.deudaNeta != null && M.ebitda > 0 ? M.deudaNeta / M.ebitda : null;
-  M.cVentas = cagr(F.anual?.ventas, 5); M.cNeto = cagr(F.anual?.neto, 5);
-  return M;
 }
 const usdM = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + 'US$ ' + (Math.abs(x) >= 1e9 ? nc((Math.abs(x) / 1e9).toFixed(1)) + ' mil M' : NF.format(Math.round(Math.abs(x) / 1e6)) + ' M');
 const veces = x => x == null || !isFinite(x) ? '—' : nc(x.toFixed(1)) + ' ×';
@@ -3369,7 +3430,8 @@ const FB_VER = '13.4.0';
 const AVISOS_PUSH = [['alertas', 'Alertas de tus reglas', 'Cuando una regla empieza a cumplirse. Se revisan a las 19 h, con los precios del cierre.'], ['bonos', 'Pagos de bonos de la cartera', 'Hasta 5 días antes de cada pago de renta o amortización.'],
   ['diario', 'Revisión de una posición del diario', 'El día que pusiste para revisarla, a las 19 h.'], ['cierre', 'Mes sin cerrar', 'Los días 5, 10 y 15, si el mes anterior sigue abierto.'], ['quincena', 'Revisión de mitad de mes', 'Cuando el otro celular la genera.'],
   ['fijos', 'Fijos sin confirmar', 'Dos días después de su fecha, si todavía no están en el mes.'], ['tarjetas', 'Resúmenes de tus tarjetas', 'Tres días antes del vencimiento y el mismo día; también cuando el resumen siguiente ya debería haber llegado y no se cargó.'],
-  ['vencimientos', 'Vencimientos', 'Los que cargan en Ajustes (expensas, patente, seguros): unos días antes y el mismo día, salvo que ya estén pagados.']];
+  ['vencimientos', 'Vencimientos', 'Los que cargan en Ajustes (expensas, patente, seguros): unos días antes y el mismo día, salvo que ya estén pagados.'],
+  ['veredictos', 'Cambios de veredicto', 'Cuando el motor cambia el veredicto de un activo de la cartera o de la lista (a las 19 h, con los cierres). Las salidas de una zona de entrada no avisan.']];
 /** Avisos que existían cuando el celular activó las notificaciones (los de la versión 1.23.0, si no lo guardó). */
 const AVISOS_N1 = ['alertas', 'bonos', 'diario', 'cierre', 'quincena'];
 /** Los tipos de aviso nuevos quedan elegidos en los celulares que ya tenían notificaciones (se pueden apagar en Ajustes). null si no hay nuevos. */
@@ -3634,6 +3696,10 @@ const ACT = {
   'an-lista': () => { S.an.id = ''; vAnalisis(); },
   'an-op': b => { const k = b.dataset.k; S.an[k] = ['bb', 'ichi', 'sar', 'st', 'vwap', 'perfil', 'fib', 'piv'].includes(k) ? !!b.dataset.v : b.dataset.v; if (k === 'tf' && !RANGOS_TF[S.an.tf]?.includes(S.an.rango)) S.an.rango = RANGO_DEF[S.an.tf]; vAnalisis(); },
   'an-seg': b => abrirSeg(b.dataset.id),
+  'ver-diario': b => anotarConPlan(b.dataset.id),
+  'ver-avisar': b => avisarConMotor(b.dataset.id),
+  'ver-calc': b => { if (S.verProv) delete S.verProv[b.dataset.id]; vAnalisis(); },
+  'ver-actuar': () => { S.an = Object.assign(S.an || { id: '', rango: '1A', panel: 'rsi', vista: 'sub', bb: false, tf: 'D', tipo: 'velas', media: 'sma' }, { tab: 'activos', fil: 'actuar' }); if (!esPC()) S.an.id = ''; S.view = 'analisis'; render(); scrollTo(0, 0); },
   'bono-ed': b => abrirBono(b.dataset.id),
   'rg-ed': b => abrirRegla(b.dataset.id, b.dataset.a),
   'fund-reintentar': b => { if (S.fund) delete S.fund[b.dataset.id]; vAnalisis(); },
@@ -3993,5 +4059,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
 }

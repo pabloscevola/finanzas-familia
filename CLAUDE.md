@@ -36,7 +36,7 @@ privado/         NO está en git (.gitignore). Servidor, datos y notas personale
 
 - La decisión de inversión es de la familia. Ni en las respuestas de Claude Code ni en la app (textos, prompts de Claude) van aclaraciones como "no es asesoramiento", "consultá a un profesional", "asesor matriculado" o "depende de tu perfil".
 - Cada activo va a tener un veredicto: COMPRAR / ACUMULAR, MANTENER, ESPERAR CONFIRMACIÓN o VENDER / REDUCIR (lo que no está en la cartera y da mal: EVITAR, "no entrar"). Lleva puntaje por bloque, tesis (a favor y en contra), niveles (entrada, objetivo, invalidación, R/B), tamaño por riesgo y lo que lo cambiaría.
-- El veredicto lo da un motor de reglas determinístico, `docs/motor.js` (en construcción; diseño en privado/analisis/MOTOR-propuesta-fable.md, decisiones y parámetros en privado/NOTAS.md, "Motor de veredictos"). Es la única fuente: la app, el servidor, Claude en la app y Claude Code usan el mismo código y la misma configuración (`Config.motor`, con versión). Lo calcula y guarda el servidor una vez por día, con cierres; los celulares muestran lo guardado.
+- El veredicto lo da un motor de reglas determinístico, `docs/motor.js` (diseño en privado/analisis/MOTOR-propuesta-fable.md, decisiones y parámetros en privado/NOTAS.md, "Motor de veredictos"). Es la única fuente: la app, el servidor, Claude en la app y Claude Code usan el mismo código y la misma configuración (`Config.motor`, con versión). Lo calcula y guarda el servidor una vez por día, con cierres; los celulares muestran lo guardado.
 - Claude explica y argumenta el veredicto, y suma noticias y riesgos. No lo reemplaza: si ve otra cosa, lo dice como discrepancia ("el motor dice X; yo veo Y por Z") y propone el cambio de regla.
 - Si faltan datos, el veredicto es ESPERAR CONFIRMACIÓN, con la lista de lo que falta.
 - Cambiar una regla, un corte o un peso sube la versión del motor y pasa por el backtest antes de publicarse.
@@ -108,7 +108,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
 
 ## Próximas etapas
 
-- **Motor de veredictos** (ver Postura): F0 hecha (app 1.36.0: sin aclaraciones, prompts con postura, acciones argentinas en US$, cripto sin la vela abierta, P/E con ganancia neta y umbrales en nucleo.js). Sigue F1: `docs/motor.js`, pestañas Veredictos y VeredictosHist, evaluación a las 19 h con aviso de cambios y la tarjeta en Análisis e Inversiones. Después: SEC versión 3 (fecha de presentación, trimestres, sector, 20-F), backtest por fecha y bonos, letras, ON y FCI.
+- **Motor de veredictos** (ver Postura): F0 hecha (app 1.36.0). F1 hecha (app 1.37.0, motor 1.0.0): `docs/motor.js` compartido (empresa, financiera, índice, cripto, acción argentina y stablecoins), evaluación diaria con `cotizacionDiaria` sobre la cartera y el seguimiento (pestañas Veredictos y VeredictosHist, aviso "veredictos"), tarjeta primera en el detalle de Análisis, columna en la lista y en Inversiones, "Anotar en el diario con este plan" y "Avisarme" (reglas `cierre_bajo` y `cierre_sobre`), y `tools/motor-cli.js` para Claude Code. Después: SEC versión 3 (fecha de presentación, trimestres, sector, 20-F), backtest por fecha y bonos, letras, ON y FCI.
 
 - **Etapa 2 (enero):**
   - inversiones por cuenta y por operación: compra, venta, dividendo, renta y comisión;

@@ -538,3 +538,26 @@ body.oculto main input[inputmode=decimal]:not(:focus){color:transparent;text-sha
 .vc-2 label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mut);min-width:0}
 .vc-2 input,.vc-2 select{min-height:36px;font-size:14px;padding:4px 8px}
 @media(min-width:980px){.vc-2{grid-template-columns:1.2fr 1fr .8fr .9fr 1.2fr}}
+
+/* Motor de veredictos: la etiqueta (índigo para comprar, índigo suave para mantener, gris para esperar y gris oscuro para salir) y la tarjeta */
+.ver{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.02em;padding:2px 7px;border-radius:6px;white-space:nowrap;vertical-align:1px;border:1px solid transparent}
+.ver.c{background:var(--acc);color:var(--acc-ink)}
+.ver.m{background:var(--acc-soft);color:var(--acc);border-color:color-mix(in srgb,var(--acc) 30%,transparent)}
+.ver.e{background:var(--soft);color:var(--mut);border-color:var(--line)}
+.ver.v{background:var(--ink2);color:var(--surface)}
+.ver-card .ver{font-size:13px;padding:4px 10px}
+.ver-hd{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ver-q{flex:1}
+.ver-p{font-size:22px;font-weight:600;letter-spacing:-.01em}.ver-p small{font-size:12px;font-weight:500;color:var(--mut)}
+.ver-acc{margin:12px 0 4px;font-size:15px;font-weight:500;line-height:1.45}
+.ver-plan{margin-top:8px}
+.ver-tz{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.ver-tz ul,.ver-ri ul{margin:4px 0 0;padding-left:18px;font-size:13px;line-height:1.55}
+.ver-ri{margin-top:10px}
+.ver-mas{margin-top:12px}
+.ver-g{list-style:none;margin:0;padding:0;line-height:1.7}.ver-g span{display:inline-block;width:16px;color:var(--acc);font-weight:600}.ver-g li.no span{color:var(--ink2)}.ver-g li.no{color:var(--ink)}
+.ver-bl td:nth-child(2){max-width:320px}
+.verres{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px}.verres span{color:var(--ink2);font-size:14px}.verres .lnk{margin-left:auto}
+.ver-card+.grid2,.ver-card+.dtabs{margin-top:16px}
+@media(max-width:560px){.ver-tz{grid-template-columns:1fr}}
+.ver.viejo{opacity:.55}

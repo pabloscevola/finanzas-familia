@@ -12,7 +12,8 @@ La decisión es de la familia y la salida siempre toma postura: COMPRAR / ACUMUL
 - Reglas, cortes y pesos: `docs/motor.js` (`MOTOR.PARAM`) y lo que pisa `Config.motor` (riesgo por operación, calor, costos, horizonte). Esta skill describe el método; los números viven en el código. No recalcules un veredicto con otros umbrales "a ojo".
 - Indicadores: `indicadores()` y las demás funciones de `docs/nucleo.js` (fórmulas de TradingView).
 - Diseño completo y razones: `privado/analisis/MOTOR-propuesta-fable.md`. Decisiones y parámetros de la familia: `privado/NOTAS.md`, sección "Motor de veredictos".
-- **Estado:** el motor se construye en la fase F1. Mientras no exista `docs/motor.js`, aplicá el método de abajo con los cortes del diseño y decí que es una evaluación con el método, no la salida del motor.
+- **Estado:** el motor está hecho (F1, motor 1.0.0): empresa, financiera, índice, cripto, acción argentina y stablecoins. Bonos, letras, ON y FCI todavía no tienen modelo: para esos, aplicá el método de abajo y decí que es una evaluación con el método, no la salida del motor.
+- **Lo que guarda el servidor:** pestaña `Veredictos` (el último de cada activo, con la salida completa en JSON) y `VeredictosHist` (uno por activo y día). Es la referencia para auditar: lo que vio la familia ese día.
 
 ## Pasos
 
@@ -22,7 +23,8 @@ La decisión es de la familia y la salida siempre toma postura: COMPRAR / ACUMUL
    - acción argentina: data912 en pesos dividido por el CCL de cada día (ArgentinaDatos `contadoconliqui`), o el ADR en US$; nunca en pesos nominales;
    - cripto: Coinbase, sin la vela del día UTC (cierra a las 21 h de Argentina);
    - bonos: `BONOS_SOB` o `Config.bonos` con `metricasBono`; letras: ArgentinaDatos `/v1/finanzas/letras`.
-   Con el motor hecho: correr su herramienta de línea de comandos (se documenta acá en F1) en lugar de armar los datos a mano.
+   Con el motor: correr `node tools/motor-cli.js TICKER [--clase cedear|accion|cripto] [--horizonte corto|mediano|largo] [--json]` en lugar de armar los datos a mano. Usa el mismo `docs/motor.js` y los mismos datos públicos (Yahoo, data912, ArgentinaDatos, Coinbase, CoinMetrics, alternative.me, Nasdaq y `docs/fund/`). No tiene la cartera: el tamaño y las compuertas de concentración, fondo y riesgo abierto los calcula el servidor; si la pregunta es sobre la cartera, partí del veredicto guardado.
+   Para auditar una regla: `node privado/herramientas/casos-motor.js` (casos fijos; `--grabar` después de un cambio aprobado, que sube `MOTOR.VERSION`).
 3. Contrastar los datos de entrada antes de opinar: último cierre contra una segunda fuente (Yahoo `.BA` para BYMA) dentro de ±2%; cripto contra CoinGecko ±0,5%; ventas, ganancia neta y deuda contra otra fuente ±5%. Si no pasa, decilo: el veredicto queda en duda hasta resolver el dato.
 4. Calcular bloques, compuertas, niveles y tamaño (método de abajo) y verificar a mano los 3 factores que más pesan y los niveles contra las velas.
 5. Escribir la salida con el formato fijo.
