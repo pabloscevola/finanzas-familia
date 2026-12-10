@@ -7,7 +7,7 @@ const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, nu
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe } = NUCLEO;
-const VERSION = '1.37.0';
+const VERSION = '1.37.1';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -84,7 +84,7 @@ async function api(accion, ...args) {
   if (window.FF_MOCK) return window.FF_MOCK(accion, args);
   if (!S.conf?.url) throw new Error('Falta conectar la app');
   setSync('busy');
-  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), /^ia/.test(accion) ? 180000 : 60000);
+  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), /^ia|^evaluarActivo$/.test(accion) ? 180000 : 60000); // el veredicto provisorio trae series y referencias: puede pasar del minuto
   try {
     let r, j;
     try {
