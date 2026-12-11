@@ -7,7 +7,7 @@ const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, nu
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe } = NUCLEO;
-const VERSION = '1.37.4';
+const VERSION = '1.37.5';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2387,7 +2387,7 @@ function vAnalisis() {
 /** Último precio y variación del día y de 30 días: con el historial si ya se trajo y, si no, con la pestaña Precios (19 h). */
 function varPrecio(id) {
   // En un cedear lo que se analiza es la acción en EE. UU. (en US$); el precio del cedear va aparte (precioEn).
-  const D = S.series?.[id], a = activoDe(id), sub = a?.clase === 'cedear' && D?.sub?.serie?.length > 30;
+  const D = S.series?.[id], a = activoDe(id), sub = a?.clase === 'cedear' && subUsable(D);
   const P = sub ? D.sub.serie.map(x => [x[0], x[1]]) : D?.serie?.length ? D.serie.map(x => [x[0], x[4]]) : [];
   const ult = P.length ? P[P.length - 1][0] : '';
   if (!sub) for (const x of INV().precios?.[id] || []) if (x[0] > ult && Number(x[1]) > 0) P.push([x[0], Number(x[1])]);
@@ -2397,6 +2397,8 @@ function varPrecio(id) {
   const m = i30 >= 0 && i30 < u && diasEntre(P[i30][0], f30) <= 7 ? c / P[i30][1] - 1 : null;
   return { f, c, d, m, mon: sub || a?.moneda === 'USD' ? 'USD' : 'ARS', sub: sub ? D.sub.ticker || id : '' };
 }
+/** La serie en EE. UU. de un cedear sirve si es larga o si es la única (un cedear recién listado, sin historial en BYMA). */
+const subUsable = D => { const n = D?.sub?.serie?.length || 0; return n > 30 || (n >= 2 && n >= (D.serie || []).length); };
 /** Nombre de la clase en Análisis: un cedear es la acción de EE. UU. que representa. */
 const claseAn = a => a.clase === 'cedear' ? 'Original en EE. UU. (US$) · cedear en BYMA' : NOM_CLASE[a.clase] || a.clase;
 /** Debajo del precio de un cedear (que ya es el de la acción en US$): el del cedear en pesos. */
@@ -2462,7 +2464,7 @@ function analisisDetalle(el, A) {
   if (!D) { cargarSerie(A.id); el.innerHTML = h + VC + '<div class="card"><p class="mut"><span class="spin"></span> Buscando el historial…</p></div>'; return; }
   if (!D.error && (D.anios || 4) < 10) cargarSerie(A.id, 10);
   const tf = UNIDADES[A.tf] ? A.tf : (A.tf = 'D'), UN = UNIDADES[tf];
-  const sv = A.vista !== 'sub' ? null : a.clase === 'cedear' ? velasSub(D) : a.clase === 'accion' ? D.usd || null : null, usaSub = !!sv && sv.length > 30;
+  const sv = A.vista !== 'sub' ? null : a.clase === 'cedear' ? (subUsable(D) ? velasSub(D) : null) : a.clase === 'accion' ? D.usd || null : null, usaSub = !!sv && (a.clase === 'cedear' || sv.length > 30);
   const base = usaSub ? sv : D.serie || [], serie = tf === 'D' ? base : agruparVelas(base, tf);
   const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
   const esBono = ['bono', 'on', 'letra'].includes(a.clase) || !!familiaSob(A.id);
@@ -4097,5 +4099,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, claseAn, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
 }
