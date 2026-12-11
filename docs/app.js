@@ -7,7 +7,7 @@ const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, nu
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe } = NUCLEO;
-const VERSION = '1.37.3';
+const VERSION = '1.37.4';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2364,7 +2364,8 @@ function vAnalisis() {
   const el = $('#v-analisis');
   if (!S.d.inv) { el.innerHTML = '<div class="card"><h2>Análisis</h2><p class="mut" style="margin-top:8px">Falta actualizar el servidor.</p></div>'; return; }
   const A = S.an || (S.an = { id: '', rango: '1A', panel: 'rsi', vista: 'sub', bb: false, tab: 'activos', tf: 'D', tipo: 'velas', media: 'sma' });
-  pedirSeries(idsSeries()); motorCtxSync();
+  // Los cedears de la lista traen su historial para mostrar la acción en EE. UU. en US$ (precio y variaciones).
+  pedirSeries(idsSeries().concat(listaAnalisis().filter(x => x.a.clase === 'cedear').map(x => x.id))); motorCtxSync();
   if (A.id && !esPC()) { analisisDetalle(el, A); return; }
   const tabs = `<div class="chips" style="margin-bottom:12px">${[['activos', 'Activos'], ['alertas', 'Alertas'], ['diario', 'Diario']].map(([k, n]) => `<button class="chip ${(A.tab || 'activos') === k ? 'on' : ''}" data-act="an-op" data-k="tab" data-v="${k}">${n}</button>`).join('')}</div>`;
   if (A.tab === 'alertas') { el.innerHTML = tabs + alertasRegHtml(); return; }
@@ -2373,9 +2374,9 @@ function vAnalisis() {
   if (esPC()) { analisisPC(el, A, tabs, L); return; }
   el.innerHTML = tabs + `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
     <p class="small mut" style="margin-top:0">Los activos de la cartera y los que sumes para mirar. Tocá uno para ver el gráfico y los indicadores.</p>
-    ${L.map(x => { const p = precioEn(x.id, f); return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> ${verDe(x.id) ? verChip(verDe(x.id)) + ' ' : ''}<span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
-      <span class="v num">${p ? precioTxt(p[1], x.a.moneda) : '—'}</span></div>
-      <p class="small mut" style="margin:-4px 0 10px">${esc(NOM_CLASE[x.a.clase] || x.a.clase)}${x.tiene ? ' · en cartera' : ''}${x.seg?.horizonte ? ' · ' + esc((HORIZONTES.find(h => h[0] === x.seg.horizonte) || ['', ''])[1].toLowerCase()) : ''}${x.seg?.motivo ? ' · ' + esc(x.seg.motivo) : ''}${p ? ' · precio del ' + ddmm(p[0]) : ''}${hit.has(x.id) ? ' · <b style="color:var(--acc)">alerta</b>' : ''}</p>`; }).join('') || '<p class="small mut">Todavía no hay activos en la cartera ni en seguimiento.</p>'}
+    ${L.map(x => { const v = varPrecio(x.id), p = v ? [v.f, v.c] : null; return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> ${verDe(x.id) ? verChip(verDe(x.id)) + ' ' : ''}<span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
+      <span class="v num">${p ? precioTxt(p[1], v.mon) : '—'}${cedearAbajo(x, v)}</span></div>
+      <p class="small mut" style="margin:-4px 0 10px">${esc(claseAn(x.a))}${x.tiene ? ' · en cartera' : ''}${x.seg?.horizonte ? ' · ' + esc((HORIZONTES.find(h => h[0] === x.seg.horizonte) || ['', ''])[1].toLowerCase()) : ''}${x.seg?.motivo ? ' · ' + esc(x.seg.motivo) : ''}${p ? ' · precio del ' + ddmm(p[0]) : ''}${hit.has(x.id) ? ' · <b style="color:var(--acc)">alerta</b>' : ''}</p>`; }).join('') || '<p class="small mut">Todavía no hay activos en la cartera ni en seguimiento.</p>'}
     <button class="btn sec full" data-act="an-seg" data-id="">Sumar un activo para mirar</button></div></div>
     <div><div class="card"><h2>Qué muestra</h2><p class="small mut" style="margin-top:0">
     <b>Gráfico:</b> velas diarias, semanales o mensuales (hasta 10 años) con medias simples o exponenciales y volumen. Se pueden superponer bandas de Bollinger, Ichimoku, SAR parabólico, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci y puntos pivote; abajo, RSI, MACD, estocástico, CCI, Williams %R, ADX, ATR u OBV.<br>
@@ -2385,15 +2386,21 @@ function vAnalisis() {
 /* ───────── Análisis en la computadora: los activos en una tabla con filtros (Stripe) y el detalle del elegido al costado (Linear) ───────── */
 /** Último precio y variación del día y de 30 días: con el historial si ya se trajo y, si no, con la pestaña Precios (19 h). */
 function varPrecio(id) {
-  const D = S.series?.[id], P = D?.serie?.length ? D.serie.map(x => [x[0], x[4]]) : [];
+  // En un cedear lo que se analiza es la acción en EE. UU. (en US$); el precio del cedear va aparte (precioEn).
+  const D = S.series?.[id], a = activoDe(id), sub = a?.clase === 'cedear' && D?.sub?.serie?.length > 30;
+  const P = sub ? D.sub.serie.map(x => [x[0], x[1]]) : D?.serie?.length ? D.serie.map(x => [x[0], x[4]]) : [];
   const ult = P.length ? P[P.length - 1][0] : '';
-  for (const x of INV().precios?.[id] || []) if (x[0] > ult && Number(x[1]) > 0) P.push([x[0], Number(x[1])]);
+  if (!sub) for (const x of INV().precios?.[id] || []) if (x[0] > ult && Number(x[1]) > 0) P.push([x[0], Number(x[1])]);
   if (!P.length) return null;
   const u = P.length - 1, [f, c] = P[u], f30 = restarDias(f, 30), i30 = idxHasta(P.map(x => x[0]), f30);
   const d = u > 0 && diasEntre(P[u - 1][0], f) <= 5 ? c / P[u - 1][1] - 1 : null;
   const m = i30 >= 0 && i30 < u && diasEntre(P[i30][0], f30) <= 7 ? c / P[i30][1] - 1 : null;
-  return { f, c, d, m };
+  return { f, c, d, m, mon: sub || a?.moneda === 'USD' ? 'USD' : 'ARS', sub: sub ? D.sub.ticker || id : '' };
 }
+/** Nombre de la clase en Análisis: un cedear es la acción de EE. UU. que representa. */
+const claseAn = a => a.clase === 'cedear' ? 'Original en EE. UU. (US$) · cedear en BYMA' : NOM_CLASE[a.clase] || a.clase;
+/** Debajo del precio de un cedear (que ya es el de la acción en US$): el del cedear en pesos. */
+const cedearAbajo = (x, v) => { if (!v?.sub) return ''; const p = precioEn(x.id, hoy()); return p ? `<div class="small mut">cedear ${precioTxt(p[1], x.a.moneda)}</div>` : ''; };
 /** Lo que está superpuesto en el gráfico, para el resumen del plegable. */
 function supActivos(A, R, X, med) {
   const L = [med === 'ema' ? 'medias exponenciales' : med === 'no' ? 'sin medias' : 'medias simples'];
@@ -2418,20 +2425,20 @@ function analisisPC(el, A, tabs, L) {
   if (!vis.some(x => x.id === A.id)) A.id = vis[0]?.id || '';
   S.anVis = vis.map(x => x.id);
   const filas = vis.map(x => {
-    const v = varPrecio(x.id), mon = x.a.moneda === 'USD' ? 'USD' : 'ARS', viejo = v && diasEntre(v.f, hoy()) > 4;
+    const v = varPrecio(x.id), mon = v?.mon || (x.a.moneda === 'USD' ? 'USD' : 'ARS'), viejo = v && diasEntre(v.f, hoy()) > 4;
     const al = nR[x.id] ? `<span class="al-n${nSi[x.id] ? ' on' : ''}" title="${nR[x.id]} alerta${nR[x.id] > 1 ? 's' : ''} activa${nR[x.id] > 1 ? 's' : ''}${nSi[x.id] ? ', ' + nSi[x.id] + ' se cumple' + (nSi[x.id] > 1 ? 'n' : '') : ''}">${nR[x.id]}</span>` : '<span class="mut">—</span>';
     return `<tr class="${x.id === A.id ? 'sel' : ''}" data-act="an-ver" data-id="${esc(x.id)}"><td class="det"><b>${esc(x.id)}</b><div class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</div></td>
-      <td>${verChip(verDe(x.id))}</td><td class="r num">${v ? precioTxt(v.c, mon) : '—'}${viejo ? `<div class="small mut">al ${ddmm(v.f)}</div>` : ''}</td>
+      <td>${verChip(verDe(x.id))}</td><td class="r num">${v ? precioTxt(v.c, mon) : '—'}${viejo ? `<div class="small mut">al ${ddmm(v.f)}</div>` : cedearAbajo(x, v)}</td>
       <td class="r num ${clSigno(v?.d)}">${v ? pct1(v.d) : '—'}</td><td class="r num ${clSigno(v?.m)}">${v ? pct1(v.m) : '—'}</td><td class="r">${al}</td></tr>`;
   }).join('');
   const cnt = k => L.filter(ok[k]).length;
   el.innerHTML = tabs.replace('<div class="chips"', '<div class="chips an-tabs"') + `<div class="an-pc"><div class="an-l"><div class="card tabla">
     <div class="an-hd"><div class="chips">${FIL_AN.map(([k, n]) => `<button class="chip ${fil === k ? 'on' : ''}" data-act="an-op" data-k="fil" data-v="${k}">${n} <span class="mut">${cnt(k)}</span></button>`).join('')}</div></div>
-    ${vis.length ? `<table class="tbl movt ant"><thead><tr><th>Activo</th><th title="Veredicto del motor (19 h, con los cierres)">Veredicto</th><th class="r">Precio</th><th class="r">Día</th><th class="r" title="Contra el precio de hace 30 días">30 días</th><th class="r" title="Alertas activas; en color, las que se cumplen">Alertas</th></tr></thead><tbody>${filas}</tbody></table>`
+    ${vis.length ? `<table class="tbl movt ant"><thead><tr><th>Activo</th><th title="Veredicto del motor (19 h, con los cierres)">Veredicto</th><th class="r" title="Los cedears, la acción en EE. UU. en US$ (abajo, el cedear en pesos)">Precio</th><th class="r">Día</th><th class="r" title="Contra el precio de hace 30 días">30 días</th><th class="r" title="Alertas activas; en color, las que se cumplen">Alertas</th></tr></thead><tbody>${filas}</tbody></table>`
       : `<div class="empty">${L.length ? 'Ningún activo con este filtro.' : 'Todavía no hay activos en la cartera ni en seguimiento.'}</div>`}
     <div class="an-pie"><button class="btn sec" data-act="an-seg" data-id="">Sumar un activo para mirar</button><span class="small mut">↑ ↓ para recorrer</span></div>
     <details class="plg-in an-info" data-plg="an-info"${S.plg?.['an-info'] ? ' open' : ''}><summary>Qué muestra y de dónde salen los datos</summary><p class="small mut">
-    Los activos de la cartera (sin efectivo ni stablecoins) y los que sumes para mirar. Precio y variaciones en la moneda en que cotiza, con el último historial o la pestaña Precios (19 h).<br>
+    Los activos de la cartera (sin efectivo ni stablecoins) y los que sumes para mirar. Precio y variaciones en la moneda en que cotiza, con el último historial o la pestaña Precios (19 h); los cedears, con la acción en EE. UU. en US$ y el cedear en pesos abajo.<br>
     <b>Gráfico:</b> velas diarias, semanales o mensuales (hasta 10 años) con medias, volumen y, a un clic, Bollinger, Ichimoku, SAR, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci, pivotes y un panel de indicador abajo.<br>
     <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares, y la brecha contra el MEP.<br>
     <b>Fuentes:</b> data912 (BYMA), Yahoo Finance, Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.</p></details>
@@ -2450,7 +2457,7 @@ async function cargarSerie(id, anios = 4) {
 }
 function analisisDetalle(el, A) {
   const a = activoDe(A.id) || { id: A.id, nombre: A.id, clase: 'otro', moneda: 'USD' }, seg = (INV().seguimiento || []).find(s => s.activo === A.id), D = S.series?.[A.id];
-  let h = `<div class="row" style="margin-bottom:12px;align-items:center"><button class="btn sec cel" data-act="an-lista">← Lista</button><div style="flex:1"><b style="font-size:18px">${esc(A.id)}</b> <span class="mut">${esc(a.nombre && a.nombre !== a.id ? a.nombre : '')} · ${esc(NOM_CLASE[a.clase] || a.clase)}</span></div></div>`;
+  let h = `<div class="row" style="margin-bottom:12px;align-items:center"><button class="btn sec cel" data-act="an-lista">← Lista</button><div style="flex:1"><b style="font-size:18px">${esc(A.id)}</b> <span class="mut">${esc(a.nombre && a.nombre !== a.id ? a.nombre + ' · ' : '')}${esc(claseAn(a))}</span></div></div>`;
   const VC = veredictoCard(A.id, a);
   if (!D) { cargarSerie(A.id); el.innerHTML = h + VC + '<div class="card"><p class="mut"><span class="spin"></span> Buscando el historial…</p></div>'; return; }
   if (!D.error && (D.anios || 4) < 10) cargarSerie(A.id, 10);
@@ -4090,5 +4097,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, claseAn, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
 }
