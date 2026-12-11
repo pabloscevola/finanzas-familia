@@ -7,7 +7,7 @@ const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, nu
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe } = NUCLEO;
-const VERSION = '1.37.2';
+const VERSION = '1.37.3';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1582,7 +1582,7 @@ async function cargarCedears() {
   try { const r = await fetch('fund/cedears.json', { cache: 'no-cache' }); const J = r.ok ? await r.json() : null; if (J && J.lista && typeof J.lista === 'object') S.cedears = J; } catch (e) { /* sin conexión: sin lista */ }
   cargarCedears.en = false;
   if (!S.cedears) S.cedears = { lista: {}, estimados: { lista: {} }, error: true };
-  else if (S.view === 'inversiones' && !S.fi) render();
+  else if ((S.view === 'inversiones' || S.view === 'analisis') && !S.fi) render();
   return S.cedears;
 }
 /** Ratio de un cedear según la lista: {r, oficial, o (ticker en EE. UU.), n (nombre), imp (el implícito, si es estimado)} o null. AAPLD y AAPLC son AAPL. */
@@ -2460,6 +2460,7 @@ function analisisDetalle(el, A) {
   const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
   const esBono = ['bono', 'on', 'letra'].includes(a.clase) || !!familiaSob(A.id);
   if (serie.length < 2) {
+    if (a.clase === 'cedear' && !S.cedears) cargarCedears();
     const P = a.clase === 'cedear' ? cedearesParecidos(A.id) : [], usado = INV().ops.some(o => o.activo === A.id) || INV().saldos.some(x => x.activo === A.id);
     const mal = P.length ? `<p class="small" style="margin:10px 0 0">${esc(A.id)} no está en la lista de cedears. ¿Es ${parecidosTxt(P)}?</p>${seg && !usado ? `<div class="row" style="margin-top:10px">${P.map(x => `<button class="btn sec" data-act="an-cambiar" data-id="${esc(A.id)}" data-a="${esc(x.t)}">Cambiar por ${esc(x.t)}</button>`).join('')}</div>` : ''}` : '';
     el.innerHTML = h + VC + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p>${mal}</div>${esBono ? bonoCard(A.id, a) : ''}${a.clase === 'cedear' ? fundCard(A.id, a, D) : ''}</div><div>${fichaCard(A.id)}${alertasActivoHtml(A.id)}${segHtml(A.id, seg)}</div></div>`; return;
