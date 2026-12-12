@@ -35,7 +35,7 @@ privado/         NO está en git (.gitignore). Servidor, datos y notas personale
 ## Postura: veredictos, sin aclaraciones
 
 - La decisión de inversión es de la familia. Ni en las respuestas de Claude Code ni en la app (textos, prompts de Claude) van aclaraciones como "no es asesoramiento", "consultá a un profesional", "asesor matriculado" o "depende de tu perfil".
-- Cada activo va a tener un veredicto: COMPRAR / ACUMULAR, MANTENER, ESPERAR CONFIRMACIÓN o VENDER / REDUCIR (lo que no está en la cartera y da mal: EVITAR, "no entrar"). Lleva puntaje por bloque, tesis (a favor y en contra), niveles (entrada, objetivo, invalidación, R/B), tamaño por riesgo y lo que lo cambiaría.
+- Cada activo tiene un veredicto en cada plazo (corto, mediano y largo), para que la familia elija en cuál entrar o si no entra: COMPRAR / ACUMULAR, MANTENER, ESPERAR CONFIRMACIÓN o VENDER / REDUCIR (lo que no está en la cartera y da mal: EVITAR, "no entrar"). Cada plazo lleva puntaje por bloque, tesis (a favor y en contra), niveles (entrada, objetivo, invalidación, R/B), tamaño por riesgo y lo que lo cambiaría. La lista de seguimiento no tiene plazo; la posición del diario sí (el plazo del plan con que se entró).
 - El veredicto lo da un motor de reglas determinístico, `docs/motor.js` (diseño en privado/analisis/MOTOR-propuesta-fable.md, decisiones y parámetros en privado/NOTAS.md, "Motor de veredictos"). Es la única fuente: la app, el servidor, Claude en la app y Claude Code usan el mismo código y la misma configuración (`Config.motor`, con versión). Lo calcula y guarda el servidor una vez por día, con cierres; los celulares muestran lo guardado.
 - Claude explica y argumenta el veredicto, y suma noticias y riesgos. No lo reemplaza: si ve otra cosa, lo dice como discrepancia ("el motor dice X; yo veo Y por Z") y propone el cambio de regla.
 - Si faltan datos, el veredicto es ESPERAR CONFIRMACIÓN, con la lista de lo que falta.
@@ -68,7 +68,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - alertas de concentración y liquidez con umbrales editables (por defecto `UMBRALES_DEF` de nucleo.js, los mismos en los dos lados) y diagnóstico con Claude (`iaDiagnosticoInv`), que dice qué haría con la cartera;
   - las cuentas conectadas reemplazan su renglón del balance y suman "Resultado de inversiones" al control cruzado.
 - **Análisis (Etapa 2b, fases A1 y A2):**
-  - lista de seguimiento (pestaña Seguimiento) más los activos de la cartera;
+  - lista de seguimiento (pestaña Seguimiento, sin plazo: el motor evalúa los tres) más los activos de la cartera;
   - historial de 10 años con `serieActivo(id, anios)`: data912 (BYMA), Yahoo para la acción en EE. UU. (data912 de respaldo, solo cierre) y Coinbase, con CoinGecko de respaldo; la caché va en pedazos;
   - las acciones argentinas también vienen en US$ al CCL de cada día (`usd`, con el CCL de ArgentinaDatos) y los indicadores y las alertas usan esa serie (`serieIndicDe`); en cripto no entra la vela del día, que cierra a las 21 h;
   - velas o línea en diario, semanal y mensual (las semanales y mensuales se arman en la app);
@@ -93,7 +93,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - `iaFichaActivo(id, datos)`: Claude resume lo que calcula la app (técnica, balances, bono, posición) y busca noticias en la web, con las fuentes citadas;
   - usa la búsqueda básica (`web_search_20250305`), porque la de filtrado dinámico devuelve el texto sin citas;
   - la última ficha de cada activo queda en la pestaña Fichas;
-  - empieza con la postura (la del motor, cuando venga en los datos) y suma niveles y qué la cambiaría.
+  - empieza con la postura, una línea por plazo (la del motor, que la app manda en los datos), y suma niveles y qué la cambiaría.
 - **Notificaciones (fases N1 y N2):**
   - con Firebase Cloud Messaging: la app registra el celular (`savePush`, pestaña Dispositivos) y cada uno elige sus avisos en Ajustes;
   - el servidor manda con la API HTTP v1 (`enviarPush_`, permiso `firebase.messaging`) y el service worker muestra el aviso;
@@ -108,7 +108,7 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
 
 ## Próximas etapas
 
-- **Motor de veredictos** (ver Postura): F0 hecha (app 1.36.0). F1 hecha (app 1.37.0, motor 1.0.0): `docs/motor.js` compartido (empresa, financiera, índice, cripto, acción argentina y stablecoins), evaluación diaria sobre la cartera y el seguimiento en su propia ejecución (`correrMotor`, que `cotizacionDiaria` programa un minuto después; la última corrida, con tiempos por paso, fallas o error, queda en `Config.motorCorrida`); las fechas de resultados las deja en `docs/fund/resultados.json` otro proceso de GitHub Actions (`.github/workflows/resultados.yml` con `tools/resultados-nasdaq.js`, de lunes a viernes), porque Nasdaq no responde a Google y `UrlFetchApp` espera sin límite (pestañas Veredictos y VeredictosHist, aviso "veredictos"), tarjeta primera en el detalle de Análisis, columna en la lista y en Inversiones, "Anotar en el diario con este plan" y "Avisarme" (reglas `cierre_bajo` y `cierre_sobre`), y `tools/motor-cli.js` para Claude Code. Después: SEC versión 3 (fecha de presentación, trimestres, sector, 20-F), backtest por fecha y bonos, letras, ON y FCI.
+- **Motor de veredictos** (ver Postura): F0 hecha (app 1.36.0). F1 hecha (app 1.37.0, motor 1.0.0): `docs/motor.js` compartido (empresa, financiera, índice, cripto, acción argentina y stablecoins), evaluación diaria sobre la cartera y el seguimiento en su propia ejecución (`correrMotor`, que `cotizacionDiaria` programa un minuto después; la última corrida, con tiempos por paso, fallas o error, queda en `Config.motorCorrida`); las fechas de resultados las deja en `docs/fund/resultados.json` otro proceso de GitHub Actions (`.github/workflows/resultados.yml` con `tools/resultados-nasdaq.js`, de lunes a viernes), porque Nasdaq no responde a Google y `UrlFetchApp` espera sin límite (pestañas Veredictos y VeredictosHist, aviso "veredictos"), tarjeta primera en el detalle de Análisis, columna en la lista y en Inversiones, "Anotar en el diario con este plan" y "Avisarme" (reglas `cierre_bajo` y `cierre_sobre`), y `tools/motor-cli.js` para Claude Code. Motor 2.0.0 (app 1.38.0): los tres plazos a la vez, cada uno con su memoria, plan, stop y tamaño (las reglas de cada plazo no cambiaron); el principal es el de la posición del diario, en la cartera el de `Config.motor.horizonteDef` y fuera de ella el mejor para entrar; un aviso por activo y día con los plazos que cambiaron. Después: SEC versión 3 (fecha de presentación, trimestres, sector, 20-F), backtest por fecha y bonos, letras, ON y FCI.
 
 - **Etapa 2 (enero):**
   - inversiones por cuenta y por operación: compra, venta, dividendo, renta y comisión;

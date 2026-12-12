@@ -7,7 +7,7 @@
    Sin pantalla, sin red y sin datos. Usa NUCLEO (nucleo.js), que se carga antes. Sin encadenamiento opcional ni fusión de nulos. */
 var MOTOR = (function () {
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '2.0.0';
 
 /* ───────── Parámetros (los cortes de cada factor no se calibran; ver la sección 5.5 del diseño) ───────── */
 const PARAM = {
@@ -486,8 +486,8 @@ function tamano(o) {
 
 /* ───────── Evaluar ───────── */
 /**
- * Veredicto de un activo. ctx:
- * { hoy, activo, horizonte, serie (serieActivo), ref: { spy, btc (velas), y10: {v, f}, riesgoPais: [[f, v]], ccl: [[f, v]], mvrv: {v, f}, fng: {v, f} },
+ * Veredicto de un activo en un plazo (evaluarHz) o en los tres (evaluar). ctx:
+ * { hoy, activo, horizonte (en evaluar, el de la posición abierta del diario, si hay), serie (serieActivo), ref: { spy, btc (velas), y10: {v, f}, riesgoPais: [[f, v]], ccl: [[f, v]], mvrv: {v, f}, fng: {v, f} },
  *   fund, resultados: { fecha } | { estado }, cartera (carteraLiteDe + fondoMeses, fondoMeta, fondoFecha, liquidezInvertibleUSD, calorUSD, umbrales),
  *   posicion: { plan } (del diario), precioLocal: [fecha, precio], mep, previo (estado guardado), config (Config.motor) }
  */
@@ -497,7 +497,7 @@ function conTipo(D, previo) {
   const t = previo && previo.tipo;
   return D.sub && !D.sub.tipo && t ? Object.assign({}, D, { sub: Object.assign({}, D.sub, { tipo: t }) }) : D;
 }
-function evaluar(ctx) {
+function evaluarHz(ctx) {
   const N = NUCLEO, cfg = cfgDe(ctx.config), a = ctx.activo || {}, id = a.id, hoy = ctx.hoy, D = conTipo(ctx.serie, ctx.previo), F = ctx.fund && ctx.fund.ttm ? ctx.fund : null;
   const horizonte = HORIZONTES.indexOf(ctx.horizonte) >= 0 ? ctx.horizonte : cfg.horizonteDef;
   const K = ctx.cartera || null, x = K && K.activos ? K.activos[id] : null, enCartera = !!(x && x.usd > 0.5);
@@ -709,6 +709,63 @@ function evaluar(ctx) {
   out.estadoMotor = redondearEstado(E);
   return out;
 }
+/* ───────── Los tres plazos ───────── */
+const PLAZO_PREF = ['mediano', 'largo', 'corto']; // fuera de la cartera, a igual veredicto, el principal
+const RANGO_ENTRADA = { comprar: 0, acumular: 0, mantener: 1, esperar: 2, reducir: 3, evitar: 4, vender: 4, sin: 5 };
+const yLista = L => L.length < 2 ? L.join('') : L.slice(0, -1).join(', ') + ' y ' + L[L.length - 1];
+/** "a mediano y largo plazo". */
+const aPlazo = L => 'a ' + yLista(L) + ' plazo';
+/** Lo propio de cada plazo: sin los niveles ni los factores (son los mismos en los tres; cambian los pesos de los bloques). */
+function compacto(o) {
+  const c = {};
+  for (const k of ['estado', 'veredicto', 'etiqueta', 'motivo', 'puntaje', 'puntajeHoy', 'desde', 'cambio', 'accion', 'plan', 'gestion', 'tamano', 'regla', 'tesis', 'riesgos', 'compuertas', 'memoria']) if (o[k] !== undefined) c[k] = clon(o[k]);
+  if (o.bloques) { c.bloques = {}; for (const k in o.bloques) c.bloques[k] = { p: o.bloques[k].p, peso: o.bloques[k].peso }; }
+  return c;
+}
+/** "Comprar a mediano y largo plazo; esperar a corto plazo." (primero el principal). R: salida de cada plazo. */
+function resumenTxt(R, ppal) {
+  const G = [], de = {};
+  for (const h of [ppal].concat(HORIZONTES.filter(x => x !== ppal))) { const e = R[h].estado; if (!de[e]) { de[e] = []; G.push(e); } de[e].push(h); }
+  if (G.length === 1) return (CORTO[G[0]] || G[0]) + ' en los tres plazos.';
+  return G.map((e, i) => { const t = (CORTO[e] || e).toLowerCase() + ' ' + aPlazo(HORIZONTES.filter(h => de[e].indexOf(h) >= 0)); return i ? t : t.charAt(0).toUpperCase() + t.slice(1); }).join('; ') + '.';
+}
+/**
+ * Veredicto en los tres plazos (corto, mediano y largo), cada uno con su memoria, su plan, su stop y su tamaño: las reglas de
+ * cada plazo son las de evaluarHz. La salida es la del plazo principal, con los tres en `horizontes`, el resumen y los cambios.
+ * Principal: el de la posición abierta del diario (ctx.horizonte); si no hay, en la cartera el de Config.motor (mediano) y fuera de
+ * ella el mejor para entrar (COMPRAR antes que ESPERAR y EVITAR; a igual veredicto, mediano, largo y corto).
+ * Estado (previo y estadoMotor): { v, tipo, hz: { corto, mediano, largo } }.
+ */
+function evaluar(ctx) {
+  const cfg = cfgDe(ctx.config), pv = ctx.previo || null;
+  const P = pv && pv.hz && String(pv.v || '').split('.')[0] === VERSION.split('.')[0] ? pv.hz : {};
+  const serie = conTipo(ctx.serie, pv), R = {};
+  for (const h of HORIZONTES) R[h] = evaluarHz(Object.assign({}, ctx, { horizonte: h, serie, previo: P[h] || null }));
+  const pos = HORIZONTES.indexOf(ctx.horizonte) >= 0 ? ctx.horizonte : null, enCartera = !!R.mediano.enCartera;
+  let ppal = pos || (enCartera ? (HORIZONTES.indexOf(cfg.horizonteDef) >= 0 ? cfg.horizonteDef : 'mediano') : null);
+  if (!ppal) for (const h of PLAZO_PREF) if (!ppal || RANGO_ENTRADA[R[h].estado] < RANGO_ENTRADA[R[ppal].estado]) ppal = h;
+  const o = clon(R[ppal]); delete o.estadoMotor;
+  const igual = HORIZONTES.filter(h => R[h].estado === o.estado);
+  o.porPosicion = !!pos;
+  o.horizontes = {}; for (const h of HORIZONTES) o.horizontes[h] = compacto(R[h]);
+  o.resumen = { estado: o.estado, hz: pos ? [pos] : igual, todos: !pos && igual.length === HORIZONTES.length, txt: resumenTxt(R, ppal) };
+  o.cambios = [];
+  for (const h of HORIZONTES) if (R[h].cambio) o.cambios.push(Object.assign({ h }, R[h].cambio, { avisa: cambioAvisable(R[h]) && (!pos || h === pos) }));
+  const E = {}; let hay = false;
+  for (const h of HORIZONTES) if (R[h].estadoMotor) { E[h] = R[h].estadoMotor; hay = true; }
+  if (hay) o.estadoMotor = { v: VERSION, tipo: (E[ppal] || E.mediano || {}).tipo || null, hz: E };
+  return o;
+}
+/**
+ * Aviso de los cambios de veredicto: los que avisan (cambioAvisable) en cualquiera de los tres plazos; con una posición del diario,
+ * solo los de su plazo. { titulo, cuerpo } o null.
+ */
+function avisoDe(o) {
+  const L = ((o && o.cambios) || []).filter(c => c.avisa); if (!L.length) return null;
+  const por = k => { const G = [], M = {}; for (const c of L) { const e = k(c); if (!M[e]) { M[e] = []; G.push(e); } M[e].push(c.h); } return G.map(e => ({ e, hz: M[e] })); };
+  return { titulo: o.activo + ': ' + por(c => c.a).map(g => ETIQUETA[g.e] + ' ' + aPlazo(g.hz)).join(' · '),
+    cuerpo: 'Antes: ' + por(c => c.deBueno || c.de).map(g => ETIQUETA[g.e] + (L.length > 1 ? ' (' + yLista(g.hz) + ')' : '')).join('; ') + '. El plan y el motivo están en Análisis.' };
+}
 function redondearEstado(E) { const o = clon(E); if (o.sEma != null) o.sEma = Math.round(o.sEma * 1e4) / 1e4; if (o.antes && o.antes.sEma != null) o.antes.sEma = Math.round(o.antes.sEma * 1e4) / 1e4; if (o.antes) delete o.antes.antes; return o; }
 function sinDatos(out, txt) { return { estado: 'esperar', veredicto: 'ESPERAR', etiqueta: ETIQUETA.esperar, motivo: 'datos', accion: txt, puntaje: null, cobertura: 0, bloques: {}, compuertas: [{ k: 'datos', dura: true, pasa: false, txt }], tesis: { aFavor: [], enContra: [], resumen: '' }, riesgos: [], memoria: null }; }
 
@@ -847,11 +904,10 @@ function diarioAbierto(d, id) {
   const L = ((d.inv && d.inv.diario) || []).filter(e => e && e.activo === id && !e.fSalida && !e.borrado).sort((p, q) => String(q.fEntrada).localeCompare(String(p.fEntrada)));
   return L[0] || null;
 }
-/** Horizonte: el de la posición abierta, el de la lista de seguimiento o el de Config.motor. */
-function horizonteDe(d, id, cfg) {
-  const e = diarioAbierto(d, id), s = ((d.inv && d.inv.seguimiento) || []).find(x => x.activo === id);
-  const h = (e && e.horizonte) || (s && s.horizonte) || cfgDe(cfg).horizonteDef;
-  return HORIZONTES.indexOf(h) >= 0 ? h : 'mediano';
+/** Plazo de la posición abierta del diario, o null: el motor evalúa los tres y ese es el principal. La lista de seguimiento no tiene plazo. */
+function horizonteDe(d, id) {
+  const e = diarioAbierto(d, id), h = e && e.horizonte;
+  return HORIZONTES.indexOf(h) >= 0 ? h : null;
 }
 /** Riesgo abierto de la cartera en US$ (posiciones del diario con stop): valor × distancia al stop × desliz. */
 function calorDe(d, K, hoy, cfg, mep) {
@@ -883,10 +939,10 @@ function contextoDe(d, id, o) {
   }
   const D = conTipo(o.serie, o.previo), e = diarioAbierto(d, id), modelo = modeloDe(a, D, o.fund), SB = serieBase(a, D, modelo), pl = N.precioEnDe(d, id, hoy);
   const cierreBase = SB && SB.velas.length ? Number(SB.velas[SB.velas.length - 1][4]) : null, cierreLocal = pl ? pl[1] / (Number(a.base) || 1) : null;
-  return { hoy, activo: a, horizonte: horizonteDe(d, id, cfg), serie: o.serie, ref: o.ref || {}, fund: o.fund || null, resultados: o.resultados || null, cartera: K,
+  return { hoy, activo: a, horizonte: horizonteDe(d, id), serie: o.serie, ref: o.ref || {}, fund: o.fund || null, resultados: o.resultados || null, cartera: K,
     posicion: e && K && K.activos[id] ? { id: e.id, plan: planDiario(e, cierreBase, cierreLocal, { moneda: a.moneda === 'USD' ? 'USD' : 'ARS', mep, velas: SB ? SB.velas : null }) } : null, precioLocal: pl, mep, previo: o.previo || null, config: cfg };
 }
-/** Fila de la pestaña Veredictos y de VeredictosHist (las dos las escribe el servidor). */
+/** Fila de la pestaña Veredictos y de VeredictosHist (las dos las escribe el servidor). En la historia, el estado y el puntaje de cada plazo. */
 function filas(o, ctx) {
   const B = o.bloques || {}, otro = B.pais || B.ciclo || B.regimen || null, pl = o.plan || {};
   const salida = Object.assign({}, o); delete salida.estadoMotor;
@@ -896,7 +952,9 @@ function filas(o, ctx) {
     hist: { id: o.fecha + '|' + o.activo, fecha: o.fecha, activo: o.activo, veredicto: o.veredicto, etiqueta: o.etiqueta, puntaje: o.puntaje == null ? '' : o.puntaje, puntajeHoy: o.puntajeHoy == null ? '' : o.puntajeHoy,
       calidad: B.calidad && B.calidad.p != null ? B.calidad.p : '', valuacion: B.valuacion && B.valuacion.p != null ? B.valuacion.p : '', tendencia: B.tendencia && B.tendencia.p != null ? B.tendencia.p : '',
       otro: otro && otro.p != null ? otro.p : '', cobertura: o.cobertura == null ? '' : o.cobertura, precio: o.precio == null ? '' : o.precio, moneda: o.moneda || '',
-      refPrecio: ctx && ctx.precioLocal ? ctx.precioLocal[1] : '', entrada: pl.entrada || '', stop: pl.stop || '', tp1: pl.tp1 || '', motorV: o.v, cambio: o.cambio ? o.cambio.de + '>' + o.cambio.a : '' }
+      refPrecio: ctx && ctx.precioLocal ? ctx.precioLocal[1] : '', entrada: pl.entrada || '', stop: pl.stop || '', tp1: pl.tp1 || '', motorV: o.v,
+      cambio: o.cambios ? o.cambios.map(c => c.h + ' ' + c.de + '>' + c.a).join('; ') : o.cambio ? o.cambio.de + '>' + o.cambio.a : '', horizonte: o.horizonte || '',
+      horizontes: o.horizontes ? JSON.stringify(HORIZONTES.reduce((m, h) => { const x = o.horizontes[h]; m[h] = [x.estado, x.puntaje == null ? null : x.puntaje]; return m; }, {})) : '' }
   };
 }
 /** Si un cambio de veredicto merece aviso: todos, salvo las salidas blandas de COMPRAR o ACUMULAR (la zona, el evento, la brecha). */
@@ -907,7 +965,7 @@ function cambioAvisable(o) {
   return !((de === 'comprar' && c.a === 'esperar') || (de === 'acumular' && c.a === 'mantener')) || blandas.indexOf(c.motivo) < 0;
 }
 
-return { VERSION, PARAM, ETIQUETA, CORTO, GRUPO, NOM_BLOQUE, escalon, prep, regimenes, modeloDe, serieBase, factoresCalidad, factoresValuacion, factoresTendencia, factoresPais, factoresCiclo,
-  bloque, total, niveles, plan, gestion, invalidada, riesgoAbierto, planDiario, factorMoneda, porPuntaje, pasarA, paso, tamano, evaluar, tesis, sensibilidad, cfgDe,
-  tickersSec, diarioAbierto, horizonteDe, calorDe, contextoDe, filas, cambioAvisable };
+return { VERSION, PARAM, ETIQUETA, CORTO, GRUPO, NOM_BLOQUE, HORIZONTES, escalon, prep, regimenes, modeloDe, serieBase, factoresCalidad, factoresValuacion, factoresTendencia, factoresPais, factoresCiclo,
+  bloque, total, niveles, plan, gestion, invalidada, riesgoAbierto, planDiario, factorMoneda, porPuntaje, pasarA, paso, tamano, evaluar, evaluarHz, tesis, sensibilidad, cfgDe,
+  tickersSec, diarioAbierto, horizonteDe, calorDe, contextoDe, filas, cambioAvisable, avisoDe, resumenTxt };
 })();

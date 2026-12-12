@@ -3,7 +3,8 @@
  * Motor de veredictos (docs/motor.js) desde la línea de comandos, con datos públicos. Lo usa Claude Code para evaluar un
  * activo con el mismo código que la app y el servidor (skill evaluar-activo).
  *
- * Uso:  node tools/motor-cli.js TICKER [--clase cedear|accion|cripto] [--horizonte corto|mediano|largo] [--json] [--salida archivo.json]
+ * Uso:  node tools/motor-cli.js TICKER [--clase cedear|accion|cripto] [--plazo corto|mediano|largo] [--json] [--salida archivo.json]
+ *   Evalúa los tres plazos (corto, mediano y largo) y muestra el detalle del principal (el mejor para entrar) o del de --plazo.
  *   cedear (por defecto): TICKER es la acción en EE. UU. (AAPL, BRK-B, SPY); los balances salen de docs/fund/TICKER.json.
  *   accion: TICKER es la acción argentina (GGAL, YPFD); se analiza en US$ al CCL de cada día, con el riesgo país.
  *   cripto: TICKER es el símbolo (BTC, ETH, SOL), en US$, sin la vela del día (cierra a las 21 h de Argentina).
@@ -21,8 +22,8 @@ vm.runInContext(fs.readFileSync(path.join(raiz, 'docs', 'nucleo.js'), 'utf8') + 
 const { NUCLEO, MOTOR } = ctx;
 
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
-const TK = String(process.argv[2] || '').toUpperCase(), CLASE = arg('clase', 'cedear'), HZ = arg('horizonte', 'mediano');
-if (!TK || TK.startsWith('--')) { console.log('Uso: node tools/motor-cli.js TICKER [--clase cedear|accion|cripto] [--horizonte corto|mediano|largo] [--json]'); process.exit(1); }
+const TK = String(process.argv[2] || '').toUpperCase(), CLASE = arg('clase', 'cedear'), HZ = arg('plazo', arg('horizonte', ''));
+if (!TK || TK.startsWith('--')) { console.log('Uso: node tools/motor-cli.js TICKER [--clase cedear|accion|cripto] [--plazo corto|mediano|largo] [--json]'); process.exit(1); }
 const UA = { 'User-Agent': 'Mozilla/5.0 (compatible; finanzas-familia-motor)', Accept: 'application/json' };
 const hoy = new Date().toISOString().slice(0, 10), desde = new Date(Date.now() - 4 * 365.25 * 864e5).toISOString().slice(0, 10);
 const red = x => { const n = Number(x); return n ? Number(n.toPrecision(6)) : 0; };
@@ -81,13 +82,16 @@ const intento = async (nombre, fn) => { try { return await fn(); } catch (e) { c
       return {};
     }) || { estado: 'falla' };
   }
-  const o = MOTOR.evaluar({ hoy, activo, horizonte: HZ, serie, ref, fund, resultados, cartera: null, posicion: null, precioLocal: null, mep: 0, previo: null, config: null });
-  if (arg('salida')) fs.writeFileSync(arg('salida'), JSON.stringify(o, null, 1));
-  if (process.argv.includes('--json')) { console.log(JSON.stringify(o, null, 1)); return; }
+  const o0 = MOTOR.evaluar({ hoy, activo, horizonte: null, serie, ref, fund, resultados, cartera: null, posicion: null, precioLocal: null, mep: 0, previo: null, config: null });
+  if (arg('salida')) fs.writeFileSync(arg('salida'), JSON.stringify(o0, null, 1));
+  if (process.argv.includes('--json')) { console.log(JSON.stringify(o0, null, 1)); return; }
   const p = x => x == null ? '—' : (x > 0 ? '+' : '') + Math.round(x);
-  console.log(`\n${TK} · ${o.etiqueta} · puntaje ${p(o.puntaje)} (hoy ${p(o.puntajeHoy)}) · cobertura ${Math.round((o.cobertura || 0) * 100)}% · ${o.modelo}, ${o.horizonte} plazo · motor ${o.v}`);
-  console.log('Último cierre: ' + o.fecha + (o.serie ? ' (' + o.serie + ')' : ''));
-  console.log('\n' + o.accion);
+  const h = MOTOR.HORIZONTES.indexOf(HZ) >= 0 ? HZ : o0.horizonte, x = o0.horizontes[h], o = Object.assign({}, o0, x);
+  o.bloques = {}; for (const k in o0.bloques || {}) o.bloques[k] = Object.assign({}, o0.bloques[k], (x.bloques || {})[k] || {});
+  console.log(`\n${TK} · ${o0.resumen.txt} · cobertura ${Math.round((o0.cobertura || 0) * 100)}% · ${o0.modelo} · motor ${o0.v}`);
+  console.log('Último cierre: ' + o0.fecha + (o0.serie ? ' (' + o0.serie + ')' : ''));
+  for (const k of MOTOR.HORIZONTES) { const y = o0.horizontes[k], q = y.plan || {}; console.log(`\n${(k + ' plazo').padEnd(14)} ${y.etiqueta.padEnd(21)} puntaje ${p(y.puntaje)} (hoy ${p(y.puntajeHoy)})${q.zona && !q.sinPlan ? ` · zona ${q.zona[0]}–${q.zona[1]} · stop ${q.stop} · objetivo ${q.tp1 || '—'} · R/B ${q.rb == null ? '—' : q.rb}` : ''}\n${' '.repeat(15)}${y.accion}`); }
+  console.log(`\n── Detalle a ${h} plazo${h === o0.horizonte ? ' (el principal)' : ''} ──`);
   for (const k in o.bloques || {}) { const b = o.bloques[k]; console.log(`\n${b.nombre} (peso ${b.peso}): ${p(b.p)}`); for (const f of b.factores) console.log(`  ${f.puntos == null ? ' —' : (f.puntos > 0 ? '+' : f.puntos < 0 ? '' : ' ') + f.puntos}  ${f.nombre}: ${f.frase || f.falta || 'sin dato'}`); }
   const pl = o.plan || {};
   if (pl.zona) console.log(`\nPlan (${pl.modo}): zona ${pl.zona[0]}–${pl.zona[1]} · stop ${pl.stop} (dos cierres) · objetivo 1 ${pl.tp1 || '—'} · objetivo 2 ${pl.tp2 || '—'} · R/B ${pl.rb == null ? '—' : pl.rb}${pl.sinPlan ? ' · sin plan: ' + pl.sinPlan : ''}`);
