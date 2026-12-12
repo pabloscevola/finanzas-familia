@@ -71,6 +71,8 @@ Estilo panel tipo Stripe. Acento índigo (`--acc`), fondo gris azulado claro, ta
   - lista de seguimiento (pestaña Seguimiento, sin plazo: el motor evalúa los tres) más los activos de la cartera;
   - historial de 10 años con `serieActivo(id, anios)`: data912 (BYMA), Yahoo para la acción en EE. UU. (data912 de respaldo, solo cierre) y Coinbase, con CoinGecko de respaldo; la caché va en pedazos;
   - las acciones argentinas también vienen en US$ al CCL de cada día (`usd`, con el CCL de ArgentinaDatos) y los indicadores y las alertas usan esa serie (`serieIndicDe`); en cripto no entra la vela del día, que cierra a las 21 h;
+  - data912 no corrige los splits de las acciones argentinas (YPFD, 10 a 1 en agosto de 2026): el servidor los corrige con `corregirSerie` de nucleo.js (las fechas salen de Yahoo `TICKER.BA`; sin Yahoo, un salto de un día de 3 a 100 veces que se sostiene), saca los cierres sueltos y el gráfico lo dice;
+  - las acciones de BYMA están en `docs/fund/cedears.json` (`acciones`, del proceso de los lunes): al sumar una, la app la reconoce como acción argentina y, si es el ticker del ADR (YPF en lugar de YPFD) o uno que BYMA no tiene, sugiere el correcto (`ADR_AR` y `accionesParecidas` de nucleo.js); en Análisis, "Cambiar por YPFD";
   - velas o línea en diario, semanal y mensual (las semanales y mensuales se arman en la app);
   - medias simples o exponenciales, Bollinger, Ichimoku, SAR, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci y pivotes sobre el precio; abajo, RSI, MACD, estocástico, CCI, Williams %R, ADX, ATR u OBV (fórmulas de TradingView);
   - indicadores y una lectura en frases; el veredicto lo da el motor (ver Postura);

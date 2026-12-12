@@ -10,6 +10,8 @@
  * están, `estimados` trae el ratio implícito: dólar CCL × precio en EE. UU. / precio del cedear en pesos, redondeado.
  * La app lo muestra como estimado y pide confirmarlo; no lo usa como dato oficial.
  *
+ * `acciones` trae las acciones argentinas de BYMA (sin las especies en dólares), para que la app las reconozca al sumarlas.
+ *
  * Uso local: node tools/cedears-comafi.js [archivo.html]   (con un archivo, lo lee en lugar de pedir la página y no estima)
  */
 const fs = require('fs'), path = require('path');
@@ -78,6 +80,17 @@ async function estimados(lista) {
   return { ccl, estimados: out };
 }
 
+/**
+ * Acciones argentinas que cotizan en BYMA, sin las especies en dólares: las que terminan en D (GGALD, TGSUD) salvo la que tiene
+ * la suya con DD (YPFD, en pesos; YPFDD, en dólares), y las de cable (C) de otra que está (REITC; CARC es una acción).
+ */
+async function accionesBYMA() {
+  const L = (await json('https://data912.com/live/arg_stocks')).map(x => String(x.symbol || '')).filter(t => /^[A-Z0-9]{1,6}$/.test(t)), T = new Set(L);
+  const out = L.filter(t => /D$/.test(t) ? T.has(t + 'D') : !(/C$/.test(t) && T.has(t.slice(0, -1)))).sort();
+  if (out.length < 20) throw new Error('la lista vino corta (' + out.length + ')');
+  return out;
+}
+
 async function main() {
   let html;
   if (process.argv[2]) html = fs.readFileSync(process.argv[2], 'latin1');
@@ -90,13 +103,15 @@ async function main() {
   let ant = null; try { ant = JSON.parse(fs.readFileSync(OUT, 'utf8')); } catch (e) { /* primera vez */ }
   let E = { ccl: null, estimados: (ant && ant.estimados && ant.estimados.lista) || {} }, fechaE = (ant && ant.estimados && ant.estimados.fecha) || '';
   if (!process.argv[2]) { try { E = await estimados(lista); fechaE = hoy; } catch (e) { console.error('Estimados: ' + e.message); } }
+  let acciones = (ant && ant.acciones) || [];
+  if (!process.argv[2]) { try { acciones = await accionesBYMA(); } catch (e) { console.error('Acciones: ' + e.message); } }
   const cambios = (ant && ant.cambios) || [];
   if (ant && ant.lista) for (const id in lista) { const a = ant.lista[id]; if (a && a.r !== lista[id].r) cambios.unshift({ id, antes: a.r, ahora: lista[id].r, fecha: hoy }); }
   const igual = ant && JSON.stringify(ant.lista) === JSON.stringify(lista);
   const J = { fuente: 'Banco Comafi, programas CEDEAR', url: URL_COMAFI, revisado: hoy, cambiado: igual ? ant.cambiado : hoy, cambios: cambios.slice(0, 50), lista,
-    estimados: { fecha: fechaE, ccl: E.ccl, lista: E.estimados } };
+    estimados: { fecha: fechaE, ccl: E.ccl, lista: E.estimados }, acciones };
   fs.writeFileSync(OUT, JSON.stringify(J) + '\n');
-  console.log(Object.keys(lista).length + ' programas, ' + Object.keys(E.estimados).length + ' estimados' + (igual ? ', lista sin cambios' : '') +
+  console.log(Object.keys(lista).length + ' programas, ' + Object.keys(E.estimados).length + ' estimados, ' + acciones.length + ' acciones' + (igual ? ', lista sin cambios' : '') +
     (cambios.length && cambios[0].fecha === hoy ? '; ratios cambiados: ' + cambios.filter(x => x.fecha === hoy).map(x => x.id).join(', ') : ''));
 }
 if (require.main === module) main().catch(e => { console.error('Lista de cedears: ' + e.message); process.exit(1); });

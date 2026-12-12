@@ -184,8 +184,8 @@ textarea{min-height:80px;resize:vertical}
 .sheet .hd{display:flex;align-items:center;gap:10px;margin:6px 0 10px}
 .sheet .hd h2{margin-right:auto;font-size:17px}
 .ai{border:1px solid color-mix(in srgb,var(--acc) 30%,var(--line));border-radius:var(--r);padding:14px;background:linear-gradient(180deg,var(--acc-soft),transparent 140%)}
-.ai b{font-weight:600;font-size:14px;display:flex;align-items:center;gap:6px}
-.ai b::before{content:"✦";color:var(--acc)}
+.ai>b{font-weight:600;font-size:14px;display:flex;align-items:center;gap:6px}
+.ai>b::before{content:"✦";color:var(--acc)}
 .ai .row{margin-top:10px}
 .mic{flex:0 0 40px!important;width:40px;height:40px;border-radius:8px;border:1px solid var(--line);background:var(--surface);display:grid;place-items:center;color:var(--ink2)}
 .mic.rec{background:var(--neg);color:#fff;border-color:var(--neg);animation:pulse 1.2s infinite}

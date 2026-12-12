@@ -230,6 +230,80 @@ function agruparVelas(serie, tf) {
   return out;
 }
 
+/* ───────── Historial de BYMA: precios sueltos y splits (data912 no corrige los splits de las acciones argentinas) ───────── */
+const r6 = x => Number(Number(x).toPrecision(6));
+/**
+ * Velas [fecha, o, h, l, c, v] corregidas:
+ * - sin los cierres sueltos: uno que se aleja más de 30% de los dos vecinos, cuando ellos coinciden dentro del 15%;
+ * - con los splits: antes de cada uno, los precios se dividen por el factor y el volumen se multiplica (factor 10: cada acción
+ *   pasó a ser 10; un contrasplit tiene factor menor que 1). Valen los informados por la fuente (splits: [{fecha, factor}],
+ *   con el salto hasta 5 días de la fecha) y, sin informe, un salto de un día de 3 a 100 veces que se sostiene: una caída así
+ *   no pasa en una acción, y uno de 2 a 1 se confunde con una caída de verdad. Los dividendos en acciones de menos del 10% no
+ *   se tocan: un salto así es una rueda común y no se sabe si la fuente ya los corrigió.
+ * Devuelve {serie, ajustes: [{fecha, factor, fuente: 'informado' | 'salto'}], sueltos: [fechas]}.
+ */
+function corregirSerie(serie, splits) {
+  const S = (serie || []).filter(x => x && x[4] > 0), sueltos = [];
+  const L = S.filter((x, i) => {
+    if (i === 0 || i === S.length - 1) return true;
+    const a = S[i - 1][4], c = x[4], b = S[i + 1][4];
+    const suelto = Math.abs(b / a - 1) < 0.15 && ((c / a > 1.3 && c / b > 1.3) || (c / a < 1 / 1.3 && c / b < 1 / 1.3));
+    if (suelto) sueltos.push(x[0]);
+    return !suelto;
+  });
+  const ajustes = [], usado = {};
+  (splits || []).forEach(s => {
+    const f = Number(s && s.factor); if (!(f > 0) || Math.abs(f - 1) < 0.1 || !FECHA.test(String(s.fecha))) return;
+    const tol = Math.min(0.2, Math.abs(f - 1) / (2 * f)); let mejor = -1, dm = tol;
+    for (let i = 1; i < L.length; i++) {
+      if (Math.abs(diasEntre(s.fecha, L[i][0])) > 5) continue;
+      const d = Math.abs(L[i][4] / L[i - 1][4] * f - 1);
+      if (d < dm) { dm = d; mejor = i; }
+    }
+    if (mejor > 0 && !usado[mejor]) { usado[mejor] = 1; ajustes.push({ i: mejor, factor: f, fuente: 'informado' }); }
+  });
+  // El nivel de cada lado se sostiene: los 5 cierres anteriores y los 5 siguientes no se alejan más de 30% de él.
+  const sostenido = i => L.slice(Math.max(0, i - 5), i).every(x => Math.abs(x[4] / L[i - 1][4] - 1) < 0.3) && L.slice(i, i + 5).every(x => Math.abs(x[4] / L[i][4] - 1) < 0.3);
+  for (let i = 1; i < L.length; i++) {
+    if (usado[i]) continue;
+    const r = L[i][4] / L[i - 1][4], k = r < 1 ? 1 / r : r, n = Math.round(k);
+    if (n >= 3 && n <= 100 && Math.abs(k / n - 1) < 0.12 && sostenido(i)) ajustes.push({ i, factor: r < 1 ? n : 1 / n, fuente: 'salto' });
+  }
+  ajustes.sort((a, b) => a.i - b.i);
+  const out = L.slice();
+  for (let i = L.length - 1, j = ajustes.length - 1, k = 1; i >= 0; i--) {
+    while (j >= 0 && ajustes[j].i > i) { k *= ajustes[j].factor; j--; }
+    if (k !== 1) { const x = L[i]; out[i] = [x[0], r6(x[1] / k), r6(x[2] / k), r6(x[3] / k), r6(x[4] / k), Math.round((x[5] || 0) * k)]; }
+  }
+  return { serie: out, ajustes: ajustes.map(a => ({ fecha: L[a.i][0], factor: a.factor, fuente: a.fuente })), sueltos };
+}
+/** "10 a 1" (split) o "1 a 10" (contrasplit). */
+const splitTxt = f => f >= 1 ? numAR(f, 2) + ' a 1' : '1 a ' + numAR(1 / f, 2);
+/** Acciones argentinas cuyo ADR en Nueva York tiene otro nombre: el ADR → la acción en BYMA (GGAL, BMA, SUPV y otras se llaman igual). */
+const ADR_AR = { YPF: 'YPFD', PAM: 'PAMP', TGS: 'TGSU2', TEO: 'TECO2', IRS: 'IRSA', CRESY: 'CRES' };
+/** Distancia de edición (Levenshtein) entre dos textos. */
+function distEdicion(a, b) {
+  let p = []; for (let j = 0; j <= b.length; j++) p.push(j);
+  for (let i = 1; i <= a.length; i++) { const q = [i]; for (let j = 1; j <= b.length; j++) q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = q; }
+  return p[b.length];
+}
+/**
+ * Acciones de una lista de tickers de BYMA (como la del panel de data912), sin las especies en dólares: las que terminan en D
+ * (GGALD, TGSUD) salvo la que tiene la suya con DD (YPFD, en pesos; YPFDD), y las de cable (C) de otra que está (REITC).
+ */
+function accionesBase(lista) {
+  const T = {}; (lista || []).forEach(t => { T[String(t).toUpperCase()] = 1; });
+  return Object.keys(T).filter(t => /^[A-Z0-9]+$/.test(t) && (/D$/.test(t) ? T[t + 'D'] : !(/C$/.test(t) && T[t.slice(0, -1)]))).sort();
+}
+/** Acciones de BYMA (de accionesBase) que pueden ser la que se quiso cargar con id, hasta 3: la del ADR o las que están a una letra (a dos si id tiene más de 4). */
+function accionesParecidas(id, acciones) {
+  id = String(id || '').toUpperCase();
+  if (ADR_AR[id]) return [ADR_AR[id]];
+  if (!id || (acciones || []).indexOf(id) >= 0) return [];
+  const tope = id.length <= 4 ? 1 : 2;
+  return (acciones || []).map(t => ({ t, d: distEdicion(id, t) })).filter(x => x.d <= tope).sort((a, b) => a.d - b.d || (a.t < b.t ? -1 : 1)).slice(0, 3).map(x => x.t);
+}
+
 /* ───────── Balances de empresas (docs/fund) ───────── */
 /** Crecimiento anual compuesto de los últimos n ejercicios (null si falta un extremo o no son positivos). */
 const cagr = (L, n) => { if (!L || L.length < n + 1) return null; const a = L[L.length - 1 - n], b = L[L.length - 1]; return a > 0 && b > 0 ? Math.pow(b / a, 1 / n) - 1 : null; };
@@ -647,7 +721,8 @@ function avisosVencDe(d, f, franja, feriados) {
 return {
   restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, numAR, fmtP, pct1, numS, nc,
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
-  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, umbralesDe, carteraLiteDe, invDeD,
+  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, corregirSerie, splitTxt, ADR_AR, distEdicion, accionesBase, accionesParecidas,
+  cagr, multiplos, umbralesDe, carteraLiteDe, invDeD,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
   cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe,

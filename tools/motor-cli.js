@@ -61,7 +61,17 @@ const intento = async (nombre, fn) => { try { return await fn(); } catch (e) { c
     ref.fng = await intento('miedo y codicia', async () => { const J = await json('https://api.alternative.me/fng/?limit=1'); return { v: Number(J.data[0].value), f: new Date(Number(J.data[0].timestamp) * 1000).toISOString().slice(0, 10) }; });
   } else if (CLASE === 'accion') {
     activo = { id: TK, clase: 'accion', moneda: 'ARS', base: 1 };
-    const pes = sinAbierta((await json('https://data912.com/historical/stocks/' + encodeURIComponent(TK))).filter(x => x.date >= desde && x.c > 0).map(x => [x.date.slice(0, 10), red(x.o || x.c), red(x.h || x.c), red(x.l || x.c), red(x.c), Math.round(x.v || 0)]), 20);
+    const H = await json('https://data912.com/historical/stocks/' + encodeURIComponent(TK));
+    if (!Array.isArray(H)) { // un ticker que BYMA no tiene: YPF es el ADR de Nueva York (en BYMA, YPFD)
+      const L = await intento('lista de BYMA', async () => (await json('https://data912.com/live/arg_stocks')).map(x => x.symbol)), P = NUCLEO.accionesParecidas(TK, NUCLEO.accionesBase(L || []));
+      console.log(NUCLEO.ADR_AR[TK] ? TK + ' es el ADR de Nueva York; en BYMA, la acción es ' + NUCLEO.ADR_AR[TK] + '.' : 'BYMA no tiene la acción ' + TK + '.' + (P.length ? ' ¿Es ' + P.join(', ') + '?' : ''));
+      process.exit(1);
+    }
+    // data912 no corrige los splits (YPFD, 10 a 1 en agosto de 2026): las fechas salen de Yahoo, como en el servidor.
+    const sp = await intento('splits de Yahoo', async () => { const J = await json('https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(TK + '.BA') + '?range=10y&interval=3mo&events=split'); const ev = (J.chart.result[0].events || {}).splits || {}; return Object.keys(ev).map(k => ({ fecha: new Date(ev[k].date * 1000).toISOString().slice(0, 10), factor: ev[k].numerator / ev[k].denominator })); });
+    const K = NUCLEO.corregirSerie(H.filter(x => x.date >= desde && x.c > 0).map(x => [x.date.slice(0, 10), red(x.o || x.c), red(x.h || x.c), red(x.l || x.c), red(x.c), Math.round(x.v || 0)]), sp);
+    if (K.ajustes.length) console.error('  (corregido por ' + K.ajustes.map(a => 'el split de ' + NUCLEO.splitTxt(a.factor) + ' del ' + a.fecha).join(' y ') + ')');
+    const pes = sinAbierta(K.serie, 20);
     const cc = {}; (await json('https://api.argentinadatos.com/v1/cotizaciones/dolares/contadoconliqui')).forEach(x => { if (x.venta > 0) cc[x.fecha.slice(0, 10)] = x.venta; });
     const F = Object.keys(cc).sort(); let j = -1; const usd = [];
     for (const x of pes) { while (j + 1 < F.length && F[j + 1] <= x[0]) j++; if (j < 0 || NUCLEO.diasEntre(F[j], x[0]) > 7) continue; const c = cc[F[j]]; usd.push([x[0], red(x[1] / c), red(x[2] / c), red(x[3] / c), red(x[4] / c), x[5]]); }
