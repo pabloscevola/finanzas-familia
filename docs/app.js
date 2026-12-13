@@ -6,8 +6,9 @@
 const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
-  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe, splitTxt, ADR_AR, accionesParecidas } = NUCLEO;
-const VERSION = '1.41.0';
+  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe, splitTxt, ADR_AR, accionesParecidas,
+  normTxt, claveComercio, usdDeNota, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, cargosDe, CARGO_MARGEN } = NUCLEO;
+const VERSION = '1.42.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -231,7 +232,8 @@ function colaCard() {
 
 function reindex() {
   S.idx = {};
-  for (const m of S.d.movs) { const k = String(m.fecha).slice(0, 7); (S.idx[k] = S.idx[k] || []).push(m); }
+  // Lo que está por cobrar (percepciones, reintegros) no es gasto ni ingreso: no entra en el mes, el presupuesto ni Movimientos.
+  for (const m of S.d.movs) { if (m.tipo === COBRAR.tipo) continue; const k = String(m.fecha).slice(0, 7); (S.idx[k] = S.idx[k] || []).push(m); }
   for (const k in S.idx) S.idx[k].sort((a, b) => b.fecha.localeCompare(a.fecha) || String(b.creado || '').localeCompare(String(a.creado || '')));
 }
 
@@ -440,6 +442,8 @@ function vMes() {
   ${cierreCard(ym)}
   ${fijosCard(ym)}
   ${revisarCard(ym)}
+  ${cargosCard(ym)}
+  ${cobrarCard()}
   ${claudeMesCard(ym, aq, aqNuevo)}
   ${personasCard(ym)}
   </div></div>`;
@@ -461,7 +465,7 @@ function mesPC(ym, t, comp, promGas, ritmo, mep, aq, aqNuevo) {
       <div class="leg"><span style="--c:var(--c-ess)">Esenciales ${corto(t.ess)}</span><span style="--c:var(--c-dis)">Discrecionales ${corto(t.dis)}</span>${t.otr ? `<span style="--c:var(--c-otr)">Otros ${corto(t.otr)}</span>` : ''}<span style="--c:var(--c-aho)">Ahorro ${corto(Math.max(0, t.bal))}</span></div></div>
       ${T.html}</div>
   </div><div>
-    ${cierreCard(ym)}${vencMesCard(ym)}${fijosCard(ym)}${revisarCard(ym)}${claudeMesCard(ym, aq, aqNuevo)}${personasCard(ym)}
+    ${cierreCard(ym)}${vencMesCard(ym)}${fijosCard(ym)}${revisarCard(ym)}${cargosCard(ym)}${cobrarCard()}${claudeMesCard(ym, aq, aqNuevo)}${personasCard(ym)}
   </div></div>`;
 }
 /** Presupuesto del mes como tabla (computadora): gastado, tope, uso con el ritmo del mes, disponible y promedio. */
@@ -700,7 +704,7 @@ function personasCard(ym) {
 /* ───────── Vista: Movimientos ───────── */
 function vMovs() {
   const F = S.filtro;
-  let lista = F.alcance === 'anio' ? S.d.movs.filter(m => m.fecha.startsWith(S.ym.slice(0, 4))) : movs(S.ym).slice();
+  let lista = F.alcance === 'anio' ? S.d.movs.filter(m => m.tipo !== COBRAR.tipo && m.fecha.startsWith(S.ym.slice(0, 4))) : movs(S.ym).slice();
   const q = F.q.trim().toLowerCase();
   lista = lista.filter(m => (!F.tipo || m.tipo === F.tipo) && (!F.cat || m.categoria === F.cat) && (!F.quien || m.quien === F.quien) && (!F.metodo || m.metodo === F.metodo) &&
     (!q || [m.nota, m.categoria, m.subcategoria, m.para, m.metodo, String(Math.round(m.monto))].join(' ').toLowerCase().includes(q)));
@@ -1022,13 +1026,14 @@ function vImportar() {
   } else {
     const todos = I.grupos.flatMap(g => g.items);
     const sel = todos.filter(x => x.ok && importable(x));
-    const sum = sel.reduce((a, x) => a + (x.tipo === 'ingreso' || x.clase === 'reintegro' ? -1 : 1) * x.ars, 0);
+    const sum = sel.reduce((a, x) => a + (x.tipo === COBRAR.tipo ? 0 : (x.tipo === 'ingreso' || x.clase === 'reintegro' ? -1 : 1) * x.ars), 0);
     const nDup = todos.filter(x => REP_YA.test(x.flag || '')).length, nOtra = todos.filter(x => REP_PREG.test(x.flag || '')).length, nFecha = todos.filter(x => x.aviso).length;
     h += `<div class="card"><h2>Revisión<small>${I.grupos.length} ${I.grupos.length === 1 ? 'resumen' : 'resúmenes'} · ${todos.length} renglones</small></h2>
       ${I.errores?.length ? `<div class="alert"><div><b>No se pudieron leer:</b> ${esc(I.errores.join(' · '))}. Prueben de nuevo con esos solos o con una foto.</div></div>` : ''}
       ${nDup ? `<div class="alert info"><div><b>${nDup} renglones ya estaban cargados</b> (iguales o desglosados en varios movimientos). Quedan sin tildar para no contarlos dos veces; revisalos igual.</div></div>` : ''}
       ${nOtra ? `<div class="alert"><div><b>${nOtra === 1 ? 'Un renglón coincide' : nOtra + ' renglones coinciden'} con otro movimiento</b> (mismo monto y fecha, de otra persona, otra tarjeta u otro medio de pago). ${nOtra === 1 ? 'Queda tildado' : 'Quedan tildados'}: destildalo solo si es el mismo gasto.</div></div>` : ''}
       ${nFecha ? `<div class="alert"><div><b>${nFecha === 1 ? 'Un renglón tiene' : nFecha + ' renglones tienen'} la fecha fuera del período del resumen.</b> Mirá la marca de cada uno: si se pudo, se corrigió el año.</div></div>` : ''}
+      ${impComprasUsd(I).map(impCompraHtml).join('')}
       <div class="chk"><input type="checkbox" id="imp-fut" data-on="imp-fut" ${I.futuras ? 'checked' : ''}><label for="imp-fut">Crear las cuotas futuras de las compras en cuotas<span class="hint">Se proyectan el 1° de cada mes; si después vienen en el resumen se detectan como ya cargadas</span></label></div></div>`;
     if (esPC()) { $('#v-importar').innerHTML = impBandejaPC(I, todos, sel, sum, h); impPersistir(); return; }
     I.grupos.forEach((g, gi) => { h += impGrupoCard(g, gi); });
@@ -1059,9 +1064,9 @@ function impGrupoCard(g, gi, ver, filtro) {
     ${ctl ? `<div><b class="num">${totTxt}</b><span>total a pagar</span></div><div><b class="${ctl.ok ? 'ok' : 'ko'}">${ctl.ok ? '✓ cierra' : esc(ctl.txt)}</b><span>${ctl.ok ? 'control del resumen' : 'no cierra: revisar'}</span></div>` : ''}</div>
     ${acl ? `<div class="alert ${ctl && !ctl.ok ? '' : 'info'}" style="margin:0 0 12px"><div>${esc(acl)}</div></div>` : ctl && !ctl.ok ? '<div class="alert" style="margin:0 0 12px"><div>Lo leído no coincide con el total a pagar. Compará con el PDF: puede faltar o sobrar un renglón.</div></div>' : ''}
     ${filtro ? filtro : ''}<div>${g.items.map((x, i) => !ver || ver(x) ? `<div class="it ${x.ok ? '' : 'off'}"><input type="checkbox" data-on="imp-ok" data-g="${gi}" data-i="${i}" ${x.ok ? 'checked' : ''} aria-label="Incluir">
-      <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(ddmm(x.fechaReal || x.fecha))}${x.fechaReal && !x.cobrado ? ' · cuenta en ' + esc(ymNom(x.fecha.slice(0, 7))) : ''}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.cobrado ? ' · ' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${impTags(x)}</div>
-      <div class="r num"><b>${x.tipo === 'ingreso' ? '+' : x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
-      ${NO_IMPORTA[x.clase] ? `<div class="sel mut small">${NO_IMPORTA[x.clase]}</div>` : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
+      <div><b>${esc(x.descripcion)}</b><div class="small mut">${esc(ddmm(x.fechaReal || x.fecha))}${x.fechaReal && !x.cobrado ? ' · cuenta en ' + esc(ymNom(x.fecha.slice(0, 7))) : ''}${x.cuota ? ' · cuota ' + esc(x.cuota) : ''}${x.clase === 'impuesto' ? ' · impuesto' : ''}${x.clase === 'percepcion' ? ' · percepción' : ''}${x.cobrado ? ' · ' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ', cuenta para el mes siguiente' : ''}</div>${impTags(x)}</div>
+      <div class="r num"><b>${x.tipo === 'ingreso' || x.cobroDe ? '+' : x.sentido === 'credito' ? '−' : ''}${ars(x.ars)}</b>${x.moneda === 'USD' ? `<div class="small mut">${usd(x.monto)}</div>` : ''}</div>
+      ${NO_IMPORTA[x.clase] ? `<div class="sel mut small">${NO_IMPORTA[x.clase]}</div>` : x.tipo === COBRAR.tipo ? impCobrarHtml(x, gi, i) : `<div class="sel"><select data-on="imp-cat" data-g="${gi}" data-i="${i}" aria-label="Categoría">${(x.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro')).map(c => `<option ${c.n === x.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select>
     <select data-on="imp-sub" data-g="${gi}" data-i="${i}" aria-label="Subcategoría">${subsDe(x.tipo, x.categoria).map(s => `<option ${s === x.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>`}</div>` : '').join('')}</div></div>`;
 }
 /* Resúmenes en la computadora, como bandeja (Linear): los archivos a la izquierda y los renglones del elegido a la derecha,
@@ -1106,7 +1111,6 @@ function leerArchivo(file) {
     r.onerror = () => rej(new Error('No se pudo leer el archivo'));
   });
 }
-const normTxt = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 /** Persona cuyo nombre aparece en el texto. Sirve también con apodos: "Soli" reconoce a "Solange" (mismas 3 primeras letras). */
 function personaEnTexto(txt) {
   const w = palabras(txt);
@@ -1151,19 +1155,7 @@ const esMovCuentaMP = x => MOV_CUENTA_MP.test(normTxt(x.descripcion).trim()) || 
  * separar lo que empieza igual y va a otra categoría. En las transferencias la clave es el nombre entero.
  * vieja: la clave de antes de la app 1.39.0 (las dos primeras palabras tal cual), para que las reglas guardadas sigan valiendo.
  */
-const PROCESADOR = /^(merpago|mercadopago|mercado pago|mp|dlo|dlocal|payu|google|paypal|ar)\s*\*\s*/;
-const SIN_CLAVE = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'en', 'sa', 'srl', 'sas', 'com', 'www', 'arg', 'deb', 'aut', 'debito', 'automatico', 'contado', 'suc', 'sucursal', 'the', 'soy', 'tu', 'mi', 'san', 'santa']);
-function claveComercio(desc) {
-  let t = normTxt(desc).trim();
-  const vieja = t.replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
-  const transf = /^transferencia (enviada|recibida)\s/.test(t);
-  t = t.replace(/^(transferencia (enviada|recibida)|reembolso( de)?|devolucion( de)?)\s+/, '');
-  for (let i = 0; i < 4 && PROCESADOR.test(t); i++) t = t.replace(PROCESADOR, '');
-  const w = t.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(x => x.length > 2 && !/\d/.test(x) && !SIN_CLAVE.has(x));
-  if (!w.length) return { k1: '', k2: '', vieja };
-  if (transf) return { k1: w.slice(0, 4).join(' '), k2: '', vieja };
-  return { k1: w[0], k2: w.length > 1 ? w[0] + ' ' + w[1] : '', vieja };
-}
+// claveComercio está en nucleo.js: la usan también los cargos que se repiten y el servidor.
 /** Las reglas se aplican a consumos, devoluciones e ingresos; los impuestos tienen su categoría y lo demás no se importa. */
 const CON_REGLA = { consumo: 1, reintegro: 1, ingreso: 1 };
 /** Regla aprendida del comercio: primero las dos palabras, después la primera y por último la clave vieja. */
@@ -1204,9 +1196,21 @@ function armarItems(g) {
   const metodo = esTj ? rol('tarjeta') : /mercado/i.test(g.tarjeta) ? rol('billetera') : rol('transferencia');
   const tjMP = esTj && /mercado ?pago|\bmp\b/.test(normTxt(g.tarjeta));
   const cierre = /^\d{4}-\d{2}-\d{2}$/.test(r.cierre || '') ? r.cierre : '';
+  const pendPercep = percepPendientes(g.tarjeta);
   g.items = (r.items || []).filter(x => x && x.monto > 0).map(x => {
-    const tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto', clase = x.clase || 'consumo';
-    const ars = Math.round((x.moneda === 'USD' ? x.monto * g.usd : x.monto) * 100) / 100;
+    let tipo = x.clase === 'ingreso' ? 'ingreso' : 'gasto', clase = x.clase || 'consumo';
+    let ars = Math.round((x.moneda === 'USD' ? x.monto * g.usd : x.monto) * 100) / 100;
+    // La percepción RG 5617 y su devolución no son gasto: quedan por cobrar. Manda la descripción, aunque Claude la deje como impuesto.
+    let porCob = false, devDe = 0;
+    if (clase === 'percepcion' || (esPercepcion(x.descripcion) && (clase === 'impuesto' || clase === 'consumo' || clase === 'reintegro'))) {
+      porCob = true; tipo = COBRAR.tipo;
+      clase = clase === 'reintegro' || x.sentido === 'credito' || (x.sentido !== 'cargo' && esDevPercepcion(x.descripcion)) ? 'reintegro' : 'percepcion';
+      if (clase === 'reintegro') {
+        // La devolución puede venir en dólares: vale lo que valía la percepción que cancela.
+        const cerca = pendPercep.filter(q => !q.usada && Math.abs(q.monto - ars) <= (x.moneda === 'USD' ? q.monto * 0.1 : 1)).sort((a, b) => Math.abs(a.monto - ars) - Math.abs(b.monto - ars))[0];
+        if (cerca) { cerca.usada = true; devDe = cerca.monto; if (x.moneda === 'USD') ars = cerca.monto; }
+      }
+    }
     const cuota = /^\d+\/\d+$/.test(String(x.cuota || '').replace(/\s/g, '')) ? String(x.cuota).replace(/\s/g, '') : '';
     const k = cuota ? Number(cuota.split('/')[0]) : 1;
     // El año mal leído se corrige con el cierre, o queda marcado para revisar.
@@ -1218,12 +1222,15 @@ function armarItems(g) {
     if (k > 1) { if (valida) { real = fp.fecha; fecha = ymAdd(fp.fecha.slice(0, 7), k - 1) + '-01'; if (fecha.slice(0, 7) > ymC) fecha = ymC + '-01'; } else fecha = ymC + '-01'; }
     let cat = x.categoria, sub = x.subcategoria;
     // La regla aprendida manda sobre lo que eligió Claude.
-    const regla = CON_REGLA[clase] ? reglaDe(x.descripcion, tipo) : null;
+    const regla = !porCob && CON_REGLA[clase] ? reglaDe(x.descripcion, tipo) : null;
     if (regla) { cat = regla.cat; sub = regla.sub; }
-    if (x.clase === 'impuesto') { cat = rol('catImpuestos'); sub = rol('subImpuestos'); }
+    if (clase === 'impuesto') { cat = rol('catImpuestos'); sub = rol('subImpuestos'); }
     const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
-    if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? rol('catOtrosIngresos') : rol('catImpuestos'); sub = ''; }
-    if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
+    if (porCob) { cat = COBRAR.cat; sub = COBRAR.percep; }
+    else {
+      if (!lista.some(c => c.n === cat)) { cat = tipo === 'ingreso' ? rol('catOtrosIngresos') : rol('catImpuestos'); sub = ''; }
+      if (!subsDe(tipo, cat).includes(sub)) sub = subsDe(tipo, cat)[0] || '';
+    }
     const deClaude = regla && (regla.cat !== x.categoria || regla.sub !== x.subcategoria) && lista.some(c => c.n === x.categoria) ? x.categoria + (x.subcategoria ? ' / ' + x.subcategoria : '') : '';
     const nuevo = !regla && clase === 'consumo' && !!claveComercio(x.descripcion).k1;
     // Sueldos y débitos de fin de mes (Ajustes → Fin de mes) cuentan para el mes siguiente: son la plata o el gasto de ese mes.
@@ -1236,12 +1243,11 @@ function armarItems(g) {
     }
     const cuentaMP = tjMP && esMovCuentaMP(x);
     const sentido = x.sentido === 'credito' || x.sentido === 'cargo' ? x.sentido : clase === 'pago' || clase === 'reintegro' ? 'credito' : 'cargo';
-    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, subIA: sub, regla: regla ? regla.key : '', deClaude, nuevo, aviso: fp.aviso, quien: quienIt, quienFijo, metodo: cuentaMP ? rol('billetera') : metodo, cuentaMP, cobrado, fechaReal: real || cobrado, ok: !NO_IMPORTA[clase] };
+    return { fecha, descripcion: x.descripcion || '', monto: x.monto, moneda: x.moneda || 'ARS', ars, cuota, clase, sentido, tipo, categoria: cat, subcategoria: sub, catIA: cat, subIA: sub, regla: regla ? regla.key : '', deClaude, nuevo, aviso: fp.aviso, quien: quienIt, quienFijo, metodo: cuentaMP ? rol('billetera') : metodo, cuentaMP, cobrado, fechaReal: real || cobrado, ok: !NO_IMPORTA[clase], devDe, usdCompra: Number(x.usd) > 0 && x.moneda !== 'USD' ? Number(x.usd) : 0 };
   });
 }
 /** Tipos de cambio con los que la planilla vieja pasaba a pesos los consumos en dólares. */
 const TC_PLANILLA = [1662.9, 2138.5];
-const usdDeNota = n => { const m = /\(US\$ ([\d.]+)\)/.exec(n || ''); return m ? Number(m[1]) : null; };
 /** ¿El movimiento ya cargado tiene el mismo importe que el renglón? En dólares compara los dólares, no los pesos. */
 function mismoImporte(m, it) {
   const sg = it.clase === 'reintegro' ? -1 : 1;
@@ -1277,17 +1283,25 @@ function detectarRepetidos() {
   // Dos cuotas distintas de la misma compra (la 1/6 de octubre y la 2/6 de noviembre) no son el mismo cargo.
   const otraCuota = (m, it) => !!(m.cuota && it.cuota && m.cuota !== it.cuota);
   for (const it of todos) { if (esMarcaRep(it.flag) || /mes cerrado/.test(it.flag || '')) { it.flag = ''; it.ok = importable(it); } }
+  // Una percepción que ya estaba cargada como gasto (antes de la app 1.42.0) también es la misma.
+  const mismoTipo = (m, it) => m.tipo === it.tipo || (it.tipo === COBRAR.tipo && m.tipo === 'gasto' && esPercepcion(m.nota));
   // 1) Iguales a un movimiento ya cargado (mismo importe, ±4 días). Primero de la misma persona;
   //    si solo coincide con uno de otra persona (dos gimnasios iguales), queda tildado con un aviso.
   //    Si el otro vino del resumen de otra tarjeta (las comisiones de dos tarjetas del mismo banco), no es repetido: queda tildado con la nota.
   for (const it of todos) {
     if (!importable(it)) continue;
-    const cands = conTanda(it).filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && dias(m, it) <= 4 && !otraCuota(m, it) && mismoImporte(m, it));
+    const cands = conTanda(it).filter(m => !usados.has(m.id) && mismoTipo(m, it) && m.metodo === it.metodo && dias(m, it) <= 4 && !otraCuota(m, it) && mismoImporte(m, it));
     const dup = cands.find(m => m.quien === it.quien && !otraTarjeta(m, it));
     if (dup) { usados.add(dup.id); it.flag = dup.archivo ? 'ya está en esta tanda (' + dup.archivo + ')' : 'ya cargado el ' + ddmm(fr(dup)); it.ok = false; continue; }
     const otraTj = cands.find(m => m.quien === it.quien);
     if (otraTj) it.flag = 'hay uno igual en ' + otraTj.origen.slice(8) + ' el ' + ddmm(fr(otraTj)) + ': son dos cargos, uno por tarjeta';
     else if (cands.length) it.flag = 'hay uno igual de ' + (cands[0].quien || 'otra persona') + ' el ' + ddmm(fr(cands[0])) + ': ¿es el mismo?';
+  }
+  // 1') Un ingreso que es el cobro de un reintegro ya anotado con "Ya lo cobré" (Mes, Por cobrar).
+  for (const it of todos) {
+    if (it.flag || it.tipo !== 'ingreso' || !importable(it)) continue;
+    const dup = S.d.movs.find(m => !usados.has(m.id) && m.tipo === COBRAR.tipo && m.subcategoria === COBRAR.reint && m.monto < 0 && Math.abs(-m.monto - it.ars) < 1 && dias0(m.fecha, it.fecha) <= 10);
+    if (dup) { usados.add(dup.id); it.flag = 'ya cargado el ' + ddmm(dup.fecha) + ' (cobro de un reintegro)'; it.ok = false; }
   }
   // 1a) Cuotas ya cargadas (o proyectadas): misma cuota k/n, mismo importe y persona, en ese mes o uno al lado.
   //     Las cargadas antes de 1.11 usaban el mes del resumen y pueden estar corridas un mes.
@@ -1332,7 +1346,7 @@ function detectarRepetidos() {
   const detalle = L => L.map(m => (m.nota || m.subcategoria) + ' ' + cortoV(m.monto)).join(' + ');
   // 2) Ya cargados desglosados: 2 a 4 filas del mismo día y persona que suman exacto
   for (const it of todos) {
-    if (it.flag || !importable(it)) continue;
+    if (it.flag || !importable(it) || it.tipo === COBRAR.tipo) continue;
     const cand = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === it.tipo && m.metodo === it.metodo && m.quien === it.quien && m.monto < it.ars && dias(m, it) <= 1 && !otraTarjeta(m, it)).slice(0, 16);
     const hallado = sumanLo(it, cand);
     if (hallado) { hallado.forEach(m => usados.add(m.id)); it.flag = 'ya cargado desglosado en ' + hallado.length + ': ' + detalle(hallado); it.ok = false; }
@@ -1340,7 +1354,7 @@ function detectarRepetidos() {
   // 3) Lo mismo con otro medio de pago o de otra persona (mismo importe, ±1 día; o 2 a 4 filas que suman lo mismo):
   //    queda tildado con la pregunta. No se descarta solo: un descarte equivocado es un gasto que no se ve.
   for (const it of todos) {
-    if (it.flag || !importable(it)) continue;
+    if (it.flag || !importable(it) || it.tipo === COBRAR.tipo) continue;
     const k = cuotaK(it.cuota), mismaCuota = m => k === 1 ? cuotaK(m.cuota) === 1 : m.cuota === it.cuota;
     const igual = conTanda(it).find(m => !usados.has(m.id) && m.tipo === it.tipo && dias(m, it) <= 1 && mismaCuota(m) && mismoImporte(m, it));
     if (igual) { usados.add(igual.id); it.flag = 'hay uno igual con ' + (igual.metodo || 'otro medio') + ', de ' + (igual.quien || 'otra persona') + ', el ' + ddmm(fr(igual)) + ': ¿es el mismo?'; continue; }
@@ -1353,7 +1367,8 @@ function detectarRepetidos() {
       it.flag = 'hay ' + hallado.length + ' que suman lo mismo, de ' + uno(hallado, 'quien') + ' con ' + uno(hallado, 'metodo') + ' (' + detalle(hallado) + '): ¿es el mismo?';
     }
   }
-  for (const it of todos) if (!it.flag && cerrado(it.fecha.slice(0, 7))) it.flag = 'cae en un mes cerrado';
+  impCobrosDeReintegros(todos);
+  for (const it of todos) if (!it.flag && it.tipo !== COBRAR.tipo && cerrado(it.fecha.slice(0, 7))) it.flag = 'cae en un mes cerrado';
   // Huella del resumen (cierre y total) contra la pestaña Resumenes: el mismo resumen subido de nuevo.
   for (const g of grupos) {
     const m = g.meta, tA = Number(m.totalARS) || 0, tU = Number(m.totalUSD) || 0;
@@ -1391,7 +1406,7 @@ async function impGuardar() {
   const lista = [], reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
   const cuotasFut = [];
   for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && importable(x))) {
-    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.cobrado ? ' (' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + (x.cuentaMP ? MP_EXTRACTO : g.tarjeta), revisar: '', fechaReal: x.fechaReal || '' };
+    const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.devDe && x.moneda === 'USD' ? ' · devuelve la percepción de $' + montoTxt(x.devDe) : '') + (x.cobroDe ? ' · cobro de «' + x.cobroNota + '»' : '') + (x.cobrado ? ' (' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + (x.cuentaMP ? MP_EXTRACTO : g.tarjeta), revisar: '', fechaReal: x.fechaReal || '' };
     // El id queda fijo en el renglón: si hay que reintentar, se actualiza la misma fila en vez de duplicarla.
     m.id = x.id || (x.id = nuevoId());
     lista.push(m);
@@ -1399,7 +1414,7 @@ async function impGuardar() {
     // Lo corregido (categoría o subcategoría) se aprende con la clave del comercio. Si la primera palabra ya tiene otra
     // regla ("uber" → Transporte y esto es "UBER EATS"), se aprende con las dos primeras.
     const cambio = x.categoria !== x.catIA || (x.subIA != null && x.subcategoria !== x.subIA);
-    if (cambio && CON_REGLA[x.clase || 'consumo']) {
+    if (cambio && x.tipo !== COBRAR.tipo && CON_REGLA[x.clase || 'consumo']) {
       const k = claveComercio(x.descripcion), v = [x.categoria, x.subcategoria];
       let key = k.k2 && x.regla === k.k2 ? k.k2 : k.k1;
       if (key === k.k1 && k.k2 && reglas[k.k1] && JSON.stringify(reglas[k.k1]) !== JSON.stringify(v)) key = k.k2;
@@ -1416,6 +1431,8 @@ async function impGuardar() {
       if (!yaEsta(ym, c + '/' + n, m.monto)) lista.push(Object.assign({}, m, { id: x.idf[c] || (x.idf[c] = nuevoId()), fecha: ym + '-01', cuota: c + '/' + n, origen: 'cuotas' }));
     }
   }
+  // La compra de dólares del extracto, si se tildó: los consumos en dólares de ese resumen pasan al dólar de la compra.
+  for (const c of impComprasUsd(I)) if (I.grupos[c.gi].items[c.i].revaluar) Array.prototype.push.apply(lista, revaluados(c.rev, MARCA_USD + ' del ' + ddmm(c.fecha)));
   if (!lista.length) { toast('No hay nada seleccionado'); return; }
   const grupos = I.grupos;
   I.guardando = true; render();
@@ -1601,6 +1618,7 @@ function vAnio() {
       <tr><td><b>Total</b></td><td class="r num"><b>${corto(sum(1))}</b></td><td class="r num"><b>${corto(sum(2))}</b></td><td class="r num"><b>${corto(sum(3))}</b></td><td class="r num"><b>${sum(2) ? pct(sum(3) / sum(2)) : '—'}</b></td></tr></tbody></table></div>
       ${prev ? `<p class="small mut">Fuera del presupuesto: ${ars(prev)} de cuotas de compras anteriores a ${esc(ymNom(PA.desde))}.</p>` : ''}${sdA ? `<p class="small mut">Fuera de los topes: ${ars(sdA)} de efectivo sin detallar (arqueos).</p>` : ''}</div>`;
   }
+  h += cargosAnioCard(yr) + gananciasCard(yr);
   h += escenariosCard();
   $('#v-anio').innerHTML = h;
   const s = $('#fig-anio svg');
@@ -1656,7 +1674,8 @@ function tjSugerido(t, ym) {
   const s = { ARS: 0, USD: 0, r, pagado: !!(r.vencimiento && r.vencimiento <= fin), n: 0 };
   if (!s.pagado) { s.ARS = Number(r.totalARS) || 0; s.USD = Number(r.totalUSD) || 0; }
   for (const m of S.d.movs) {
-    if (m.origen !== 'resumen:' + t || m.tipo !== 'gasto') continue;
+    // Una percepción también se le debe a la tarjeta hasta que la devuelve, aunque no sea gasto.
+    if (m.origen !== 'resumen:' + t || (m.tipo !== 'gasto' && m.tipo !== COBRAR.tipo)) continue;
     const f = m.fechaReal || m.fecha, kn = cuotaKN(m.cuota);
     if (f <= r.cierre || f > fin || (kn && kn[0] > 1)) continue;
     const u = /\(US\$ ([\d.]+)\)/.exec(m.nota || '');
@@ -1668,7 +1687,7 @@ function tjSugerido(t, ym) {
 /** Balance de un mes con los saldos cargados. "fin" es el patrimonio financiero (sin bienes); "usdNeto", la posición neta en dólares. */
 function balance(ym) {
   const ip = invPN(ym), V = Object.assign({}, S.d.pnv[ym] || {}, ip.V), mep = mepDe(ym);
-  const b = { ym, mep, V, calc: ip.info, act: 0, liq: 0, bienes: 0, tj: 0, deu: 0, usdNeto: 0, cargados: 0, faltan: [], porTipo: {}, cuotas: cuotasPend(ym) };
+  const b = { ym, mep, V, calc: ip.info, act: 0, liq: 0, bienes: 0, tj: 0, deu: 0, usdNeto: 0, cargados: 0, faltan: [], porTipo: {}, cuotas: cuotasPend(ym), cobrar: porCobrarDe(S.d, finMes(ym), finMes(ym)).total };
   for (const p of S.d.pn) {
     const v = V[p.id]; if (v == null) { b.faltan.push(p.nombre); continue; }
     const a = p.moneda === 'USD' ? v * mep : v; b.cargados++;
@@ -1680,6 +1699,7 @@ function balance(ym) {
     if (V[o.idA] == null && V[o.idU] == null) { b.faltan.push(o.t); continue; }
     b.cargados++; b.tj += (V[o.idA] || 0) + (V[o.idU] || 0) * mep; b.usdNeto -= V[o.idU] || 0;
   }
+  b.act += b.cobrar;
   b.pas = b.tj + b.cuotas.t + b.deu; b.fin = b.act - b.pas; b.neto = b.fin + b.bienes; b.liqNeta = b.liq - b.tj; b.hay = b.cargados > 0;
   return b;
 }
@@ -1687,7 +1707,7 @@ function balance(ym) {
 function corrimiento(ym) {
   let t = 0;
   for (const m of S.d.movs) {
-    if (!m.fechaReal || m.fechaReal.slice(0, 7) !== ym || m.fecha.slice(0, 7) <= ym || cuotaKN(m.cuota)) continue;
+    if (m.tipo === COBRAR.tipo || !m.fechaReal || m.fechaReal.slice(0, 7) !== ym || m.fecha.slice(0, 7) <= ym || cuotaKN(m.cuota)) continue;
     if (m.tipo === 'ingreso') t += m.monto; else if (grupo(m.categoria) !== 'ahorro') t -= m.monto;
   }
   return t;
@@ -1763,6 +1783,7 @@ function vPatrimonio() {
     const f = filas(t); if (!f) continue;
     h += `<div class="pnh"><b>${nom}</b><span class="num mut">${b.porTipo[t] ? ars(b.porTipo[t]) : ''}</span></div>${d ? `<div class="small mut">${d}</div>` : ''}${f}`;
   }
+  if (b.cobrar) h += `<div class="pn"><div><b>Por cobrar</b><div class="d mut">Percepciones y reintegros pendientes al ${fechaNum(fin)} · se calcula con los movimientos</div></div><span class="num" style="text-align:right">${ars(b.cobrar)}</span></div>`;
   h += subt('Total activo', b.act + b.bienes);
   const actH = h; h = '';
   h += `<div class="grp">Pasivo</div><div class="pnh"><b>Tarjetas: saldo a pagar</b><span class="num mut">${b.tj ? ars(b.tj) : ''}</span></div>
@@ -2527,6 +2548,7 @@ function leerFi() {
   if (n && $('#fi-an')) { n.nombre = v('#fi-an'); n.clase = v('#fi-ac'); n.moneda = v('#fi-am'); n.base = Number(v('#fi-ab')) || 1; n.fuente = v('#fi-af'); n.idFuente = v('#fi-ai').trim(); }
   if (n && $('#fi-arat')) { n.subyacente = idAct(v('#fi-asub')); const r = parseCant(v('#fi-arat')); n.ratio = r > 0 ? r : ''; }
   if (f.k === 'seg') { set('motivo', '#sg-m'); set('nota', '#sg-n'); }
+  if (f.k === 'reint' || f.k === 'cobro') { set('nota', '#pc-n'); set('monto', '#pc-m'); set('fecha', '#pc-f'); set('categoria', '#pc-c'); set('subcategoria', '#pc-s'); set('quien', '#pc-q'); }
   if (f.k === 'regla') { set('activo', '#rg-a'); set('tipo', '#rg-t'); set('valor', '#rg-v'); set('nota', '#rg-n'); set('estado', '#rg-e'); }
   if (f.k === 'diario') for (const [k, sel] of [['activo', '#di-a'], ['fEntrada', '#di-fe'], ['moneda', '#di-m'], ['pEntrada', '#di-pe'], ['cantidad', '#di-q'], ['comisiones', '#di-c'], ['horizonte', '#di-h'], ['estrategia', '#di-es'], ['tesis', '#di-t'], ['stop', '#di-s'], ['objetivo', '#di-o'], ['revisar', '#di-r'],
     ['fSalida', '#di-fs'], ['pSalida', '#di-ps'], ['qSalida', '#di-qs'], ['comSalida', '#di-cs'], ['cumplida', '#di-cu'], ['notaSalida', '#di-ns']]) set(k, sel);
@@ -3854,7 +3876,7 @@ function ajustesPC(H) {
 const FB_VER = '13.4.0';
 const AVISOS_PUSH = [['alertas', 'Alertas de tus reglas', 'Cuando una regla empieza a cumplirse. Se revisan a las 19 h, con los precios del cierre.'], ['bonos', 'Pagos de bonos de la cartera', 'Hasta 5 días antes de cada pago de renta o amortización.'],
   ['diario', 'Revisión de una posición del diario', 'El día que pusiste para revisarla, a las 19 h.'], ['cierre', 'Mes sin cerrar', 'Los días 5, 10 y 15, si el mes anterior sigue abierto.'], ['quincena', 'Revisión de mitad de mes', 'Cuando el otro celular la genera.'],
-  ['fijos', 'Fijos sin confirmar', 'Dos días después de su fecha, si todavía no están en el mes.'], ['tarjetas', 'Resúmenes de tus tarjetas', 'Tres días antes del vencimiento y el mismo día; también cuando el resumen siguiente ya debería haber llegado y no se cargó.'],
+  ['fijos', 'Fijos sin confirmar', 'Dos días después de su fecha, si todavía no están en el mes.'], ['tarjetas', 'Resúmenes de tus tarjetas', 'Tres días antes del vencimiento y el mismo día; también cuando el resumen siguiente ya debería haber llegado y no se cargó, y si pasan dos resúmenes sin la devolución de una percepción.'],
   ['vencimientos', 'Vencimientos', 'Los que cargan en Ajustes (expensas, patente, seguros): unos días antes y el mismo día, salvo que ya estén pagados.'],
   ['veredictos', 'Cambios de veredicto', 'Cuando el motor cambia el veredicto de un activo de la cartera o de la lista en alguno de los tres plazos (a las 19 h, con los cierres; con una posición en el diario, solo en su plazo). Las salidas de una zona de entrada no avisan.']];
 /** Avisos que existían cuando el celular activó las notificaciones (los de la versión 1.23.0, si no lo guardó). */
@@ -3917,10 +3939,280 @@ function respaldoCard() {
     <p class="small mut">Versión de la app ${VERSION}</p></div>`;
 }
 
+/* ───────── Por cobrar, cargos que se repiten y lista para Ganancias (etapa 7) ─────────
+   Un movimiento "por cobrar" (tipo COBRAR.tipo) no es gasto ni ingreso: no entra en el mes, el presupuesto ni Movimientos.
+   Positivo: nace el crédito (una percepción RG 5617 del resumen, un reintegro que se espera). Negativo: se cobró.
+   El cálculo está en nucleo.js (porCobrarDe y cargosDe), el mismo que usa el servidor para avisar. */
+const esCobrar = m => m.tipo === COBRAR.tipo;
+const MARCA_USD = ' · dólar de la compra';
+const haceTxt = d => d < 1 ? 'hoy' : d === 1 ? 'ayer' : d < 60 ? 'hace ' + d + ' días' : 'hace ' + Math.round(d / 30) + ' meses';
+const pctS = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + (Math.abs(x) * 100).toFixed(1).replace('.', ',') + '%';
+/** Pesos con centavos (los importes de un resumen se comparan al centavo). */
+const arsC = n => { const a = Math.abs(n || 0); return OCULTO ? '$ ' + TAPA : (n < 0 ? '−$ ' : '$ ') + a.toLocaleString('es-AR', { minimumFractionDigits: Number.isInteger(a) ? 0 : 2, maximumFractionDigits: 2 }); };
+const sinUsd = n => String(n || '').replace(/\s*\(US\$ [\d.]+\)/, '');
+const tjCorta = t => String(t || '').split('·')[0].trim();
+const pcEstado = () => S.pc || (S.pc = { tc: {}, ver: '' });
+
+/** Percepciones RG 5617 y sus devoluciones que quedaron cargadas como gasto (antes de la app 1.42.0), por mes. */
+function percepComoGasto() {
+  const o = {};
+  for (const m of S.d.movs) if (m.tipo === 'gasto' && esPercepcion(m.nota)) { const k = m.fecha.slice(0, 7); (o[k] = o[k] || []).push(m); }
+  return Object.keys(o).sort().map(ym => ({ ym, movs: o[ym], neto: red2(sumaMonto(o[ym])) }));
+}
+/** Percepciones que esperan su devolución: las que están por cobrar y las viejas que siguen cargadas como gasto. */
+function percepPendientes(tarjeta) {
+  const L = porCobrarDe(S.d, hoy()).pendientes.filter(p => p.sub === COBRAR.percep).map(p => ({ id: p.id, fecha: p.fecha, monto: p.monto, tarjeta: p.tarjeta }));
+  const V = S.d.movs.filter(m => m.tipo === 'gasto' && esPercepcion(m.nota)), neg = V.filter(m => m.monto < 0).map(m => -m.monto);
+  V.filter(m => m.monto > 0).forEach(m => {
+    const i = neg.findIndex(n => Math.abs(n - m.monto) < 1), o = String(m.origen || '');
+    if (i >= 0) neg.splice(i, 1); else L.push({ id: m.id, fecha: m.fecha, monto: m.monto, tarjeta: o.indexOf('resumen:') === 0 ? o.slice(8) : '' });
+  });
+  return L.filter(p => !tarjeta || !p.tarjeta || p.tarjeta === tarjeta);
+}
+/** Qué cambia en un mes si sus percepciones pasan a "por cobrar": el gasto del mes y el de comisiones, antes y después. */
+function efectoPasar(x) {
+  const t = tot(x.ym), sub = rol('subImpuestos'), com = sumaMonto(movs(x.ym).filter(m => m.tipo === 'gasto' && m.subcategoria === sub));
+  return { gasA: red2(t.gas), gasD: red2(t.gas - x.neto), comA: red2(com), comD: red2(com - sumaMonto(x.movs.filter(m => m.subcategoria === sub))) };
+}
+async function pasarPercepciones(ym) {
+  const x = percepComoGasto().find(p => p.ym === ym); if (!x) return false;
+  if (cerrado(ym)) { toast('Primero reabrí ' + ymNom(ym) + ': un mes cerrado no se cambia solo'); return false; }
+  return guardarMovs(x.movs.map(m => Object.assign({}, m, { tipo: COBRAR.tipo, categoria: COBRAR.cat, subcategoria: COBRAR.percep })), x.movs.length === 1 ? 'Pasada a por cobrar' : x.movs.length + ' pasadas a por cobrar');
+}
+
+/** Consumos en dólares de tarjeta que siguen al dólar provisorio (el MEP del cierre), por tarjeta y resumen. */
+function usdProvisorios() {
+  const R = S.d.resumenes || [], G = {};
+  for (const m of S.d.movs) {
+    const o = String(m.origen || ''), u = usdDeNota(m.nota);
+    if (m.tipo !== 'gasto' || o.indexOf('resumen:') !== 0 || u == null || !(u > 0) || !m.monto || /dólar de la compra/.test(m.nota) || esPercepcion(m.nota)) continue;
+    const t = o.slice(8); if (!cfg().tarjetas.includes(t)) continue;
+    const f = cuotaKN(m.cuota) ? m.fecha : m.fechaReal || m.fecha, r = R.filter(x => x.tarjeta === t && x.cierre >= f).sort((a, b) => a.cierre < b.cierre ? -1 : 1)[0];
+    const k = t + '|' + (r ? r.cierre : ''), g = G[k] = G[k] || { k, tarjeta: t, cierre: r ? r.cierre : '', totalUSD: r ? Number(r.totalUSD) || 0 : 0, movs: [], usd: 0, ars: 0 };
+    g.movs.push(m); g.usd = red2(g.usd + u * Math.sign(m.monto)); g.ars = red2(g.ars + m.monto);
+  }
+  return Object.keys(G).map(k => G[k]).sort((a, b) => a.cierre < b.cierre ? -1 : a.cierre > b.cierre ? 1 : 0);
+}
+/** Esos consumos con otro dólar: cada uno antes y después, el total y cuánto cambia el gasto de cada mes. */
+function revaluo(g, tc) {
+  if (!g || !(tc > 0)) return null;
+  const filas = g.movs.map(m => { const u = usdDeNota(m.nota); return { m, usd: u, antes: m.monto, despues: red2(u * tc) * (m.monto < 0 ? -1 : 1) }; });
+  const meses = {}; filas.forEach(f => { const k = f.m.fecha.slice(0, 7); meses[k] = red2((meses[k] || 0) + f.despues - f.antes); });
+  const antes = red2(sumaMonto(g.movs)), despues = red2(filas.reduce((a, f) => a + f.despues, 0));
+  return { tc, filas, antes, despues, dif: red2(despues - antes), meses };
+}
+const revaluados = (R, marca) => R.filas.map(f => Object.assign({}, f.m, { monto: f.despues, nota: f.m.nota + marca }));
+function revaluoHtml(R) {
+  const efecto = Object.keys(R.meses).sort().map(k => 'el gasto de ' + ymNom(k) + (R.meses[k] >= 0 ? ' sube ' : ' baja ') + arsC(Math.abs(R.meses[k])) + (cerrado(k) ? ' (mes cerrado: cambia su ahorro)' : '')).join('; ');
+  return `<div class="scroll"><table class="tbl compacta"><thead><tr><th>Consumo</th><th class="r">Antes</th><th class="r">Después</th></tr></thead><tbody>
+    ${R.filas.map(f => `<tr><td>${esc(sinUsd(f.m.nota))}<div class="small mut">${esc(ddmm(f.m.fechaReal || f.m.fecha))} · ${usd2(f.usd)}</div></td><td class="r num">${arsC(f.antes)}</td><td class="r num">${arsC(f.despues)}</td></tr>`).join('')}
+    <tr><td><b>Total</b></td><td class="r num"><b>${arsC(R.antes)}</b></td><td class="r num"><b>${arsC(R.despues)}</b></td></tr></tbody></table></div>
+    <p class="small mut">Con el dólar a ${arsC(R.tc)}, ${esc(efecto)}.</p>`;
+}
+async function aplicarRevaluo(k) {
+  const pc = pcEstado(), g = usdProvisorios().find(x => x.k === k), R = revaluo(g, parseMonto(pc.tc[k])); if (!R) return false;
+  pc.ver = '';
+  return guardarMovs(revaluados(R, MARCA_USD + ': ' + montoTxt(R.tc)), R.filas.length === 1 ? 'Revaluado con el dólar de la compra' : R.filas.length + ' revaluados con el dólar de la compra');
+}
+/** Compras de dólares que trae la tanda (un extracto de cuenta), cada una con los consumos en dólares que puede revaluar. */
+function impComprasUsd(I) {
+  const out = [], tomados = {}, U = usdProvisorios();
+  if (!U.length) return out;
+  I.grupos.forEach((g, gi) => g.items.forEach((x, i) => {
+    if (!(x.usdCompra > 0) || !(x.monto > 0) || x.moneda === 'USD') return;
+    const tc = red2(x.monto / x.usdCompra), fecha = x.cobrado || x.fechaReal || x.fecha, ref = mepEn(fecha);
+    if (ref > 0 && (tc < ref * 0.5 || tc > ref * 2)) return;
+    const tol = Math.max(0.5, x.usdCompra * 0.01), libres = U.filter(p => !tomados[p.k] && (!p.cierre || p.cierre <= fecha));
+    const p = libres.find(p => Math.abs(p.totalUSD - x.usdCompra) <= tol || Math.abs(p.usd - x.usdCompra) <= tol) || libres[libres.length - 1];
+    if (!p) return;
+    tomados[p.k] = 1; out.push({ gi, i, fecha, usd: x.usdCompra, tc, g: p, rev: revaluo(p, tc) });
+  }));
+  return out;
+}
+function impCompraHtml(c) {
+  const x = S.imp.grupos[c.gi].items[c.i], n = c.g.movs.length;
+  return `<div class="alert info"><div><b>Compra de dólares del ${esc(ddmm(c.fecha))}: ${usd2(c.usd)} a ${arsC(c.tc)}.</b> ${n === 1 ? 'Hay un consumo' : 'Hay ' + n + ' consumos'} en dólares de ${esc(tjCorta(c.g.tarjeta))}${c.g.cierre ? ' (resumen del ' + esc(ddmm(c.g.cierre)) + ')' : ''} valuado${n === 1 ? '' : 's'} con el dólar provisorio del cierre.
+    ${revaluoHtml(c.rev)}<label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-on="imp-usd" data-g="${c.gi}" data-i="${c.i}" ${x.revaluar ? 'checked' : ''}> Revaluarlo${n === 1 ? '' : 's'} con ese dólar al guardar</label></div></div>`;
+}
+/** Un renglón que no es gasto ni ingreso en la revisión de un resumen. */
+function impCobrarHtml(x, gi, i) {
+  if (x.cobroDe) return `<div class="sel mut small" style="display:block">Es el cobro de «${esc(x.cobroNota)}», que estaba por cobrar: no es un ingreso nuevo. <button class="lnk" data-act="imp-nocobro" data-g="${gi}" data-i="${i}">No es ese cobro</button></div>`;
+  return `<div class="sel mut small" style="display:block">${x.clase === 'reintegro' ? 'Devolución de una percepción' + (x.devDe ? ' de ' + arsC(x.devDe) : '') + ': no cambia el gasto' : 'Percepción a cuenta de Ganancias: queda por cobrar, no es gasto'}</div>`;
+}
+/** Un ingreso del extracto igual a un reintegro que estaba por cobrar es ese cobro, no un ingreso nuevo (se puede deshacer en la revisión). */
+function impCobrosDeReintegros(todos) {
+  const pend = porCobrarDe(S.d, hoy()).pendientes.filter(p => p.sub === COBRAR.reint), tomados = {};
+  todos.forEach(it => { if (it.cobroDe) tomados[it.cobroDe] = 1; });
+  for (const it of todos) {
+    if (it.tipo !== 'ingreso' || it.flag || it.noCobro || it.cobroDe || !importable(it) || it.moneda === 'USD') continue;
+    const p = pend.find(p => !tomados[p.id] && p.fecha <= it.fecha && Math.abs(p.monto - it.ars) < 1);
+    if (!p) continue;
+    tomados[p.id] = 1;
+    Object.assign(it, { cobroDe: p.id, cobroNota: p.nota, antes: { tipo: it.tipo, clase: it.clase, categoria: it.categoria, subcategoria: it.subcategoria }, tipo: COBRAR.tipo, clase: 'reintegro', categoria: COBRAR.cat, subcategoria: COBRAR.reint, nuevo: false });
+  }
+}
+
+/* Reintegros que se esperan cobrar (obra social, una compra devuelta). Criterio devengado: al anotarlo, el gasto de ese mes
+   baja (un gasto negativo en la categoría del gasto original) y nace el crédito; al cobrarlo, el crédito se cancela. */
+function pcRender() {
+  const f = S.fi; if (!f) return;
+  const hd = t => `<div class="hd"><h2>${t}</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>`;
+  let h = '';
+  if (f.k === 'reint') {
+    const cats = cfg().gastos.filter(c => c.grupo !== 'otro' && c.grupo !== 'ahorro');
+    h = hd('Reintegro que espero cobrar') + `<p class="small mut" style="margin-top:0">Para lo que pagaron y les van a devolver (la obra social, una compra devuelta). Se descuenta del gasto de ese mes y queda por cobrar hasta que entre la plata.</p>
+      <label class="f" for="pc-n">De qué es</label><input id="pc-n" type="text" value="${esc(f.nota)}" placeholder="Obra social: consulta">
+      <div class="row"><div><label class="f" for="pc-m">Importe a cobrar</label><input id="pc-m" type="text" inputmode="decimal" value="${esc(f.monto)}" placeholder="0"></div>
+        <div><label class="f" for="pc-f">Fecha del gasto</label><input id="pc-f" type="date" value="${esc(f.fecha)}"></div></div>
+      <div class="row"><div><label class="f" for="pc-c">Categoría del gasto</label><select id="pc-c" data-on="pc-cat">${cats.map(c => `<option ${c.n === f.categoria ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select></div>
+        <div><label class="f" for="pc-s">Subcategoría</label><select id="pc-s">${subsDe('gasto', f.categoria).map(s => `<option ${s === f.subcategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div></div>
+      <label class="f" for="pc-q">De quién</label><select id="pc-q">${cfg().personas.map(p => `<option ${p === f.quien ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+      <div class="row" style="margin-top:18px"><button class="btn" data-act="pc-guardar">Guardar</button></div>`;
+  } else if (f.k === 'cobro') {
+    const p = S.d.movs.find(m => m.id === f.id) || { nota: '', monto: 0, fecha: hoy() };
+    h = hd('Cobro de un reintegro') + `<p class="mut" style="margin-top:0"><b>${esc(p.nota)}</b> · esperaban ${arsC(p.monto)} desde el ${esc(ddmm(p.fecha))}.</p>
+      <div class="row"><div><label class="f" for="pc-m">Cuánto cobraron</label><input id="pc-m" type="text" inputmode="decimal" value="${esc(f.monto)}"></div>
+        <div><label class="f" for="pc-f">Cuándo</label><input id="pc-f" type="date" value="${esc(f.fecha)}"></div></div>
+      <p class="small mut">Si cobraron otro importe, la diferencia ajusta el gasto del mes del cobro.</p>
+      <div class="row" style="margin-top:18px"><button class="btn" data-act="pc-cobro-ok">Guardar el cobro</button><button class="btn sec" data-act="pc-cobro-no">No se va a cobrar</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn sec" data-act="pc-borrar">Borrar: lo anoté por error</button></div>`;
+  }
+  $('#sheet-body').innerHTML = h;
+}
+const FECHA_ISO = /^\d{4}-\d{2}-\d{2}$/;
+async function guardarReintegro() {
+  leerFi(); const f = S.fi; if (!f) return false;
+  const monto = parseMonto(f.monto), nota = String(f.nota || '').trim();
+  if (!nota) { toast('Poné de qué es (por ejemplo, “Obra social: consulta”)'); return false; }
+  if (!(monto > 0)) { toast('Poné el importe que esperan cobrar'); return false; }
+  if (!FECHA_ISO.test(f.fecha || '')) { toast('Falta la fecha'); return false; }
+  const id = nuevoId(), base = { fecha: f.fecha, metodo: rol('transferencia'), quien: f.quien || '', para: '', cuota: '', revisar: '', fechaReal: '' };
+  cerrarSheet();
+  return guardarMovs([
+    Object.assign({ id, tipo: COBRAR.tipo, categoria: COBRAR.cat, subcategoria: COBRAR.reint, monto, nota, origen: 'app' }, base),
+    Object.assign({ tipo: 'gasto', categoria: f.categoria, subcategoria: f.subcategoria, monto: -monto, nota: 'Reintegro a cobrar: ' + nota, origen: 'reintegro:' + id }, base)], 'Anotado: se descuenta del gasto de ' + ymNom(f.fecha.slice(0, 7)));
+}
+/** modo 'si': se cobró (lo cobrado puede diferir); 'no': no se va a cobrar y vuelve a ser gasto. */
+async function cobrarReintegro(modo) {
+  leerFi(); const f = S.fi, p = f && S.d.movs.find(m => m.id === f.id); if (!p) { cerrarSheet(); return false; }
+  const cobrado = modo === 'no' ? 0 : parseMonto(f.monto);
+  if (modo !== 'no' && !(cobrado > 0)) { toast('Poné cuánto cobraron'); return false; }
+  if (!FECHA_ISO.test(f.fecha || '')) { toast('Falta la fecha'); return false; }
+  const g = S.d.movs.find(m => m.origen === 'reintegro:' + p.id), dif = red2(p.monto - cobrado);
+  const base = { fecha: f.fecha, metodo: p.metodo || rol('transferencia'), quien: p.quien || '', para: '', cuota: '', revisar: '', fechaReal: '' };
+  const lista = [Object.assign({ tipo: COBRAR.tipo, categoria: COBRAR.cat, subcategoria: COBRAR.reint, monto: -p.monto, nota: (modo === 'no' ? 'No se cobró: ' : 'Cobrado: ') + p.nota, origen: 'cobro:' + p.id }, base)];
+  if (Math.abs(dif) >= 1) lista.push(Object.assign({ tipo: 'gasto', categoria: g ? g.categoria : rol('catImpuestos'), subcategoria: g ? g.subcategoria : rol('subImpuestos'), monto: dif,
+    nota: (modo === 'no' ? 'Reintegro que no se cobró: ' : dif > 0 ? 'Reintegro cobrado de menos: ' : 'Reintegro cobrado de más: ') + p.nota, origen: 'reintegro:' + p.id }, base));
+  cerrarSheet();
+  return guardarMovs(lista, modo === 'no' ? 'Anotado: vuelve a ser gasto' : 'Cobro anotado');
+}
+async function borrarReintegro() {
+  const f = S.fi, id = f && f.id; cerrarSheet(); if (!id) return;
+  return borrarMovs(S.d.movs.filter(m => m.id === id || m.origen === 'reintegro:' + id || m.origen === 'cobro:' + id).map(m => m.id));
+}
+
+/** Mes: lo que está por cobrar hoy, las percepciones viejas para pasar y los dólares para revaluar. Plegada salvo que haya algo atrasado. */
+function cobrarCard() {
+  const h = hoy(), P = porCobrarDe(S.d, h), V = percepComoGasto(), U = usdProvisorios(), pc = pcEstado(), nAtr = P.pendientes.filter(p => p.atrasada).length;
+  const fila = p => {
+    const per = p.sub === COBRAR.percep;
+    return `<div class="vn"><div><b>${esc(p.nota || p.sub)}</b><div class="small mut">${p.atrasada ? `<span class="tag w" style="margin-left:0">pasaron ${p.resumenes} resúmenes sin la devolución</span> ` : ''}${per ? 'Percepción' : 'Reintegro'} del ${esc(ddmm(p.fecha))} · ${haceTxt(p.dias)}${per && p.tarjeta ? ' · ' + esc(tjCorta(p.tarjeta)) : ''}${p.quien ? ' · ' + esc(p.quien) : ''}</div></div>
+      <div class="pc-m"><b class="num">${arsC(p.monto)}</b>${per ? '' : `<button class="btn sec" data-act="pc-cobro" data-id="${esc(p.id)}">Ya lo cobré</button>`}</div></div>`;
+  };
+  let b = P.pendientes.length ? P.pendientes.map(fila).join('') : '<div class="empty small">Nada pendiente de cobro.</div>';
+  if (P.pendientes.some(p => p.sub === COBRAR.percep)) b += `<p class="small mut">Las percepciones RG 5617 no son gasto: el banco las devuelve en un resumen siguiente o se recuperan en Ganancias. La devolución se empareja sola al importar el resumen.</p>`;
+  if (P.sueltos.length) b += `<div class="alert info" style="margin:10px 0 0"><div><b>${P.sueltos.length === 1 ? 'Una devolución' : P.sueltos.length + ' devoluciones'} sin su percepción:</b> ${P.sueltos.map(m => esc(ddmm(m.fecha)) + ' ' + arsC(-m.monto)).join(' · ')}. Si la percepción quedó cargada como gasto, pasala acá abajo.</div></div>`;
+  b += `<div class="row" style="margin-top:12px"><button class="btn sec" data-act="pc-nuevo">Anotar un reintegro que espero cobrar</button></div>`;
+  if (V.length) b += `<div class="grp">Percepciones cargadas como gasto</div><p class="small mut" style="margin:2px 0 0">Antes se cargaban en ${esc(rol('subImpuestos'))}. Al pasarlas a por cobrar salen del gasto de su mes.</p>` + V.map(x => {
+    const e = efectoPasar(x), c = cerrado(x.ym);
+    return `<div class="vn"><div><b>${esc(ymNom(x.ym))}</b><div class="small mut">${x.movs.length === 1 ? 'un renglón' : x.movs.length + ' renglones'}, neto ${arsC(x.neto)} · el gasto del mes pasa de ${ars(e.gasA)} a ${ars(e.gasD)}; ${esc(rol('subImpuestos'))}, de ${ars(e.comA)} a ${ars(e.comD)}${c ? ' · <b>mes cerrado</b>: reabrilo para pasarlas' : ''}</div></div>
+      ${c ? `<button class="btn sec" data-act="ir-mes" data-ym="${x.ym}">Ir</button>` : `<button class="btn sec" data-act="pc-pasar" data-ym="${x.ym}">Pasar</button>`}</div>`;
+  }).join('');
+  if (U.length) b += `<div class="grp">Consumos en dólares con el dólar provisorio</div><p class="small mut" style="margin:2px 0 0">Se valuaron con el MEP del cierre del resumen. Cuando compren los dólares para pagarlo, pongan el dólar de esa compra.</p>` + U.map(g => {
+    const R = pc.ver === g.k ? revaluo(g, parseMonto(pc.tc[g.k])) : null;
+    return `<div class="vn"><div><b>${esc(tjCorta(g.tarjeta))}${g.cierre ? ' · resumen del ' + esc(ddmm(g.cierre)) : ''}</b><div class="small mut">${g.movs.length === 1 ? 'un consumo' : g.movs.length + ' consumos'} · ${usd2(g.usd)} a ${arsC(g.usd ? g.ars / g.usd : 0)}</div></div>
+      <div class="pc-m"><input type="text" inputmode="decimal" data-pcusd="${esc(g.k)}" value="${esc(pc.tc[g.k] || '')}" placeholder="Dólar" aria-label="Dólar de la compra"><button class="btn sec" data-act="pc-usd-ver" data-k="${esc(g.k)}">Ver</button></div></div>
+      ${R ? revaluoHtml(R) + `<div class="row" style="margin:0 0 8px"><button class="btn" data-act="pc-usd-ok" data-k="${esc(g.k)}">Revaluar con ese dólar</button><button class="btn sec" data-act="pc-usd-no">Cancelar</button></div>` : ''}`;
+  }).join('');
+  const sm = (P.pendientes.length ? corto(P.total) : 'nada pendiente') + (nAtr ? ' · ' + nAtr + (nAtr === 1 ? ' atrasada' : ' atrasadas') : '') + (V.length + U.length ? ' · ' + (V.length + U.length) + ' para revisar' : '');
+  return plegarCard(`<div class="card"><h2>Por cobrar<small>${sm}</small></h2>${b}</div>`, 'pc', nAtr > 0 || !!pc.ver);
+}
+
+/** Mes: los cargos que se repiten y tienen algo para mirar (suben más que la inflación, son nuevos, no vinieron o vinieron dos veces). */
+/** Subcategoría y persona de un cargo, sin repetir el nombre cuando el cargo no tiene comercio. */
+const cargoDe = c => { const t = [c.sub !== c.nombre ? c.sub : '', c.quien].filter(Boolean).map(esc).join(' · '); return t ? t + ' · ' : ''; };
+function cargosCard(ym) {
+  const C = cargosDe(S.d, ym, hoy()); if (!C.avisos.length) return '';
+  const m = (a, v) => a.usd ? usd2(v) : ars(v);
+  const txt = a => a.tipo === 'sube' ? `subió ${pctS(a.variacion)} desde ${esc(ymNom(a.desde))} (de ${m(a, a.antes)} a ${m(a, a.monto)}); ${a.usd ? 'se compara en dólares' : 'la inflación fue ' + pctS(a.inflacion) + (a.estimados ? ', con el último IPC conocido (' + esc(ymNom(C.ipcUltimo)) + ') para lo que falta publicar' : '')}`
+    : a.tipo === 'doble' ? `vino dos veces este mes, ${m(a, a.monto)} cada una` : a.tipo === 'falta' ? `no vino este mes; el último fue en ${esc(ymNom(a.ult))} (${m(a, a.monto)})` : `cargo nuevo: ${m(a, a.monto)} por mes, desde ${esc(ymNom(ymAdd(ym, -1)))}`;
+  const et = { sube: 'sube más que la inflación', doble: 'dos iguales', falta: 'no vino', nuevo: 'nuevo' };
+  return `<div class="card"><h2>Cargos que se repiten<small>${C.avisos.length} para mirar</small></h2>${C.avisos.map(a => `<div class="vn"><div><b>${esc(a.nombre)}</b><span class="tag ${a.tipo === 'nuevo' ? 'g' : 'w'}">${et[a.tipo]}</span><div class="small mut">${cargoDe(a)}${txt(a)}</div></div></div>`).join('')}
+    <p class="small mut" style="margin-bottom:0">La lista completa, con lo que cuesta cada uno por año, está en Año.</p></div>`;
+}
+/** Año: todos los cargos que se repiten, con el importe de hoy, la variación contra la inflación y el total por año. */
+function cargosAnioCard(yr) {
+  const hy = hoy().slice(0, 7), ym = yr === hy.slice(0, 4) ? hy : yr + '-12', C = cargosDe(S.d, ym, hoy());
+  if (!C.lista.length) return '';
+  const vs = (c, v, i) => v == null ? '<span class="mut">—</span>' : `<span class="${i != null && v - i > CARGO_MARGEN ? 'c-neg' : ''}">${v > 0 ? '+' : ''}${pctS(v)}</span>${c.usd ? '' : `<div class="small mut">inflación ${pctS(i)}</div>`}`;
+  const total = C.lista.reduce((a, c) => a + c.anual, 0);
+  const de = c => (cargoDe(c) + (c.ult < ymAdd(ym, -1) ? 'último: ' + esc(ymCorto(c.ult)) : '')).replace(/ · $/, '');
+  const v1 = (c, n, v, i) => v == null ? '' : `${n} <span class="${i != null && v - i > CARGO_MARGEN ? 'c-neg' : ''}">${v > 0 ? '+' : ''}${pctS(v)}</span>${c.usd ? '' : ' contra ' + pctS(i)}`;
+  const nota = `<p class="small mut">Entra un cargo que vino en 3 de los últimos 4 meses: del mismo comercio o, si no tiene comercio, de la misma subcategoría y persona con un importe parecido. Por año es el importe de hoy por 12. En rojo, lo que subió más de 3 puntos sobre la inflación${C.ipcUltimo ? ' (IPC hasta ' + esc(ymNom(C.ipcUltimo)) + '; lo que falta publicar se estima con ese)' : ''}.</p>`;
+  if (!esPC()) return plegarCard(`<div class="card"><h2>Cargos que se repiten<small>${C.lista.length} · ${corto(total)} por año</small></h2>
+    ${C.lista.map(c => { const vv = [v1(c, '3 meses', c.var3, c.inf3), v1(c, '6 meses', c.var6, c.inf6)].filter(Boolean).join(' · ');
+      return `<div class="vn"><div><b>${esc(c.nombre)}</b>${c.falta ? '<span class="tag w">no vino</span>' : ''}${de(c) ? `<div class="small mut">${de(c)}</div>` : ''}${vv ? `<div class="small mut">${vv}${c.usd ? ' en dólares' : ' de inflación'}</div>` : ''}</div>
+        <div class="r num" style="flex:none"><b>${c.usd ? usd2(c.hoy) : ars(c.hoy)}</b><div class="small mut">${corto(c.anual)} por año</div></div></div>`; }).join('')}
+    <div class="pnh"><b>Total por año</b><b class="num">${ars(total)}</b></div>${nota}</div>`, 'cargos', false);
+  return plegarCard(`<div class="card"><h2>Cargos que se repiten<small>${C.lista.length} · ${corto(total)} por año</small></h2>
+    <div class="scroll"><table class="tbl"><thead><tr><th>Cargo</th><th class="r">Hoy</th><th class="r">3 meses</th><th class="r">6 meses</th><th class="r">Por año</th></tr></thead><tbody>
+    ${C.lista.map(c => `<tr><td>${esc(c.nombre)}${c.falta ? '<span class="tag w">no vino</span>' : ''}${de(c) ? `<div class="small mut">${de(c)}</div>` : ''}</td>
+      <td class="r num">${c.usd ? usd2(c.hoy) + `<div class="small mut">${ars(c.pesos)}</div>` : ars(c.hoy)}</td><td class="r num">${vs(c, c.var3, c.inf3)}</td><td class="r num">${vs(c, c.var6, c.inf6)}</td><td class="r num">${ars(c.anual)}</td></tr>`).join('')}
+    <tr><td><b>Total</b></td><td></td><td></td><td></td><td class="r num"><b>${ars(total)}</b></td></tr></tbody></table></div>
+    ${nota}</div>`, 'cargos', false);
+}
+
+/* Lista para Ganancias (SiRADIG, formulario 572): los movimientos del año de las subcategorías marcadas como deducibles en
+   Ajustes → Categorías, y las percepciones RG 5617 que el banco no devolvió. La app arma la lista; no calcula el impuesto. */
+function deducibles() { const o = {}; cfg().gastos.forEach(c => (c.ded || []).forEach(s => { if (c.subs.includes(s)) o[c.n + '|' + s] = 1; })); return o; }
+function gananciasDatos(yr) {
+  const D = deducibles(), G = {};
+  for (const m of S.d.movs) { const k = m.categoria + '|' + m.subcategoria; if (m.tipo === 'gasto' && String(m.fecha).startsWith(yr) && D[k]) (G[k] = G[k] || []).push(m); }
+  const conceptos = Object.keys(G).sort().map(k => { const L = G[k].slice().sort((a, b) => a.fecha.localeCompare(b.fecha)); return { cat: L[0].categoria, sub: L[0].subcategoria, movs: L, total: red2(sumaMonto(L)) }; });
+  const fin = yr + '-12-31', lim = fin < hoy() ? fin : hoy();
+  const percep = porCobrarDe(S.d, lim, lim).pendientes.filter(p => p.sub === COBRAR.percep && p.fecha.startsWith(yr));
+  return { yr, conceptos, percep, totalPercep: red2(percep.reduce((a, p) => a + p.monto, 0)), hayMarcas: Object.keys(D).length > 0 };
+}
+const PERCEP_TIT = 'Percepciones RG 5617 sin devolver';
+function gananciasTexto(yr) {
+  const G = gananciasDatos(yr), p = n => '$ ' + NF2.format(n), L = ['Para Ganancias ' + yr + ' (SiRADIG, formulario 572)'];
+  G.conceptos.forEach(c => { L.push('', c.cat + ' / ' + c.sub + ': ' + p(c.total)); c.movs.forEach(m => L.push('  ' + fechaNum(m.fecha) + '  ' + p(m.monto) + '  ' + (m.nota || '—') + (m.quien ? ' (' + m.quien + ')' : ''))); });
+  if (G.percep.length) { L.push('', PERCEP_TIT + ': ' + p(G.totalPercep)); G.percep.forEach(x => L.push('  ' + fechaNum(x.fecha) + '  ' + p(x.monto) + '  ' + x.nota + (x.tarjeta ? ' (' + tjCorta(x.tarjeta) + ')' : ''))); }
+  return L.join('\n');
+}
+function gananciasCsv(yr) {
+  const G = gananciasDatos(yr), q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"', n = v => String(v).replace('.', ',');
+  const F = [['concepto', 'fecha', 'importe', 'comercio', 'quien'].join(';')];
+  G.conceptos.forEach(c => c.movs.forEach(m => F.push([q(c.cat + ' / ' + c.sub), q(m.fecha), n(m.monto), q(m.nota), q(m.quien)].join(';'))));
+  G.percep.forEach(x => F.push([q(PERCEP_TIT), q(x.fecha), n(x.monto), q(x.nota), q(x.quien)].join(';')));
+  return F.join('\n');
+}
+function gananciasCard(yr) {
+  const G = gananciasDatos(yr), n = G.conceptos.reduce((a, c) => a + c.movs.length, 0) + G.percep.length;
+  const tabla = (tit, total, filas) => `<div class="pnh"><b>${tit}</b><span class="num mut" style="flex:none">${arsC(total)}</span></div><div class="scroll"><table class="tbl compacta"><tbody>${filas.map(f => `<tr><td class="num">${esc(fechaNum(f[0]))}</td><td>${esc(f[1] || '—')}${f[2] ? ` <span class="mut">· ${esc(f[2])}</span>` : ''}</td><td class="r num">${arsC(f[3])}</td></tr>`).join('')}</tbody></table></div>`;
+  let b = G.hayMarcas ? '' : `<p class="small mut" style="margin-top:0">Todavía no hay subcategorías marcadas como deducibles. Se marcan en Ajustes → Categorías (la prepaga, el personal de casa, las donaciones, los intereses de un crédito hipotecario).</p>`;
+  G.conceptos.forEach(c => { b += tabla(esc(c.cat) + ' · ' + esc(c.sub), c.total, c.movs.map(m => [m.fecha, m.nota, m.quien, m.monto])); });
+  if (G.hayMarcas && !G.conceptos.length) b += `<p class="small mut" style="margin-top:0">No hay movimientos de ${yr} en las subcategorías marcadas.</p>`;
+  if (G.percep.length) b += tabla(PERCEP_TIT, G.totalPercep, G.percep.map(x => [x.fecha, x.nota, x.tarjeta ? tjCorta(x.tarjeta) : x.quien, x.monto]));
+  if (n) b += `<div class="row" style="margin-top:12px"><button class="btn sec" data-act="gan-copiar" data-y="${yr}">Copiar</button><button class="btn sec" data-act="gan-csv" data-y="${yr}">Descargar CSV</button></div>`;
+  b += `<p class="small mut">Es la lista para cargar el formulario 572 en SiRADIG (el de ${yr} se presenta hasta el 31/03/${Number(yr) + 1}). La app la arma; no calcula el impuesto.</p>`;
+  return plegarCard(`<div class="card"><h2>Para Ganancias<small>${n ? n + (n === 1 ? ' renglón' : ' renglones') : G.hayMarcas ? 'sin movimientos' : 'sin subcategorías marcadas'}</small></h2>${b}</div>`, 'gan', false);
+}
+
 /* ───────── Categorías de gasto (editables) ───────── */
 const GRUPOS = [['esencial', 'Esencial'], ['discrecional', 'Discrecional'], ['ahorro', 'Ahorro e inversión'], ['otro', 'Otro (no se elige al cargar)']];
 function edCats() {
-  if (!S.edCats) S.edCats = cfg().gastos.map(c => ({ o: c.n, n: c.n, grupo: c.grupo, subs: c.subs.slice() }));
+  if (!S.edCats) S.edCats = cfg().gastos.map(c => ({ o: c.n, n: c.n, grupo: c.grupo, subs: c.subs.slice(), ded: (c.ded || []).slice() }));
   return S.edCats;
 }
 function catsCard() {
@@ -3932,18 +4224,24 @@ function catsCard() {
       <div class="row" style="margin-top:8px"><input type="text" data-ec="${i}" data-k="n" value="${esc(x.n)}" aria-label="Nombre de la categoría">
         <select data-ec="${i}" data-k="grupo" aria-label="Grupo">${GRUPOS.map(([v, l]) => `<option value="${v}" ${v === x.grupo ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <label class="f" for="ec-s-${i}">Subcategorías (una por renglón)</label><textarea id="ec-s-${i}" data-ec="${i}" data-k="subs" rows="${Math.max(3, x.subs.length + 1)}">${esc(x.subs.join('\n'))}</textarea>
+      <div class="grp" style="margin-top:12px">Deducibles de Ganancias</div><div class="small mut">Lo que marques sale en Año, “Para Ganancias”, para cargar el SiRADIG.</div>
+      ${x.subs.map(s => String(s).trim()).filter(Boolean).map((s, j) => `<div class="chk"><input type="checkbox" id="ec-d-${i}-${j}" data-ecd="${i}" value="${esc(s)}" ${(x.ded || []).includes(s) ? 'checked' : ''}><label for="ec-d-${i}-${j}">${esc(s)}</label></div>`).join('')}
       <button class="btn sec" style="margin-top:8px" data-act="ec-del" data-i="${i}">Quitar categoría</button></details>`).join('')}
     <div class="row" style="margin-top:12px"><button class="btn" data-act="cats-guardar">Guardar categorías</button><button class="btn sec" data-act="ec-add">Agregar categoría</button></div></div>`;
 }
 function leerCats() {
   $$('[data-ec]').forEach(el => { const x = S.edCats?.[Number(el.dataset.ec)]; if (!x) return; const k = el.dataset.k; x[k] = k === 'subs' ? el.value.split('\n') : el.value; });
+  (S.edCats || []).forEach((x, i) => { const cs = $$('[data-ecd="' + i + '"]'); if (cs.length) x.ded = cs.filter(c => c.checked).map(c => c.value); });
   $$('details.cat-ed').forEach((d, i) => { if (S.edCats?.[i]) S.edCats[i].abierta = d.open; });
 }
 /** Lista de categorías a partir del editor. Conserva el presupuesto y cualquier otro dato de cada categoría. */
 function gastosDeEditor(E, previo) {
   return E.filter(x => String(x.n).trim()).map(x => {
     const n = String(x.n).trim(), ant = previo.find(c => c.n === x.o) || previo.find(c => c.n === n) || { presu: 0 };
-    return Object.assign({}, ant, { n, grupo: GRUPOS.some(g => g[0] === x.grupo) ? x.grupo : 'discrecional', subs: [...new Set(x.subs.map(t => String(t).trim()).filter(Boolean))] });
+    const subs = [...new Set(x.subs.map(t => String(t).trim()).filter(Boolean))], ded = (x.ded || ant.ded || []).filter(t => subs.includes(t));
+    const c = Object.assign({}, ant, { n, grupo: GRUPOS.some(g => g[0] === x.grupo) ? x.grupo : 'discrecional', subs, ded });
+    if (!ded.length) delete c.ded;
+    return c;
   });
 }
 
@@ -4173,6 +4471,28 @@ const ACT = {
   'fi-tipo': b => { leerFi(); S.fi.tipo = b.dataset.v; fiRender(); },
   'fi-fila': () => { leerFi(); S.fi.filas.push({ activo: '', cantidad: '' }); fiRender(); },
   'fi-guardar': () => guardarFi(),
+  'pc-nuevo': () => {
+    const c = cfg().gastos.find(c => /salud/i.test(c.n) && c.grupo !== 'otro') || cfg().gastos.find(c => c.grupo !== 'otro' && c.grupo !== 'ahorro');
+    S.fi = { k: 'reint', nota: '', monto: '', fecha: hoy(), categoria: c ? c.n : '', subcategoria: c ? c.subs[0] || '' : '', quien: S.conf?.persona || cfg().personas[0] }; pcRender(); abrirSheet();
+  },
+  'pc-guardar': () => guardarReintegro(),
+  'pc-cobro': b => { const p = S.d.movs.find(m => m.id === b.dataset.id); if (!p) return; S.fi = { k: 'cobro', id: p.id, monto: montoTxt(p.monto), fecha: hoy() }; pcRender(); abrirSheet(); },
+  'pc-cobro-ok': () => cobrarReintegro('si'),
+  'pc-cobro-no': () => cobrarReintegro('no'),
+  'pc-borrar': () => borrarReintegro(),
+  'pc-pasar': b => pasarPercepciones(b.dataset.ym),
+  'pc-usd-ver': b => {
+    const k = b.dataset.k, pc = pcEstado(), el = $$('[data-pcusd]').find(e => e.dataset.pcusd === k), g = usdProvisorios().find(x => x.k === k);
+    pc.tc[k] = el ? el.value : ''; const tc = parseMonto(pc.tc[k]), ref = g && g.usd ? g.ars / g.usd : 0;
+    if (!(tc > 0)) { toast('Poné el dólar de la compra'); return; }
+    if (ref && (tc < ref * 0.5 || tc > ref * 2)) { toast('Ese dólar es muy distinto del provisorio (' + montoTxt(red2(ref)) + '): revisalo'); return; }
+    pc.ver = k; render();
+  },
+  'pc-usd-no': () => { pcEstado().ver = ''; render(); },
+  'pc-usd-ok': b => aplicarRevaluo(b.dataset.k),
+  'imp-nocobro': b => { const x = S.imp.grupos[b.dataset.g].items[b.dataset.i]; Object.assign(x, x.antes || {}, { cobroDe: '', cobroNota: '', noCobro: true }); detectarRepetidos(); vImportar(); },
+  'gan-copiar': async b => { try { await navigator.clipboard.writeText(gananciasTexto(b.dataset.y)); toast('Copiado'); } catch (e) { toast('No se pudo copiar: bajá el CSV'); } },
+  'gan-csv': b => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + gananciasCsv(b.dataset.y)], { type: 'text/csv' })); a.download = 'ganancias-' + b.dataset.y + '.csv'; a.click(); },
   'fi-cero': () => { const f = S.fi; if (!f) return; encolar('saveSaldos', [f.ym, f.cuenta, f.filas.filter(r => r.tenia).map(r => ({ activo: idAct(r.activo), cantidad: null })).concat([{ activo: 'USD', cantidad: 0 }])], { msg: 'Cuenta en cero en ' + ymNom(f.ym) }); cerrarSheet(); },
   'fi-borrar': () => { const f = S.fi; if (!f?.id) return; if (!f.confBorrar) { f.confBorrar = true; leerFi(); fiRender(); const b = $('[data-act="fi-borrar"]'); if (b) { b.textContent = 'Sí, borrar'; b.classList.add('dan'); } return; } encolar('deleteOps', [[f.id]], { msg: 'Operación borrada' }); cerrarSheet(); },
   'inv-precios-guardar': b => {
@@ -4452,10 +4772,12 @@ const ON = {
     detectarRepetidos(); vImportar();
   },
   'imp-fut': el => { S.imp.futuras = el.checked; impPersistir(); },
+  'imp-usd': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].revaluar = el.checked; impPersistir(); },
+  'pc-cat': () => { leerFi(); S.fi.subcategoria = subsDe('gasto', S.fi.categoria)[0] || ''; pcRender(); },
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
   'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'ocultar-siempre', 'vc-frec', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'ocultar-siempre', 'vc-frec', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'imp-usd', 'pc-cat', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && (S.f || S.fi)) { cerrarSheet(); return; }
@@ -4514,5 +4836,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, COBRAR, porCobrarDe, cargosDe, percepComoGasto, efectoPasar, pasarPercepciones, usdProvisorios, revaluo, aplicarRevaluo, pcEstado, impComprasUsd, guardarReintegro, cobrarReintegro, cobrarCard, cargosCard, cargosAnioCard, gananciasDatos, gananciasTexto, gananciasCsv, gananciasCard, deducibles, catsCard, leerCats, pcRender, controlResumen, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
 }

@@ -531,6 +531,8 @@ body.oculto main input[inputmode=decimal]:not(:focus){color:transparent;text-sha
 .vn>div:first-child{min-width:0}
 .vn .btn{flex:none;min-height:34px;padding:0 12px;font-size:13px}
 .vn.ok b{color:var(--mut)}
+.pc-m{display:flex;align-items:center;gap:10px;flex:none}
+.pc-m input{width:104px;min-height:34px;text-align:right}
 .vc{padding:12px 0;border-bottom:1px solid var(--line2)}
 .vc-1{display:flex;gap:8px;align-items:center}
 .vc-1 input{flex:1;min-width:0}

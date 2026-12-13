@@ -739,7 +739,198 @@ function avisosVencDe(d, f, franja, feriados) {
   }).map(x => Object.assign({ clave: x.k + ':' + franja, diaAviso: habilAntes(x.fecha, feriados) }, x));
 }
 
+/* ───────── Comercio de un movimiento ───────── */
+const normTxt = t => String(t === null || t === undefined ? '' : t).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+/**
+ * Clave del comercio para las reglas aprendidas y los cargos que se repiten, sin el procesador de pago (MERPAGO*, DLO*,
+ * PAYU*, GOOGLE *), sin números y sin la sucursal: k1 es la primera palabra ("EASY QUILMES" y "EASY CENTRO" son "easy");
+ * k2, las dos primeras, para separar lo que empieza igual y va a otra categoría. En las transferencias la clave es el nombre entero.
+ * vieja: la clave de antes de la app 1.39.0 (las dos primeras palabras tal cual), para que las reglas guardadas sigan valiendo.
+ */
+const PROCESADOR = /^(merpago|mercadopago|mercado pago|mp|dlo|dlocal|payu|google|paypal|ar)\s*\*\s*/;
+const SIN_CLAVE = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'en', 'sa', 'srl', 'sas', 'com', 'www', 'arg', 'deb', 'aut', 'debito', 'automatico', 'contado', 'suc', 'sucursal', 'the', 'soy', 'tu', 'mi', 'san', 'santa']);
+function claveComercio(desc) {
+  let t = normTxt(desc).trim();
+  const vieja = t.replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
+  const transf = /^transferencia (enviada|recibida)\s/.test(t);
+  t = t.replace(/^(transferencia (enviada|recibida)|reembolso( de)?|devolucion( de)?)\s+/, '');
+  for (let i = 0; i < 4 && PROCESADOR.test(t); i++) t = t.replace(PROCESADOR, '');
+  const w = t.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(x => x.length > 2 && !/\d/.test(x) && !SIN_CLAVE.has(x));
+  if (!w.length) return { k1: '', k2: '', vieja };
+  if (transf) return { k1: w.slice(0, 4).join(' '), k2: '', vieja };
+  return { k1: w[0], k2: w.length > 1 ? w[0] + ' ' + w[1] : '', vieja };
+}
+
+/* ───────── Por cobrar (etapa 7): percepciones y reintegros ───────── */
+/*
+ * Un movimiento de tipo "cobrar" no es gasto ni ingreso: es plata de la familia que tiene otro. Positivo = nace el crédito
+ * (la percepción RG 5617 del resumen, un reintegro que se espera); negativo = se cobró (la devolución "DEV.IMP. RG 5617",
+ * el reintegro acreditado). Categoría "Por cobrar", subcategoría "Percepciones" o "Reintegros".
+ * Se emparejan por importe: primero el igual (menos de $1), después el más parecido dentro del 10% (la devolución puede
+ * venir en dólares). Un cobro con origen "cobro:<id>" va con ese crédito.
+ */
+const COBRAR = { tipo: 'cobrar', cat: 'Por cobrar', percep: 'Percepciones', reint: 'Reintegros' };
+const RG_PERCEP = /(^|[^a-z0-9])rg\.?\s*(5617|4815)\b/;
+/** ¿El renglón es la percepción a cuenta de Ganancias y Bienes Personales por consumos en moneda extranjera, o su devolución? */
+const esPercepcion = desc => RG_PERCEP.test(normTxt(desc));
+const esDevPercepcion = desc => { const t = normTxt(desc); return RG_PERCEP.test(t) && /(^|[^a-z])(dev|devol|devolucion|reint|reintegro)([^a-z]|$)/.test(t); };
+const porFechaAsc = (a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0;
+/**
+ * Lo que está por cobrar el día f, con los movimientos hasta "hasta" (para el balance de un mes: su último día):
+ * - pendientes: [{ id, fecha, monto, sub, nota, quien, origen, tarjeta, dias, resumenes, atrasada }], del más viejo al más nuevo.
+ *   resumenes: cuántos resúmenes de esa tarjeta cerraron después del que trajo la percepción; con dos o más, atrasada;
+ * - pares: [{ alta, cobro }] ya cobrados; sueltos: cobros sin su crédito; total: la suma de los pendientes.
+ */
+function porCobrarDe(d, f, hasta) {
+  const lim = hasta || '9999-12-31';
+  const L = (d.movs || []).filter(m => m.tipo === COBRAR.tipo && String(m.fecha) <= lim);
+  const pos = L.filter(m => m.monto > 0).sort(porFechaAsc), neg = L.filter(m => m.monto < 0).sort(porFechaAsc);
+  const usado = {}, pares = [], sueltos = [];
+  neg.forEach(n => {
+    const a = -n.monto, o = String(n.origen || ''), link = o.indexOf('cobro:') === 0 ? o.slice(6) : '';
+    const libres = pos.filter(p => !usado[p.id] && p.fecha <= n.fecha && (link ? p.id === link : p.subcategoria === n.subcategoria));
+    const iguales = libres.filter(p => Math.abs(p.monto - a) < 1);
+    let p = iguales.filter(x => x.origen === n.origen)[0] || iguales[0] || (link ? libres[0] : null);
+    if (!p) p = libres.filter(x => Math.abs(x.monto - a) <= x.monto * 0.1).sort((x, y) => Math.abs(x.monto - a) - Math.abs(y.monto - a))[0];
+    if (p) { usado[p.id] = 1; pares.push({ alta: p, cobro: n }); } else sueltos.push(n);
+  });
+  const R = (d.resumenes || []).filter(r => FECHA.test(r.cierre || ''));
+  const pendientes = pos.filter(p => !usado[p.id]).map(p => {
+    const o = String(p.origen || ''), tarjeta = o.indexOf('resumen:') === 0 ? o.slice(8) : '';
+    const cierres = R.filter(r => r.tarjeta === tarjeta && r.cierre >= p.fecha && r.cierre <= lim).map(r => r.cierre).sort();
+    const resumenes = Math.max(0, cierres.filter((c, i) => cierres.indexOf(c) === i).length - 1);
+    return { id: p.id, fecha: p.fecha, monto: p.monto, sub: p.subcategoria, nota: p.nota || '', quien: p.quien || '', origen: o, tarjeta, dias: Math.max(0, diasEntre(p.fecha, f)), resumenes, atrasada: p.subcategoria === COBRAR.percep && resumenes >= 2 };
+  });
+  return { pendientes, pares, sueltos, total: Math.round(pendientes.reduce((s, p) => s + p.monto, 0) * 100) / 100 };
+}
+
+/* ───────── Cargos que se repiten (etapa 7) ───────── */
+/**
+ * Inflación acumulada entre dos meses: los IPC mensuales (Config.ipc, en %) de los meses que siguen a "de" hasta "a".
+ * Si falta alguno (el del mes todavía no se publicó), usa el último conocido y lo cuenta en "estimados". Sin ningún dato, null.
+ */
+function ipcEntre(ipc, de, a) {
+  const I = ipc || {}, ks = Object.keys(I).filter(k => /^\d{4}-\d{2}$/.test(k) && isFinite(Number(I[k])) && I[k] !== '' && I[k] !== null).sort();
+  if (!ks.length) return null;
+  let k = 1, estimados = 0;
+  for (let ym = ymMas(de, 1), i = 0; ym <= a && i < 240; ym = ymMas(ym, 1), i++) {
+    let v;
+    if (ks.indexOf(ym) >= 0) v = Number(I[ym]);
+    else { const antes = ks.filter(x => x < ym); v = Number(I[antes.length ? antes[antes.length - 1] : ks[0]]); estimados++; }
+    k *= 1 + v / 100;
+  }
+  return { v: k - 1, estimados, ultimo: ks[ks.length - 1] };
+}
+const CARGO_MESES = 6, CARGO_MARGEN = 0.03;
+const usdDeNota = n => { const m = /\(US\$ ([\d.]+)\)/.exec(n || ''); return m ? Number(m[1]) : null; };
+const notaLimpia = n => String(n || '').replace(/\([^)]*\)?/g, ' ').replace(/\s·\s.*$/, '').replace(/\b\d{6,}\b/g, ' ').replace(/\s+/g, ' ').trim();
+/**
+ * Cargos que se repiten, mirados desde el mes ym. Un cargo es un gasto sin cuotas del mismo comercio y persona (la clave de
+ * claveComercio) o, si no tiene comercio, de la misma subcategoría y persona, que viene una o dos veces por mes con un importe
+ * parecido. Es recurrente si está en 3 de los últimos 4 meses.
+ * - lista: [{ k, nombre, quien, cat, sub, usd, ult, hoy, pesos, anual, var3, inf3, var6, inf6, falta }], de mayor a menor;
+ *   "hoy" es el importe del último mes en que vino (en dólares si el cargo es en dólares) y "pesos", ese importe en pesos;
+ * - avisos: [{ tipo: 'sube' | 'nuevo' | 'falta' | 'doble', k, nombre, quien, ... }];
+ *   sube: el importe de ym es mayor que el anterior y la variación desde el mes más viejo (hasta 6 atrás) pasa a la inflación
+ *   del mismo período por más de 3 puntos (un cargo en dólares se compara en dólares, sin inflación);
+ *   falta: solo si el mes está cerrado o ya pasó el siguiente (los consumos con tarjeta llegan con el resumen del mes que sigue).
+ */
+function cargosDe(d, ym, hoyF) {
+  const cfg = d.cfg || {}, fuera = {}, desde = ymMas(ym, -CARGO_MESES), viejo = ymMas(ym, -2), M = [];
+  (cfg.gastos || []).forEach(c => { if (c.grupo === 'ahorro') fuera[c.n] = 1; });
+  let hayAntes = false;
+  (d.movs || []).forEach(m => {
+    const k = String(m.fecha).slice(0, 7);
+    if (m.tipo !== 'gasto') return;
+    if (k < viejo) hayAntes = true;
+    if (!(m.monto > 0) || m.cuota || k < desde || k > ym || fuera[m.categoria] || /^arqueo/.test(m.origen || '')) return;
+    M.push({ m, k, c: claveComercio(m.nota).k1, b: m.categoria + '|' + m.subcategoria + '|' + (m.quien || '') });
+  });
+  M.sort((x, y) => x.k < y.k ? -1 : x.k > y.k ? 1 : x.m.monto - y.m.monto);
+  // 1. Con comercio: un grupo por comercio y persona.
+  const G = {}, U = [];
+  M.filter(x => x.c).forEach(x => {
+    const key = 'c:' + x.c + '|' + (x.m.quien || '');
+    const g = G[key] || (G[key] = { k: key, comercio: x.c, b: x.b, meses: {} });
+    if (!G[key].listo) { G[key].listo = true; U.push(g); }
+    (g.meses[x.k] = g.meses[x.k] || []).push(x.m);
+  });
+  // 2. Sin comercio (lo que vino de la planilla): cadenas por subcategoría, persona e importe parecido (35%, primero el más
+  //    cercano). Una subcategoría con más de cuatro por mes es un gasto habitual, no un cargo.
+  const B = {}, S = [], sinNota = {};
+  M.filter(x => !x.c).forEach(x => { const o = B[x.b] || (B[x.b] = {}); (o[x.k] = o[x.k] || []).push(x.m); if (!sinNota[x.b] || x.k < sinNota[x.b]) sinNota[x.b] = x.k; });
+  Object.keys(B).forEach(b => {
+    const ks = Object.keys(B[b]).sort(), mios = [];
+    if (ks.some(k => B[b][k].length > 4)) return;
+    ks.forEach(k => {
+      const libres = B[b][k].slice(), pares = [];
+      libres.forEach(m => mios.forEach(g => { const dif = Math.abs(m.monto / g.valor - 1); if (!g.meses[k] && g.fin >= ymMas(k, -2) && dif <= 0.35) pares.push({ m, g, dif }); }));
+      pares.sort((x, y) => x.dif - y.dif).forEach(x => { if (x.g.meses[k] || libres.indexOf(x.m) < 0) return; x.g.meses[k] = [x.m]; libres.splice(libres.indexOf(x.m), 1); });
+      libres.forEach(m => {
+        const igual = mios.filter(g => g.meses[k] && g.meses[k].length === 1 && Math.abs(g.meses[k][0].monto - m.monto) <= Math.max(1, m.monto * 0.05))[0];
+        if (igual) { igual.meses[k].push(m); return; }
+        const g = { k: 's:' + b + '|' + S.length, comercio: '', b, meses: {} }; g.meses[k] = [m]; mios.push(g); S.push(g);
+      });
+      mios.forEach(g => { if (g.meses[k]) { g.valor = g.meses[k][0].monto; g.fin = k; } });
+    });
+  });
+  // 3. La cadena sin comercio sigue en el comercio de su subcategoría que empieza después, con un importe parecido (35%).
+  const total = (g, k) => g.meses[k].reduce((a, m) => a + m.monto, 0), uniones = [];
+  S.forEach(s => U.forEach(g => { const ini = Object.keys(g.meses).sort()[0]; if (g.b !== s.b || ini <= s.fin) return; const dif = Math.abs(total(g, ini) / s.valor - 1); if (dif <= 0.35) uniones.push({ s, g, dif }); }));
+  uniones.sort((x, y) => x.dif - y.dif).forEach(x => { if (x.s.unida || x.g.unido) return; x.s.unida = x.g.unido = true; Object.keys(x.s.meses).forEach(k => { x.g.meses[k] = x.s.meses[k]; }); });
+  S.forEach(s => { if (!s.unida) U.push(s); });
+  const ymHoy = hoyF ? hoyF.slice(0, 7) : '', completo = !!((d.meses || {})[ym] && d.meses[ym].estado === 'cerrado') || (!!ymHoy && ym < ymMas(ymHoy, -1));
+  const lista = [], avisos = [];
+  U.forEach(g => {
+    const key = g.k, ks = Object.keys(g.meses).sort();
+    const todos = ks.reduce((a, k) => a.concat(g.meses[k]), []), usd = todos.every(m => usdDeNota(m.nota) !== null);
+    const valor = m => usd ? usdDeNota(m.nota) : m.monto;
+    if (ks.some(k => g.meses[k].length > 2)) return;
+    // Dos iguales en el mes, cuando lo normal es uno.
+    const act = g.meses[ym] || [], otros = ks.filter(k => k !== ym);
+    const doble = act.length === 2 && Math.abs(valor(act[0]) - valor(act[1])) <= Math.max(1, valor(act[0]) * 0.01) && otros.length >= 2 && otros.every(k => g.meses[k].length === 1);
+    // Importe del mes: si vinieron dos parecidos (un débito de fin de mes que cayó dos veces en el mismo mes), el último;
+    // P es el primero, para medir la suba desde el más viejo. Si son dos cosas distintas del mismo comercio, el promedio.
+    const V = {}, P = {};
+    ks.forEach(k => {
+      const L = g.meses[k].slice().sort(porFechaAsc).map(valor), mx = Math.max.apply(null, L), mn = Math.min.apply(null, L), junto = mn > 0 && mx / mn <= 1.1;
+      V[k] = junto ? L[L.length - 1] : L.reduce((a, x) => a + x, 0) / L.length; P[k] = junto ? L[0] : V[k];
+    });
+    const vals = ks.map(k => V[k]), mx = Math.max.apply(null, vals), mn = Math.min.apply(null, vals);
+    if (!(mn > 0) || mx / mn > 2) return;
+    const en = (a, b) => ks.filter(k => k >= ymMas(ym, a) && k <= ymMas(ym, b)).length;
+    const recurrente = en(-3, 0) >= 3, falta = en(-4, -1) >= 3 && !V[ym];
+    const u = todos.slice().sort(porFechaAsc).pop(), nombre = g.comercio ? notaLimpia(u.nota).slice(0, 40) || g.comercio : u.subcategoria, base0 = { k: key, nombre, quien: u.quien || '', cat: u.categoria, sub: u.subcategoria, usd };
+    if (recurrente || (falta && completo)) {
+      const ult = ks[ks.length - 1], uM = g.meses[ult].slice().sort(porFechaAsc), pesos = usd ? uM[uM.length - 1].monto : V[ult];
+      const vr = n => { const b = ymMas(ult, -n); return P[b] ? V[ult] / P[b] - 1 : null; };
+      const inf = n => { if (usd) return 0; const x = ipcEntre(cfg.ipc, ymMas(ult, -n), ult); return x ? x.v : null; };
+      lista.push(Object.assign({ ult, hoy: V[ult], pesos, anual: pesos * 12, var3: vr(3), inf3: vr(3) === null ? null : inf(3), var6: vr(6), inf6: vr(6) === null ? null : inf(6), falta: falta && completo }, base0));
+    }
+    if (doble) avisos.push(Object.assign({ tipo: 'doble', monto: valor(act[0]) }, base0));
+    if (falta && completo) avisos.push(Object.assign({ tipo: 'falta', monto: V[ks[ks.length - 1]], ult: ks[ks.length - 1] }, base0));
+    if (V[ym] && recurrente) {
+      const prev = otros.filter(k => k < ym).pop(), b = ks[0];
+      const estable = ks.every((k, i) => i === 0 || V[k] >= V[ks[i - 1]] * 0.95);
+      if (prev && b < ym && estable && V[ym] > V[prev] * 1.005) {
+        const x = usd ? { v: 0, estimados: 0 } : ipcEntre(cfg.ipc, b, ym), v = V[ym] / P[b] - 1;
+        if (x && v - x.v > CARGO_MARGEN) avisos.push(Object.assign({ tipo: 'sube', monto: V[ym], antes: P[b], desde: b, variacion: v, inflacion: x.v, estimados: x.estimados }, base0));
+      }
+    }
+    // Nuevo: segundo mes seguido con casi el mismo importe y sin nada antes. Si antes había cargos sin comercio en esa
+    // subcategoría (la planilla), no se puede saber y no se avisa.
+    if (hayAntes && V[ym] && V[ymMas(ym, -1)] && ks.length === 2 && !(sinNota[g.b] && sinNota[g.b] < ymMas(ym, -1)) && Math.max(V[ym], V[ymMas(ym, -1)]) / Math.min(V[ym], V[ymMas(ym, -1)]) <= 1.1)
+      avisos.push(Object.assign({ tipo: 'nuevo', monto: V[ym] }, base0));
+  });
+  const orden = { sube: 0, doble: 1, falta: 2, nuevo: 3 };
+  lista.sort((a, b) => b.anual - a.anual);
+  avisos.sort((a, b) => orden[a.tipo] - orden[b.tipo] || (b.monto || 0) - (a.monto || 0));
+  const xi = ipcEntre(cfg.ipc, ym, ym);
+  return { lista, avisos, ipcUltimo: xi ? xi.ultimo : '' };
+}
+
 return {
+  normTxt, claveComercio, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, ipcEntre, cargosDe, CARGO_MARGEN, usdDeNota, ymMas,
   restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, numAR, fmtP, pct1, numS, nc,
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, corregirSerie, splitTxt, ADR_AR, distEdicion, accionesBase, accionesParecidas,
