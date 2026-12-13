@@ -7,8 +7,9 @@ const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, nu
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe, splitTxt, ADR_AR, accionesParecidas,
-  normTxt, claveComercio, usdDeNota, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, cargosDe, CARGO_MARGEN } = NUCLEO;
-const VERSION = '1.43.0';
+  normTxt, claveComercio, usdDeNota, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, cargosDe, CARGO_MARGEN,
+  factorOp, ordenOps, splitsDe, factorEntreDe, posConSplits, revisionPrecioDe, ratiosPendientesDe } = NUCLEO;
+const VERSION = '1.44.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1842,7 +1843,7 @@ const INV = () => invDe(S.d);
 const invDesde = () => cfg().inversiones?.desde || '';
 const CLASES = [['cedear', 'Cedear'], ['accion', 'Acción argentina'], ['bono', 'Bono'], ['on', 'Obligación negociable'], ['letra', 'Letra'], ['fci', 'FCI'], ['pf', 'Plazo fijo'], ['caucion', 'Caución'], ['cripto', 'Cripto'], ['stable', 'Stablecoin'], ['otro', 'Otro']];
 const FUENTES = [['byma', 'BYMA (data912)'], ['cripto', 'Cripto (Coinbase)'], ['fci', 'FCI (CAFCI)'], ['manual', 'A mano']];
-const TIPOS_OP = [['inicial', 'Saldo inicial'], ['compra', 'Compra'], ['venta', 'Venta'], ['aporte', 'Aporte'], ['retiro', 'Retiro'], ['dividendo', 'Dividendo'], ['renta', 'Renta'], ['amortizacion', 'Amortización'], ['gasto', 'Comisión o gasto']];
+const TIPOS_OP = [['inicial', 'Saldo inicial'], ['compra', 'Compra'], ['venta', 'Venta'], ['aporte', 'Aporte'], ['retiro', 'Retiro'], ['dividendo', 'Dividendo'], ['renta', 'Renta'], ['amortizacion', 'Amortización'], ['gasto', 'Comisión o gasto'], ['split', 'Cambio de ratio o split']];
 const tipoOpNom = t => (TIPOS_OP.find(x => x[0] === t) || [t, t])[1];
 const idAct = v => String(v || '').trim().toUpperCase();
 const activoDe = id => EFECTIVO[id] || INV().activos.find(a => a.id === id) || null;
@@ -1926,6 +1927,8 @@ function precioEn(id, fecha) { return precioEnDe(S.d, id, fecha); }
 const opsCuenta = (id, hasta) => INV().ops.filter(o => o.cuenta === id && o.fecha <= hasta);
 function ymSaldo(c, ym, exacto) { return ymSaldoDe(S.d, c, ym, exacto); }
 function tenencias(c, fecha, exacto) { return tenenciasDe(S.d, c, fecha, exacto); }
+/** Precio en revisión de un cedear (nucleo.js): un salto del precio que no explican los splits cargados ni la acción en EE. UU. */
+function revisionPrecio(id, fecha) { return revisionPrecioDe(S.d, id, fecha, S.series?.[id]); }
 /** Valor de una cuenta en una fecha: por activo, y sumado por moneda de cotización. null si no hay datos. */
 function valuar(c, fecha, mep, exacto) {
   const t = tenencias(c, fecha, exacto); if (!t) return null;
@@ -1933,10 +1936,12 @@ function valuar(c, fecha, mep, exacto) {
   for (const id of Object.keys(t.T).sort((a, b) => !!EFECTIVO[a] - !!EFECTIVO[b] || a.localeCompare(b))) {
     const q = t.T[id]; if (Math.abs(q) < 1e-9) continue;
     const a = activoDe(id) || { id, nombre: id, clase: 'otro', moneda: 'USD', base: 1, fuente: 'manual' };
-    const pr = precioEn(id, fecha), val = pr ? q * pr[1] / (Number(a.base) || 1) : null;
+    // Un cambio de ratio sin cargar (el cedear saltó y la acción en EE. UU. por el CCL no): se valúa en la unidad de la cantidad cargada.
+    const pr = precioEn(id, fecha), rv0 = pr && a.clase === 'cedear' ? revisionPrecio(id, fecha) : null, rv = rv0 && rv0.fecha ? rv0 : null;
+    const val = pr ? q * pr[1] * (rv ? rv.factor : 1) / (Number(a.base) || 1) : null;
     if (val == null) v.sinPrecio.push(id); else v[a.moneda === 'USD' ? 'USD' : 'ARS'] += val;
     if (pr && !EFECTIVO[id] && (!v.precioMasViejo || pr[0] < v.precioMasViejo)) v.precioMasViejo = pr[0];
-    v.items.push({ id, a, q, pr, val, usd: val == null ? null : a.moneda === 'USD' ? val : val / mep });
+    v.items.push({ id, a, q, pr, val, rev: rv, usd: val == null ? null : a.moneda === 'USD' ? val : val / mep });
   }
   v.totUSD = v.USD + v.ARS / mep; v.totARS = v.ARS + v.USD * mep;
   return v;
@@ -2073,9 +2078,11 @@ function rendPeriodo(d, h, memo) {
 function costosCuenta(c, fecha) {
   const R = {};
   if (c.modo === 'saldos') return R;
-  const L = opsCuenta(c.id, fecha).slice().sort((a, b) => a.fecha.localeCompare(b.fecha) || String(a.creado || '').localeCompare(String(b.creado || '')));
+  const L = ordenOps(opsCuenta(c.id, fecha));
   for (const o of L) {
     const id = o.activo, q = Number(o.cantidad) || 0;
+    // Cambio de ratio o split: multiplica la cantidad y deja el costo total (el PPP se divide); no hay resultado realizado.
+    if (o.tipo === 'split') { const f = factorOp(o); if (id && f && R[id]) R[id].q *= f; continue; }
     if (!id || EFECTIVO[id] || !q || !['inicial', 'compra', 'venta'].includes(o.tipo)) continue;
     const a = activoDe(id) || { moneda: 'USD', base: 1 }, mA = a.moneda === 'USD' ? 'USD' : 'ARS', mo = o.moneda === 'USD' ? 'USD' : 'ARS', mep = mepEn(o.fecha);
     const r = R[id] || (R[id] = { q: 0, orig: 0, usd: 0, realUSD: 0, sinCosto: false });
@@ -2102,8 +2109,10 @@ function vInversiones() {
       <button class="btn" data-act="pn-ir" data-ym="${esc(d)}">Ir a ${esc(ymNom(d))}</button></div>`;
     return;
   }
-  pedirSeries(idsSeries());
   const K = carteraDe(ym), { fecha, mep } = K, hay = K.filas.some(x => x.v);
+  // Los cedears con un salto de precio o un cambio de ratio pendiente piden su serie: confirma el cambio y da la fecha exacta.
+  const conSalto = K.esHoy ? [...new Set(K.filas.flatMap(x => x.v ? x.v.items.filter(i => i.a.clase === 'cedear' && revisionPrecio(i.id, fecha)?.falta).map(i => i.id) : []))] : [];
+  pedirSeries(idsSeries().concat(conSalto, K.esHoy ? ratiosPendientesDe(S.d, S.cedears?.cambios || [], hoy()).map(x => x.activo) : []));
   const sinPrecio = [...new Set(K.filas.flatMap(x => x.v ? x.v.sinPrecio : []))];
   const viejos = K.esHoy ? [...new Set(K.filas.flatMap(x => x.v ? x.v.items.filter(i => i.pr && !EFECTIVO[i.id] && (new Date(fecha) - new Date(i.pr[0])) / 864e5 > 4).map(i => i.id) : []))] : [];
   const faltan = K.filas.filter(x => x.c.modo === 'saldos' && !ymSaldo(x.c, ym, true)).map(x => x.c.nombre);
@@ -2253,6 +2262,7 @@ function alertasInv(ym, K, M, b) {
     if (dAR / T > U.deudaAR) sup('La deuda argentina (bonos, ON y letras)', dAR / T, U.deudaAR);
   }
   for (const x of pagosProximos(15)) A.push({ nivel: 'i', txt: `${x.id} paga el ${fechaNum(x.f)} (o el día hábil siguiente): ${x.moneda === 'USD' ? usd2(x.monto) : ars(x.monto)} por ${cant(x.vn)} nominales (renta ${x.moneda === 'USD' ? usd2(x.renta) : ars(x.renta)}${x.amort > 0.005 ? ', amortización ' + (x.moneda === 'USD' ? usd2(x.amort) : ars(x.amort)) : ''}).` });
+  A.unshift(...avisosRatio());
   A.push(...avisosReglas(), ...avisosCedears());
   const em = (M || []).find(m => m.tipo === 'emergencia'), pv = (M || []).find(m => m.tipo === 'previsibles');
   if (em && em.esen > 0) { const mc = em.actual / em.esen; if (mc < 3) A.unshift({ nivel: 'x', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses de gastos esenciales: menos de 3.` }); else if (mc < em.nE) A.unshift({ nivel: 'w', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses; la meta es ${em.nE}.` }); }
@@ -2406,7 +2416,7 @@ function cuentaInvCard(x, K) {
   else {
     h += `${v.ym && v.ym !== K.ym ? `<p class="small mut" style="margin:4px 0 0">Saldos de ${esc(ymNom(v.ym))}.</p>` : ''}<table class="tbl inv" style="margin-top:8px"><tr><th>Activo</th><th class="r">Cantidad</th><th class="r">Precio</th><th class="r">US$</th></tr>
       ${v.items.map(i => `<tr><td><b>${esc(i.id)}</b>${!EFECTIVO[i.id] && verDe(i.id) ? ' ' + verChip(verDe(i.id)) : ''}<div class="small mut">${esc(i.a.nombre || '')}${cc(i) ? ' · PPP ' + precioTxt(cc(i).orig / cc(i).q * (Number(i.a.base) || 1), i.a.moneda) : ''}</div></td><td class="r num">${cant(i.q)}</td>
-        <td class="r num">${EFECTIVO[i.id] ? '—' : i.pr ? precioTxt(i.pr[1], i.a.moneda) + `<div class="small mut">${ddmm(i.pr[0])}${Number(i.a.base) > 1 ? ' · c/' + i.a.base : ''}</div>` : '<span class="c-neg">sin precio</span>'}</td>
+        <td class="r num">${EFECTIVO[i.id] ? '—' : i.pr ? precioTxt(i.pr[1], i.a.moneda) + `<div class="small mut">${ddmm(i.pr[0])}${Number(i.a.base) > 1 ? ' · c/' + i.a.base : ''}</div>` + (i.rev ? `<div class="small"><span class="tag w" style="margin-left:0" title="El precio saltó el ${ddmm(i.rev.fecha)} y la acción en EE. UU. no: se valúa a ${precioTxt(i.pr[1] * i.rev.factor, i.a.moneda)}, en la unidad de la cantidad cargada: precio en revisión">en revisión</span></div>` : '') : '<span class="c-neg">sin precio</span>'}</td>
         <td class="r num">${i.usd == null ? '—' : usd(i.usd)}${cc(i) && i.usd != null ? `<div class="small ${clSigno(i.usd - costoDe(i))}">${pct1(i.usd / costoDe(i) - 1)}</div>` : ''}</td></tr>`).join('')}
       <tr><td><b>Total</b></td><td></td><td></td><td class="r num"><b>${usd(v.totUSD)}</b></td></tr></table>`;
     const conC = v.items.filter(i => cc(i) && i.usd != null), cT = conC.reduce((s2, i) => s2 + costoDe(i), 0), vT = conC.reduce((s2, i) => s2 + i.usd, 0), real = Object.values(C).reduce((s2, x) => s2 + x.realUSD, 0);
@@ -2416,7 +2426,7 @@ function cuentaInvCard(x, K) {
   h += `<div class="row" style="margin-top:12px">${saldos ? `<button class="btn sec" data-act="inv-saldos" data-c="${esc(c.id)}">Saldos de ${esc(ymNom(K.ym).split(' ')[0])}</button><button class="btn sec" data-act="inv-op" data-c="${esc(c.id)}" data-t="aporte">Aporte o retiro</button>`
     : `<button class="btn sec" data-act="inv-op" data-c="${esc(c.id)}">Cargar operación</button>`}</div>`;
   if (ops.length) h += `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">${saldos ? 'Aportes y retiros' : 'Operaciones'} (${ops.length})</summary><table class="tbl inv" style="margin-top:6px">
-    ${ops.slice(0, 60).map(o => `<tr><td>${esc(ddmm(o.fecha))}/${esc(o.fecha.slice(2, 4))}<div class="small mut">${esc(tipoOpNom(o.tipo))}</div></td><td>${o.activo ? '<b>' + esc(o.activo) + '</b>' : ''}${o.cantidad !== '' && o.cantidad != null ? `<div class="small mut">${cant(o.cantidad)}${o.precio ? ' × ' + precioTxt(Number(o.precio), activoDe(o.activo)?.moneda || o.moneda) : ''}</div>` : ''}</td>
+    ${ops.slice(0, 60).map(o => `<tr><td>${esc(ddmm(o.fecha))}/${esc(o.fecha.slice(2, 4))}<div class="small mut">${esc(tipoOpNom(o.tipo))}</div></td><td>${o.activo ? '<b>' + esc(o.activo) + '</b>' : ''}${o.tipo === 'split' ? `<div class="small mut">cada 1 pasa a ser ${cant(o.cantidad)}</div>` : o.cantidad !== '' && o.cantidad != null ? `<div class="small mut">${cant(o.cantidad)}${o.precio ? ' × ' + precioTxt(Number(o.precio), activoDe(o.activo)?.moneda || o.moneda) : ''}</div>` : ''}</td>
       <td class="r num">${o.neto !== '' && o.neto != null ? (o.moneda === 'USD' ? usd2(Number(o.neto)) : ars(Number(o.neto))) : ''}</td><td class="r"><button class="lnk" data-act="inv-op-ed" data-id="${esc(o.id)}">Editar</button></td></tr>`).join('')}</table></details>`;
   return h + '</div>';
 }
@@ -2445,9 +2455,21 @@ function cuentasInvCard() {
 function abrirOp(cuenta, o, tipo) {
   const c = INV().cuentas.find(x => x.id === cuenta); if (!c) return;
   const primera = !opsCuenta(cuenta, '9999-12-31').length;
-  S.fi = o ? Object.assign({ k: 'op' }, o, { cantidad: o.cantidad === '' ? '' : String(o.cantidad).replace('.', ','), precio: o.precio === '' ? '' : nc(o.precio), comision: montoTxt(o.comision), neto: o.neto === '' ? '' : montoTxt(o.neto) })
+  S.fi = o ? Object.assign({ k: 'op' }, o, { cantidad: o.cantidad === '' ? '' : String(o.cantidad).replace('.', ','), precio: o.precio === '' ? '' : nc(o.precio), comision: montoTxt(o.comision), neto: o.neto === '' ? '' : montoTxt(o.neto) }, o.tipo === 'split' ? splitAntesDespues(o) : {})
     : { k: 'op', id: '', cuenta, tipo: tipo || (primera ? 'inicial' : 'compra'), fecha: tipo !== 'aporte' && primera ? finMes(invDesde()) : S.ym === hoy().slice(0, 7) ? hoy() : finMes(S.ym), activo: '', cantidad: '', precio: '', moneda: 'ARS', comision: '', neto: '', nota: '', origen: 'manual' };
   fiRender(); abrirSheet();
+}
+/** Antes y después de un split guardado: en un cedear, los ratios (el cargado es el nuevo); si no, 1 y el factor. */
+function splitAntesDespues(o) {
+  const a = activoDe(o.activo), f = factorOp(o), r = Number(a?.ratio);
+  return a?.clase === 'cedear' && r > 0 && f ? { antes: nc(+(r / f).toPrecision(8)), despues: nc(r) } : { antes: '1', despues: nc(f || '') };
+}
+/** Abre la operación de cambio de ratio ya completa para un cambio pendiente (lista de los lunes o precio en revisión). */
+function abrirSplit(cuenta, id) {
+  const P = avisosRatioDatos().find(x => x.cuenta === cuenta && x.activo === id); if (!P) return;
+  abrirOp(cuenta, null, 'split');
+  Object.assign(S.fi, { activo: id, fecha: P.fechaReal || P.fecha, antes: nc(P.antes), despues: nc(P.ahora), avisoFecha: P.fecha, fechaExacta: !!P.fechaReal });
+  fiRender();
 }
 function abrirSaldos(cuenta) {
   const c = INV().cuentas.find(x => x.id === cuenta); if (!c) return;
@@ -2505,8 +2527,8 @@ function fiRender() {
   if (f.k === 'op') {
     const c = INV().cuentas.find(x => x.id === f.cuenta), saldos = c?.modo === 'saldos';
     const tipos = saldos ? TIPOS_OP.filter(t => ['aporte', 'retiro'].includes(t[0])) : TIPOS_OP;
-    const conAct = ['inicial', 'compra', 'venta', 'dividendo', 'renta', 'amortizacion'].includes(f.tipo), conCant = ['inicial', 'compra', 'venta'].includes(f.tipo), cv = ['compra', 'venta'].includes(f.tipo);
-    const id = idAct(f.activo), a = activoDe(id), nuevo = conAct && id && !a;
+    const conAct = ['inicial', 'compra', 'venta', 'dividendo', 'renta', 'amortizacion', 'split'].includes(f.tipo), conCant = ['inicial', 'compra', 'venta'].includes(f.tipo), cv = ['compra', 'venta'].includes(f.tipo);
+    const id = idAct(f.activo), a = activoDe(id), nuevo = conAct && id && !a && f.tipo !== 'split';
     if (nuevo && (!f.nuevo || f.nuevo.id !== id)) f.nuevo = activoSugerido(id, claseSugerida(id));
     const mon = cv && a ? a.moneda : f.moneda;
     h = hd((f.id ? 'Editar operación' : 'Nueva operación') + ' · ' + esc(c?.nombre || ''));
@@ -2516,13 +2538,14 @@ function fiRender() {
         <datalist id="fi-acts">${(f.tipo === 'inicial' ? ['ARS', 'USD'] : []).concat(INV().activos.map(x => x.id)).map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>` : ''}</div>`;
     if (f.tipo === 'inicial') h += `<div class="small mut" style="margin-top:4px">Una operación por activo con lo que había ese día. Para el efectivo de la cuenta, poné ARS o USD y el monto en Cantidad. Después del primer día, la plata que entra o sale va como Aporte o Retiro.</div>`;
     if (nuevo) h += campoActivoNuevo(f.nuevo);
+    if (f.tipo === 'split') h += splitFormHtml(f, c, id, a);
     if (conCant) h += `<div class="row"><div><label class="f" for="fi-q">Cantidad</label><input id="fi-q" type="text" inputmode="decimal" value="${esc(f.cantidad)}" placeholder="0"></div>
       ${EFECTIVO[id] ? '' : `<div><label class="f" for="fi-p">Precio${(a || f.nuevo) && Number((a || f.nuevo).base) > 1 ? ' (cada ' + (a || f.nuevo).base + ')' : ''}${f.tipo === 'inicial' ? ' (opcional)' : ''}</label><input id="fi-p" type="text" inputmode="decimal" value="${esc(f.precio)}" placeholder="${mon === 'USD' ? 'US$' : '$'}"></div>`}</div>
       <div class="small mut" style="margin-top:4px">Decimales con coma (0,0125).</div>`;
     if (cv) h += `<div class="row"><div><label class="f" for="fi-com">Gastos (comisión, derechos e IVA)</label><input id="fi-com" type="text" inputmode="decimal" value="${esc(f.comision)}" placeholder="0"></div>
       <div><label class="f" for="fi-neto">Neto ${f.tipo === 'compra' ? 'pagado' : 'cobrado'} (opcional)</label><input id="fi-neto" type="text" inputmode="decimal" value="${esc(f.neto)}" placeholder="Se calcula"></div></div>
       <div class="small mut" style="margin-top:4px">Si lo dejás vacío: cantidad × precio ${f.tipo === 'compra' ? '+' : '−'} gastos, en ${mon === 'USD' ? 'dólares' : 'pesos'}.</div>`;
-    else if (f.tipo !== 'inicial') h += `<div class="row"><div><label class="f" for="fi-neto">Monto${f.tipo === 'gasto' ? '' : ' neto'}</label><input id="fi-neto" type="text" inputmode="decimal" value="${esc(f.neto)}" placeholder="0"></div>
+    else if (f.tipo !== 'inicial' && f.tipo !== 'split') h += `<div class="row"><div><label class="f" for="fi-neto">Monto${f.tipo === 'gasto' ? '' : ' neto'}</label><input id="fi-neto" type="text" inputmode="decimal" value="${esc(f.neto)}" placeholder="0"></div>
       <div><label class="f" for="fi-mon">Moneda</label><select id="fi-mon">${optsDe([['ARS', 'Pesos'], ['USD', 'Dólares']], f.moneda)}</select></div></div>
       ${['aporte', 'retiro'].includes(f.tipo) ? '<div class="small mut" style="margin-top:4px">Plata que entra a la cuenta o sale de ella (no es ganancia ni pérdida). Si salió de un banco, en Movimientos va como "Ahorro e Inversión".</div>' : ''}`;
     h += `<label class="f" for="fi-nota">Nota (opcional)</label><input id="fi-nota" type="text" value="${esc(f.nota)}" placeholder="N.º de boleto o detalle">
@@ -2551,11 +2574,25 @@ function fiRender() {
   }
   $('#sheet-body').innerHTML = h;
 }
+/**
+ * Campos del cambio de ratio o split: antes y después (en un cedear, el ratio de antes y el nuevo; en una acción, cuántas eran y cuántas
+ * son), con lo que pasa con la cantidad y el precio promedio a esa fecha.
+ */
+function splitFormHtml(f, c, id, a) {
+  const ced = a?.clase === 'cedear', A = parseCant(f.antes), D = parseCant(f.despues), fac = A > 0 && D > 0 ? D / A : null;
+  const t = c && id && /^\d{4}-\d{2}-\d{2}$/.test(f.fecha || '') ? tenencias(c, restarDias(f.fecha, 1), false) : null, q0 = t ? Number(t.T[id]) || 0 : 0;
+  const C = c && id && q0 > 0 ? costosCuenta(c, restarDias(f.fecha, 1))[id] : null, ppp = C && C.q > 0 && !C.sinCosto ? C.orig / C.q * (Number(a?.base) || 1) : null;
+  let h = `<div class="small mut" style="margin-top:4px">${ced ? 'Cuando Comafi cambia el ratio, cambia la cantidad de cedears que tienen: el valor y el costo total no cambian.' : 'Un split (o un contrasplit) cambia la cantidad de acciones: el valor y el costo total no cambian.'} Fecha: el primer día con el precio nuevo${f.avisoFecha && !f.fechaExacta ? ` (el ${fechaNum(f.avisoFecha)} lo detectó la lista de los lunes: si el cambio fue antes, poné ese día)` : ''}.</div>
+    <div class="row"><div><label class="f" for="fi-ra">${ced ? 'Ratio de antes' : 'Antes'}</label><input id="fi-ra" type="text" inputmode="decimal" value="${esc(f.antes ?? '')}" placeholder="${ced ? 'Ej.: 20' : '1'}" data-on="fi-split"></div>
+    <div><label class="f" for="fi-rd">${ced ? 'Ratio nuevo' : 'Después'}</label><input id="fi-rd" type="text" inputmode="decimal" value="${esc(f.despues ?? '')}" placeholder="${ced ? 'Ej.: 60' : '10'}" data-on="fi-split"></div></div>`;
+  if (fac) h += `<div class="ai" style="margin-top:8px">Cada ${ced ? 'cedear' : 'acción'} pasa a ser ${cant(+fac.toPrecision(8))}.${q0 > 0 ? ` Tenían ${cant(q0)}: quedan ${cant(+(q0 * fac).toPrecision(10))}${ppp ? `; el precio promedio pasa de ${precioTxt(ppp, a.moneda)} a ${precioTxt(ppp / fac, a.moneda)}` : ''}.` : id && f.fecha ? ' A esa fecha no tenían en esta cuenta: no cambia nada.' : ''}${ced ? ' El ratio del cedear queda en ' + ratioTxt(D) + '.' : ''} Las alertas de precio de ${esc(id || 'este activo')} se ajustan solas y el diario lo tiene en cuenta.</div>`;
+  return h;
+}
 function leerFi() {
   const f = S.fi; if (!f) return;
   const v = s => { const el = $(s); return el ? el.value : undefined; };
   const set = (k, s) => { const x = v(s); if (x !== undefined) f[k] = x; };
-  set('fecha', '#fi-fecha'); set('activo', '#fi-activo'); set('cantidad', '#fi-q'); set('precio', '#fi-p'); set('comision', '#fi-com'); set('neto', '#fi-neto'); set('moneda', '#fi-mon'); set('nota', '#fi-nota');
+  set('fecha', '#fi-fecha'); set('activo', '#fi-activo'); set('antes', '#fi-ra'); set('despues', '#fi-rd'); set('cantidad', '#fi-q'); set('precio', '#fi-p'); set('comision', '#fi-com'); set('neto', '#fi-neto'); set('moneda', '#fi-mon'); set('nota', '#fi-nota');
   const n = f.k === 'activo' ? f : f.nuevo;
   if (n && $('#fi-an')) { n.nombre = v('#fi-an'); n.clase = v('#fi-ac'); n.moneda = v('#fi-am'); n.base = Number(v('#fi-ab')) || 1; n.fuente = v('#fi-af'); n.idFuente = v('#fi-ai').trim(); }
   if (n && $('#fi-arat')) { n.subyacente = idAct(v('#fi-asub')); const r = parseCant(v('#fi-arat')); n.ratio = r > 0 ? r : ''; }
@@ -2604,6 +2641,7 @@ function guardarFi() {
     cerrarSheet(); return;
   }
   // Operación
+  if (f.tipo === 'split') { guardarSplit(f); return; }
   const c = INV().cuentas.find(x => x.id === f.cuenta);
   const conAct = ['inicial', 'compra', 'venta', 'dividendo', 'renta', 'amortizacion'].includes(f.tipo), conCant = ['inicial', 'compra', 'venta'].includes(f.tipo), cv = ['compra', 'venta'].includes(f.tipo);
   const id = conAct ? idAct(f.activo) : '';
@@ -2622,6 +2660,35 @@ function guardarFi() {
   const op = { id: f.id || nuevoIdOp(), fecha: f.fecha, cuenta: f.cuenta, tipo: f.tipo, activo: id, cantidad: conCant ? q : '', precio: (cv || f.tipo === 'inicial') && p > 0 ? p : '', moneda,
     bruto, comision: cv && com ? com : '', neto: f.tipo === 'inicial' ? '' : neto, origen: f.origen || 'manual', nota: String(f.nota || '').trim() };
   encolar('saveOps', [[op]], { msg: (f.id ? 'Operación corregida' : tipoOpNom(f.tipo) + ' guardada') + ' en ' + (c?.nombre || '') });
+  cerrarSheet();
+}
+
+/**
+ * Guarda un cambio de ratio o split: el factor (después / antes) en la cantidad, sin neto. En un cedear, el ratio nuevo queda en el activo.
+ * Las alertas de precio del activo anteriores al cambio se dividen por el factor una sola vez (aunque se cargue en otra cuenta): las de
+ * cierre en US$ también, salvo en un cedear (siguen la acción en EE. UU., que no cambia con el ratio).
+ */
+function guardarSplit(f) {
+  const c = INV().cuentas.find(x => x.id === f.cuenta), id = idAct(f.activo), a = activoDe(id), A = parseCant(f.antes), D = parseCant(f.despues);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.fecha || '')) { toast('Falta la fecha'); return; }
+  if (!id || !a || EFECTIVO[id]) { toast(id && !a ? 'Primero cargá ' + id + ' (con una compra o el saldo inicial)' : 'Falta el activo'); return; }
+  if (!(A > 0) || !(D > 0) || Math.abs(D / A - 1) < 1e-9) { toast('Revisá el antes y el después'); return; }
+  const fac = +(D / A).toPrecision(10);
+  const op = { id: f.id || nuevoIdOp(), fecha: f.fecha, cuenta: f.cuenta, tipo: 'split', activo: id, cantidad: fac, precio: '', moneda: a.moneda === 'USD' ? 'USD' : 'ARS', bruto: '', comision: '', neto: '', origen: f.origen || 'manual',
+    nota: String(f.nota || '').trim() || (a.clase === 'cedear' ? 'Ratio de ' + ratioTxt(A) + ' a ' + ratioTxt(D) : 'De ' + cant(A) + ' a ' + cant(D)) };
+  const ya = !!f.id || splitsDe(S.d, id).some(s => s.fecha === f.fecha);
+  if (a.clase === 'cedear' && Math.abs(Number(a.ratio) / D - 1) > 1e-9) { encolar('saveActivos', [[activoLimpio(Object.assign({}, a, { ratio: D }))]]); if (S.series) delete S.series[id]; }
+  encolar('saveOps', [[op]], { msg: 'Cambio de ' + (a.clase === 'cedear' ? 'ratio' : 'cantidad') + ' de ' + id + ' guardado en ' + (c?.nombre || '') });
+  // Alertas de precio: solo la primera vez que se carga este cambio (en cualquier cuenta) y solo las creadas antes.
+  if (!ya) {
+    const tipos = ['precio_bajo', 'precio_sobre'].concat(a.clase === 'cedear' ? [] : ['cierre_bajo', 'cierre_sobre']);
+    let n = 0;
+    const L = (cfg().reglasInv || []).map(r => {
+      if (!r || r.activo !== id || !tipos.includes(r.tipo) || !(Number(r.valor) > 0) || (r.creada && r.creada >= f.fecha) || (r.splits || []).includes(f.fecha)) return r;
+      n++; return Object.assign({}, r, { valor: +(Number(r.valor) / fac).toPrecision(8), splits: (r.splits || []).concat(f.fecha) });
+    });
+    if (n) encolar('saveConfig', ['reglasInv', L], { msg: n === 1 ? 'Una alerta de precio de ' + id + ' quedó en la unidad nueva' : n + ' alertas de precio de ' + id + ' quedaron en la unidad nueva' });
+  }
   cerrarSheet();
 }
 
@@ -3231,7 +3298,8 @@ async function pedirSeries(ids) {
 /** S&P 500 en US$ como [[fecha, cierre]]: SPY en EE. UU. (si SPY es un cedear de la cartera, su subyacente). */
 function serieSPY() {
   const D = S.series?.SPY; if (!D) return null;
-  const L = D.sub?.serie?.length ? D.sub.serie : (D.serie || []).map(x => [x[0], x[4]]);
+  // Solo en US$: el cedear en pesos tiene los cambios de ratio (el 29/05/2026, un tercio) y la inflación.
+  const L = D.sub?.serie?.length ? D.sub.serie : D.clase !== 'cedear' && D.moneda !== 'ARS' ? (D.serie || []).map(x => [x[0], x[4]]) : [];
   return L.length ? { F: L.map(x => x[0]), C: L.map(x => x[1]) } : null;
 }
 const refEn = (ref, f) => { const i = idxHasta(ref.F, f); return i >= 0 ? ref.C[i] : null; };
@@ -3252,12 +3320,13 @@ function posMotorUSD(e, a, N) {
   const p = a ? precioEn(e.activo, hoy()) : null, pu = p ? MOTOR.precioUSDDe(a, p[1], { ccl: Number(S.d.tc?.ccl) || 0, mep: mepEn(p[0]) }) : null;
   return pu > 0 ? { p: pu, stop: N.stop, obj: N.tp1 || null, f: p[0], vigente: false } : null;
 }
-function evalDiario(e, ref) {
-  const a = activoDe(e.activo), base = Number(a?.base) || 1, q = Number(e.cantidad) || 0, pE = Number(e.pEntrada) || 0, com = Number(e.comisiones) || 0;
+function evalDiario(e0, ref) {
+  // Con un split posterior a la entrada, la posición en la unidad de hoy (nucleo.js); lo guardado no cambia.
+  const e = posConSplits(S.d, e0), a = activoDe(e.activo), base = Number(a?.base) || 1, q = Number(e.cantidad) || 0, pE = Number(e.pEntrada) || 0, com = Number(e.comisiones) || 0;
   const r = { e, a, abierta: !e.fSalida, q, base, pS: null, fS: null };
   if (r.abierta) {
-    const p = precioEn(e.activo, hoy());
-    if (p) { const am = a?.moneda === 'USD' ? 'USD' : 'ARS'; r.fS = p[0]; r.pS = am === e.moneda ? p[1] : am === 'USD' ? p[1] * mepEn(p[0]) : p[1] / mepEn(p[0]); }
+    const p = precioEn(e.activo, hoy()), rv = p && a?.clase === 'cedear' ? revisionPrecio(e.activo, hoy()) : null, px = p ? p[1] * (rv && rv.fecha ? rv.factor : 1) : null;
+    if (p) { const am = a?.moneda === 'USD' ? 'USD' : 'ARS'; r.fS = p[0]; r.pS = am === e.moneda ? px : am === 'USD' ? px * mepEn(p[0]) : px / mepEn(p[0]); if (rv && rv.fecha) r.rev = rv; }
   } else { r.pS = Number(e.pSalida) || null; r.fS = e.fSalida; }
   const aUSD = (x, f) => e.moneda === 'USD' ? x : x / mepEn(f);
   r.capital = q * pE / base; r.capUSD = aUSD(r.capital, e.fEntrada);
@@ -3322,13 +3391,49 @@ function alertasActivoHtml(id) {
  * Cedears con el ratio vacío o distinto del ratio a usar de la lista (el oficial o, si es dudoso, el implícito por precios), y los de la
  * cartera o el seguimiento cuyo ratio cambió hace poco. Un cambio de ratio (por ejemplo, por un split) también cambia la cantidad que se tiene.
  */
+/**
+ * Cambios de ratio que falta cargar (etapa 9): los de la lista de los lunes (`cambios` de docs/fund/cedears.json, con el cálculo del
+ * servidor) y los que se ven en el precio sin esperar al lunes (precio en revisión). Por cuenta y activo, con la fecha del aviso y,
+ * si se conoce, la del cambio (el escalón que corrigió el servidor en la serie del cedear, o el día del salto del precio).
+ */
+function avisosRatioDatos() {
+  const h = hoy(), out = ratiosPendientesDe(S.d, S.cedears && !S.cedears.error ? S.cedears.cambios : [], h);
+  for (const x of out) {
+    const D = S.series?.[x.activo], aj = (D?.ajustes || []).filter(z => z.fecha <= x.fecha && z.fecha >= restarDias(x.fecha, 60)).pop(), rv = revisionPrecio(x.activo, h);
+    x.fechaReal = rv?.fecha || aj?.fecha || '';
+  }
+  for (const c of INV().cuentas) {
+    if (c.modo === 'saldos') continue;
+    const t = tenencias(c, h, false); if (!t) continue;
+    for (const id in t.T) {
+      const a = activoDe(id); if (!a || a.clase !== 'cedear' || !(t.T[id] > 1e-9) || out.some(x => x.cuenta === c.id && x.activo === id)) continue;
+      const rv = revisionPrecio(id, h); if (!rv?.fecha) continue;
+      const r0 = Number(a.ratio) || 1, L = ratioLista(id), est = r0 * rv.factor, ahora = L && Math.abs(L.r / est - 1) < 0.1 ? L.r : est >= 2 ? Math.round(est) : +est.toPrecision(3);
+      out.push({ cuenta: c.id, activo: id, fecha: rv.fecha, fechaReal: rv.fecha, antes: r0, ahora, factor: ahora / r0, precio: true, sinRatio: !(Number(a.ratio) > 0) });
+    }
+  }
+  return out;
+}
+function avisosRatio() {
+  const P = avisosRatioDatos(), varias = new Set(P.map(x => x.activo + '|' + x.cuenta)).size > new Set(P.map(x => x.activo)).size;
+  return P.map(x => {
+    const c = INV().cuentas.find(z => z.id === x.cuenta), en = varias || INV().cuentas.filter(z => z.modo !== 'saldos').length > 1 ? ' en ' + esc(c?.nombre || '') : '';
+    const btn = ` <button class="lnk" data-act="inv-split" data-c="${esc(x.cuenta)}" data-id="${esc(x.activo)}">Cargar el cambio</button>`;
+    const de = x.sinRatio ? `cada cedear pasaría a ser ${cant(+x.factor.toPrecision(3))}` : `de ${ratioTxt(x.antes)} a ${ratioTxt(x.ahora)}`;
+    return { nivel: 'w', txt: x.precio ? `El precio de ${esc(x.activo)} saltó el ${ddmm(x.fecha)} y la acción en EE. UU. no: parece un cambio de ratio (${de}). Mientras tanto se valúa en la unidad de antes (precio en revisión); si cambió, cargá el cambio${en}.${btn}`
+      : `Cambió el ratio de ${esc(x.activo)}${x.fechaReal ? ' el ' + ddmm(x.fechaReal) : ` (lo detectó la lista del ${ddmm(x.fecha)})`}, ${de}: cargá el cambio${en}, así la cantidad, el rendimiento y las alertas quedan bien.${btn}` };
+  });
+}
 function avisosCedears() {
   const A = []; if (!S.cedears || S.cedears.error) return A;
-  const vigilados = new Set(listaAnalisis().map(x => x.id));
+  const vigilados = new Set(listaAnalisis().map(x => x.id)), pend = new Set(avisosRatioDatos().map(x => x.activo));
   for (const a of INV().activos.filter(x => x.clase === 'cedear')) {
     const L = ratioLista(a.id), r = Number(a.ratio), btn = ` <button class="lnk" data-act="inv-activo" data-id="${esc(a.id)}">Revisar</button>`;
     if (!L || !L.oficial) continue;
-    const c = vigilados.has(a.id) ? ratioCambio(a.id) : null, fuente = L.dudoso ? `con los precios del ${fechaNum(L.desde || hoy())} (la lista oficial de Comafi dice ${ratioTxt(L.rOficial)})` : 'en la lista oficial de Comafi';
+    // Con la tarjeta "cargá el cambio" o con el cambio ya cargado, no hace falta "revisá la cantidad".
+    const c0 = vigilados.has(a.id) ? ratioCambio(a.id) : null, c = c0 && !pend.has(a.id) && !splitsDe(S.d, a.id).some(z => c0.fecha && z.fecha >= restarDias(c0.fecha, 60)) ? c0 : null;
+    if (c0 && !c && (pend.has(a.id) || Math.abs(r / L.r - 1) <= 1e-6)) continue;
+    const fuente = L.dudoso ? `con los precios del ${fechaNum(L.desde || hoy())} (la lista oficial de Comafi dice ${ratioTxt(L.rOficial)})` : 'en la lista oficial de Comafi';
     if (c) A.push({ nivel: 'w', txt: ratioCambioTxt(a.id, c) + (r > 0 && Math.abs(r / L.r - 1) > 1e-6 ? ` Está cargado ${ratioTxt(r)}.` : '') + btn });
     else if (!(r > 0)) A.push({ nivel: 'i', txt: `Falta el ratio de ${esc(a.id)}: ${L.dudoso ? fuente : 'según la lista oficial de Comafi'} es ${ratioTxt(L.r)}.${btn}` });
     else if (Math.abs(r / L.r - 1) > 1e-6) A.push({ nivel: 'w', txt: `El ratio de ${esc(a.id)} ${fuente} es ${ratioTxt(L.r)} y está cargado ${ratioTxt(r)}. Si cambió, también cambia la cantidad de cedears que tienen: revisala en el broker.${btn}` });
@@ -3454,9 +3559,10 @@ function precioEnMoneda(id, mon) {
 }
 const red4 = x => Math.round(x * 1e4) / 1e4;
 function abrirDiario(id, activo, cerrar) {
-  const e = diarioL().find(x => x.id === id);
+  const e0 = diarioL().find(x => x.id === id), e = e0 ? posConSplits(S.d, e0) : null;
   if (e) {
-    S.fi = Object.assign({ k: 'diario', modo: cerrar ? 'cerrar' : 'ed' }, ...['id', 'activo', 'horizonte', 'estrategia', 'tesis', 'fEntrada', 'moneda', 'revisar', 'fSalida', 'cumplida', 'notaSalida'].map(k => ({ [k]: e[k] || '' })),
+    // Con un split posterior a la entrada se edita en la unidad de hoy (splitK) y se guarda en la de la entrada.
+    S.fi = Object.assign({ k: 'diario', modo: cerrar ? 'cerrar' : 'ed', splitK: e.splitK || 1 }, ...['id', 'activo', 'horizonte', 'estrategia', 'tesis', 'fEntrada', 'moneda', 'revisar', 'fSalida', 'cumplida', 'notaSalida'].map(k => ({ [k]: e[k] || '' })),
       ...['pEntrada', 'cantidad', 'comisiones', 'objetivo', 'stop', 'pSalida'].map(k => ({ [k]: nc(e[k]) })));
     if (cerrar) { const p = precioEnMoneda(e.activo, e.moneda); Object.assign(S.fi, { fSalida: hoy(), pSalida: p ? nc(red4(p)) : '', qSalida: nc(e.cantidad), comSalida: '', cumplida: '', notaSalida: '' }); }
   } else {
@@ -3509,12 +3615,13 @@ function guardarDiario(borrar) {
   planAlPlazo(f);
   if (borrar) { encolar('saveDiario', [[{ id: f.id, borrado: true }]], { msg: 'Posición borrada del diario' }); cerrarSheet(); return; }
   const num = x => String(x ?? '').trim() === '' ? '' : parseMonto(x), numP = x => String(x ?? '').trim() === '' ? '' : parsePrecio(x), fOk = x => /^\d{4}-\d{2}-\d{2}$/.test(x || ''), red2 = x => Math.round(x * 100) / 100;
+  const kS = Number(f.splitK) > 0 ? Number(f.splitK) : 1, aEntrada = (x, div) => x === '' || kS === 1 ? x : +(div ? x / kS : x * kS).toPrecision(10);
   if (f.modo === 'cerrar') {
     const e = diarioL().find(x => x.id === f.id); if (!e) { cerrarSheet(); return; }
-    const ps = numP(f.pSalida), qs = parseCant(f.qSalida), cs = num(f.comSalida) || 0, q = Number(e.cantidad) || 0;
+    const ps = numP(f.pSalida), qs0 = parseCant(f.qSalida), qs = qs0 > 0 ? aEntrada(qs0, true) : qs0, cs = num(f.comSalida) || 0, q = Number(e.cantidad) || 0;
     if (!fOk(f.fSalida) || f.fSalida < e.fEntrada) { toast('Revisá la fecha de salida'); return; }
     if (!(ps > 0)) { toast('Falta el precio de salida'); return; }
-    if (!(qs > 0 && qs <= q * (1 + 1e-9))) { toast('La cantidad va de 0 a ' + cant(q)); return; }
+    if (!(qs > 0 && qs <= q * (1 + 1e-9))) { toast('La cantidad va de 0 a ' + cant(+(q * kS).toPrecision(10))); return; }
     if (!(cs >= 0)) { toast('Revisá los gastos'); return; }
     const prop = Math.min(1, qs / q), comE = Number(e.comisiones) || 0;
     const L = [Object.assign({}, e, { cantidad: prop < 1 ? qs : q, comisiones: red2(comE * prop + cs), fSalida: f.fSalida, pSalida: ps, cumplida: f.cumplida || '', notaSalida: String(f.notaSalida || '').trim() })];
@@ -3532,11 +3639,11 @@ function guardarDiario(borrar) {
   if (f.revisar && (!fOk(f.revisar) || f.revisar < f.fEntrada)) { toast('Revisá la fecha de revisión'); return; }
   let fS = f.modo === 'ed' ? f.fSalida || '' : '', pS = fS ? num(f.pSalida) : '';
   if (fS && (!fOk(fS) || fS < f.fEntrada || !(pS > 0))) { toast('Revisá la fecha y el precio de salida'); return; }
-  const x = { id: f.id || nuevoIdDi(), activo: id, horizonte: f.horizonte || '', estrategia: String(f.estrategia || '').trim().slice(0, 60), tesis: String(f.tesis || '').trim(), fEntrada: f.fEntrada, pEntrada: pE, cantidad: q,
-    moneda: f.moneda === 'USD' ? 'USD' : 'ARS', comisiones: com === '' ? '' : com, objetivo: ob, stop: st, revisar: f.revisar || (f.horizonte ? restarDias(f.fEntrada, -PLAZO_HZ[f.horizonte]) : ''),
+  const x = { id: f.id || nuevoIdDi(), activo: id, horizonte: f.horizonte || '', estrategia: String(f.estrategia || '').trim().slice(0, 60), tesis: String(f.tesis || '').trim(), fEntrada: f.fEntrada, pEntrada: aEntrada(pE), cantidad: aEntrada(q, true),
+    moneda: f.moneda === 'USD' ? 'USD' : 'ARS', comisiones: com === '' ? '' : com, objetivo: aEntrada(ob), stop: aEntrada(st), revisar: f.revisar || (f.horizonte ? restarDias(f.fEntrada, -PLAZO_HZ[f.horizonte]) : ''),
     fSalida: fS, pSalida: fS ? pS : '', cumplida: fS ? f.cumplida || '' : '', notaSalida: fS ? String(f.notaSalida || '').trim() : '' };
   if (f.motor && f.modo === 'nuevo') { Object.assign(x, f.motor); if (String(f.stop ?? '').trim() !== String(f.motorStop ?? '')) x.nivelesMotor = ''; }
-  else if (f.modo === 'ed') { const e0 = diarioL().find(z => z.id === f.id); if (e0 && e0.nivelesMotor && Number(e0.stop) !== Number(st)) x.nivelesMotor = ''; }
+  else if (f.modo === 'ed') { const e0 = diarioL().find(z => z.id === f.id); if (e0 && e0.nivelesMotor && Math.abs(Number(e0.stop) - Number(x.stop)) > 1e-6 * Math.max(1, Math.abs(Number(e0.stop)))) x.nivelesMotor = ''; }
   encolar('saveDiario', [[x]], { msg: f.id ? 'Diario actualizado' : 'Posición anotada en el diario' }); cerrarSheet();
 }
 
@@ -3901,7 +4008,8 @@ const AVISOS_PUSH = [['alertas', 'Alertas de tus reglas', 'Cuando una regla empi
   ['diario', 'Revisión de una posición del diario', 'El día que pusiste para revisarla, a las 19 h.'], ['cierre', 'Mes sin cerrar', 'Los días 5, 10 y 15, si el mes anterior sigue abierto.'], ['quincena', 'Revisión de mitad de mes', 'Cuando el otro celular la genera.'],
   ['fijos', 'Fijos sin confirmar', 'Dos días después de su fecha, si todavía no están en el mes.'], ['tarjetas', 'Resúmenes de tus tarjetas', 'Tres días antes del vencimiento y el mismo día; también cuando el resumen siguiente ya debería haber llegado y no se cargó, y si pasan dos resúmenes sin la devolución de una percepción.'],
   ['vencimientos', 'Vencimientos', 'Los que cargan en Ajustes (expensas, patente, seguros): unos días antes y el mismo día, salvo que ya estén pagados.'],
-  ['veredictos', 'Cambios de veredicto', 'Cuando el motor cambia el veredicto de un activo de la cartera o de la lista en alguno de los tres plazos (a las 19 h, con los cierres; con una posición en el diario, solo en su plazo). Las salidas de una zona de entrada no avisan.']];
+  ['veredictos', 'Cambios de veredicto', 'Cuando el motor cambia el veredicto de un activo de la cartera o de la lista en alguno de los tres plazos (a las 19 h, con los cierres; con una posición en el diario, solo en su plazo). Las salidas de una zona de entrada no avisan.'],
+  ['ratios', 'Cambios de ratio de un cedear de la cartera', 'Cuando la lista de los lunes dice que cambió el ratio de un cedear que tienen y falta cargar el cambio en Inversiones.']];
 /** Avisos que existían cuando el celular activó las notificaciones (los de la versión 1.23.0, si no lo guardó). */
 const AVISOS_N1 = ['alertas', 'bonos', 'diario', 'cierre', 'quincena'];
 /** Los tipos de aviso nuevos quedan elegidos en los celulares que ya tenían notificaciones (se pueden apagar en Ajustes). null si no hay nuevos. */
@@ -4456,6 +4564,7 @@ const ACT = {
   },
   'imp-fil': b => { S.impFil = b.dataset.v; vImportar(); },
   'inv-op': b => abrirOp(b.dataset.c, null, b.dataset.t),
+  'inv-split': b => abrirSplit(b.dataset.c, b.dataset.id),
   'inv-op-ed': b => { const o = INV().ops.find(x => x.id === b.dataset.id); if (o) abrirOp(o.cuenta, o); },
   'inv-saldos': b => abrirSaldos(b.dataset.c),
   'inv-activo': b => abrirActivo(b.dataset.id),
@@ -4764,6 +4873,7 @@ const ON = {
   'fd-cat': () => { leerPres(); const i = S.edPres; i.fondos.forEach(f => { if (f.subcategoria && !(catG(f.categoria)?.subs || []).includes(f.subcategoria)) f.subcategoria = ''; }); vAjustes(); },
   'lote-meta': el => encolar('saveConfig', ['metas', Object.assign({}, metasCfg(), { lista: metasCfg().lista || metasLista(), lote: Object.assign({}, metasCfg().lote, { meta: el.value }) })], { msg: 'Guardado' }),
   'fi-activo': () => { leerFi(); fiRender(); setTimeout(() => $('#fi-q')?.focus(), 50); },
+  'fi-split': () => { leerFi(); fiRender(); },
   'rg-tipo': () => { leerFi(); fiRender(); },
   'di-hz': () => { leerFi(); const f = S.fi; if (f?.motor && f.modo === 'nuevo') { planAlPlazo(f); fiRender(); } },
   'an-panel': el => { S.an.panel = el.value; vAnalisis(); },
@@ -4800,7 +4910,7 @@ const ON = {
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
   'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'ocultar-siempre', 'vc-frec', 'nota-mes', 'fi-activo', 'fi-clase', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'imp-usd', 'pc-cat', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'ocultar-siempre', 'vc-frec', 'nota-mes', 'fi-activo', 'fi-clase', 'fi-split', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'imp-usd', 'pc-cat', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && (S.f || S.fi)) { cerrarSheet(); return; }

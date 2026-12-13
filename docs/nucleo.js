@@ -350,8 +350,16 @@ const nc = x => x === '' || x == null ? '' : String(x).replace('.', ',');
 
 /* ───────── Inversiones: efectivo y operaciones ───────── */
 const EFECTIVO = { ARS: { id: 'ARS', nombre: 'Pesos', clase: 'efectivo', moneda: 'ARS', base: 1, fuente: 'fijo' }, USD: { id: 'USD', nombre: 'Dólares', clase: 'efectivo', moneda: 'USD', base: 1, fuente: 'fijo' } };
-/** Cómo mueve una operación las tenencias de su cuenta: [[activo, cantidad], …]. */
-function efectoOp(o) {
+/**
+ * Factor de un cambio de ratio o split (operación "split"): cantidad nueva / cantidad vieja, guardado en la columna cantidad.
+ * 3: cada cedear pasa a ser tres (el ratio de SPY de 20 a 60); 0,1: contrasplit. 0 si no es un split válido.
+ */
+const factorOp = o => { const f = o && o.tipo === 'split' ? Number(o.cantidad) : 0; return f > 0 && isFinite(f) ? f : 0; };
+/**
+ * Cómo mueve una operación las tenencias de su cuenta: [[activo, cantidad], …]. El split multiplica lo que había (T, las tenencias
+ * hasta la operación anterior): no mueve efectivo, no es aporte ni retiro y no cambia el costo total.
+ */
+function efectoOp(o, T) {
   const q = Number(o.cantidad) || 0, n = Number(o.neto) || 0, m = o.moneda === 'USD' ? 'USD' : 'ARS';
   switch (o.tipo) {
     case 'inicial': return [[o.activo, q]];
@@ -359,8 +367,13 @@ function efectoOp(o) {
     case 'venta': return [[o.activo, -q], [m, n]];
     case 'aporte': case 'dividendo': case 'renta': case 'amortizacion': return [[m, n]];
     case 'retiro': case 'gasto': return [[m, -n]];
+    case 'split': { const f = factorOp(o), q0 = T && o.activo ? Number(T[o.activo]) || 0 : 0; return f && q0 ? [[o.activo, q0 * (f - 1)]] : []; }
   }
   return [];
+}
+/** Operaciones en el orden en que mueven las tenencias: por fecha; el mismo día, primero el split (el precio de ese día ya es el nuevo) y después por alta. */
+function ordenOps(L) {
+  return L.slice().sort((a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : (b.tipo === 'split') - (a.tipo === 'split') || String(a.creado || '').localeCompare(String(b.creado || '')));
 }
 
 /* ───────── Bonos: cronogramas, flujos y métricas ───────── */
@@ -475,8 +488,138 @@ function tenenciasDe(d, c, fecha, exacto) {
     return { T, ym };
   }
   const L = I.ops.filter(o => o.cuenta === c.id && o.fecha <= fecha); if (!L.length) return null;
-  for (const o of L) for (const [id, q] of efectoOp(o)) if (id) T[id] = (T[id] || 0) + q;
+  for (const o of ordenOps(L)) for (const [id, q] of efectoOp(o, T)) if (id) T[id] = (T[id] || 0) + q;
   return { T };
+}
+
+/* ───────── Cambio de ratio o split (etapa 9) ───────── */
+/** Splits cargados de un activo, uno por fecha aunque esté en más de una cuenta: [{fecha, factor}], de la más vieja a la más nueva. */
+function splitsDe(d, id) {
+  const V = {};
+  invDeD(d).ops.forEach(o => { const f = factorOp(o); if (f && o.activo === id && FECHA.test(String(o.fecha)) && !V[o.fecha]) V[o.fecha] = f; });
+  return Object.keys(V).sort().map(f => ({ fecha: f, factor: V[f] }));
+}
+/** Producto de los factores de los splits de un activo con fecha posterior a "desde" y hasta "hasta" (inclusive). */
+const factorEntreDe = (d, id, desde, hasta) => splitsDe(d, id).reduce((k, s) => s.fecha > desde && s.fecha <= hasta ? k * s.factor : k, 1);
+const red10 = x => Number(Number(x).toPrecision(10));
+/**
+ * Posición del diario en la unidad de hoy: con un split posterior a la entrada (y anterior a la salida, si se cerró), entrada, stop y
+ * objetivo se dividen por el factor y la cantidad se multiplica (el capital, el riesgo y la R no cambian). Lo guardado no se toca: queda
+ * en la unidad del día de la entrada. Los niveles del motor de un cedear están en US$ de la acción en EE. UU. y no cambian con el ratio;
+ * los de otro activo (una acción con split) se dividen también, cierre incluido, así el motor no los vuelve a escalar al comparar el
+ * cierre guardado con su serie, que ya viene corregida.
+ */
+function posConSplits(d, e) {
+  if (!e || !e.activo || !FECHA.test(String(e.fEntrada || ''))) return e;
+  const hasta = FECHA.test(String(e.fSalida || '')) ? e.fSalida : '9999-12-31', k = factorEntreDe(d, e.activo, e.fEntrada, hasta);
+  let N = null;
+  if (e.nivelesMotor) { try { N = typeof e.nivelesMotor === 'string' ? JSON.parse(e.nivelesMotor) : e.nivelesMotor; } catch (x) { N = null; } }
+  const a = activoEn(d, e.activo), kN = N && (!a || a.clase !== 'cedear') ? factorEntreDe(d, e.activo, FECHA.test(String(N.fecha || '')) ? N.fecha : e.fEntrada, hasta) : 1;
+  if (k === 1 && kN === 1) return e;
+  const x = {}; for (const c in e) x[c] = e[c];
+  ['pEntrada', 'stop', 'objetivo'].forEach(c => { const v = Number(e[c]); if (e[c] !== '' && e[c] != null && v) x[c] = red10(v / k); });
+  if (Number(e.cantidad)) x.cantidad = red10(Number(e.cantidad) * k);
+  if (kN !== 1) {
+    const M = {}; for (const c in N) M[c] = N[c];
+    ['entrada', 'stop', 'tp1', 'tp2', 'cierre'].forEach(c => { if (Number(N[c]) > 0) M[c] = red10(Number(N[c]) / kN); });
+    x.nivelesMotor = JSON.stringify(M);
+  }
+  x.splitK = k;
+  return x;
+}
+/** Los datos con el diario en la unidad de hoy (posConSplits), para el motor. Sin splits cargados, los mismos datos. */
+function diarioConSplits(d) {
+  const I = invDeD(d);
+  if (!I.ops.some(o => factorOp(o))) return d;
+  const inv = {}; for (const c in I) inv[c] = I[c];
+  inv.diario = (I.diario || []).map(e => posConSplits(d, e));
+  const out = {}; for (const c in d) out[c] = d[c];
+  out.inv = inv;
+  return out;
+}
+/** Último cierre de [[fecha, cierre]] hasta f, si no tiene más de "dias" días; si no, null. */
+function cierreHasta(L, f, dias) {
+  for (let i = L.length - 1; i >= 0; i--) { if (L[i][0] > f) continue; return diasEntre(L[i][0], f) <= dias && Number(L[i][1]) > 0 ? Number(L[i][1]) : null; }
+  return null;
+}
+/** CCL de un día: la última cotización guardada con CCL hasta esa fecha (máx. 7 días antes); si no hay, el MEP de ese día. */
+function cclEnDe(d, f) {
+  const cs = d.cotizaciones || [];
+  for (let i = cs.length - 1; i >= 0; i--) { const c = cs[i]; if (!c.fecha || c.fecha > f) continue; if (Number(c.ccl) > 0) return diasEntre(c.fecha, f) <= 7 ? Number(c.ccl) : mepEnDe(d, f); }
+  return mepEnDe(d, f);
+}
+/** Salto de un día que se toma como cambio de ratio: 20% contra la acción en EE. UU. por el CCL; sin esa referencia, 50%. */
+const SALTO_RATIO = 1.2, SALTO_SIN_REF = 1.5;
+/**
+ * Precio en revisión (cambio de ratio sin cargar): entre dos precios seguidos de un cedear con operaciones, un salto que no explican
+ * los splits cargados ni la acción en EE. UU. por el CCL (D: la serie del activo, con `sub`; sin ella, solo un salto de 50% o más).
+ * Devuelve { fecha (del último salto), factor (≈ cantidad nueva / vieja, el que falta cargar: el precio × factor queda en la unidad de
+ * la cantidad cargada), ref (si se comparó con la acción), falta (hubo un salto de 20% que pide la serie para confirmarlo) } o null.
+ */
+function revisionPrecioDe(d, id, fecha, D) {
+  const a = activoEn(d, id), I = invDeD(d); if (!a || a.clase !== 'cedear') return null;
+  const L = (I.precios[id] || []).filter(x => x[0] <= fecha); if (L.length < 2) return null;
+  let desde = ''; I.ops.forEach(o => { if (o.activo === id && FECHA.test(String(o.fecha)) && (!desde || o.fecha < desde)) desde = o.fecha; });
+  if (!desde) return null;
+  const sub = D && D.sub && D.sub.serie && D.sub.serie.length ? D.sub.serie : null;
+  let k = 1, ult = null, falta = false;
+  for (let i = 1; i < L.length; i++) {
+    const f0 = L[i - 1][0], f1 = L[i][0], p0 = Number(L[i - 1][1]), p1 = Number(L[i][1]);
+    if (f1 <= desde || !(p0 > 0) || !(p1 > 0)) continue;
+    const j = p1 / p0 * factorEntreDe(d, id, f0, f1);
+    if (Math.abs(Math.log(j)) < Math.log(SALTO_RATIO)) continue;
+    let s = null;
+    if (sub) { const u0 = cierreHasta(sub, f0, 5), u1 = cierreHasta(sub, f1, 5); if (u0 && u1) s = j / (u1 * cclEnDe(d, f1) / (u0 * cclEnDe(d, f0))); }
+    if (s == null) { falta = true; if (Math.abs(Math.log(j)) < Math.log(SALTO_SIN_REF)) continue; s = j; }
+    if (Math.abs(Math.log(s)) < Math.log(SALTO_RATIO)) continue;
+    k *= s; ult = f1;
+  }
+  return ult ? { fecha: ult, factor: red10(1 / k), ref: !!sub, falta } : falta ? { falta: true, factor: 1, fecha: '' } : null;
+}
+const mediana = L => { const s = L.slice().sort((a, b) => a - b), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : NaN; };
+/**
+ * Escalones de la serie en pesos de un cedear contra la acción en EE. UU. por el CCL: el ratio implícito (acción × CCL / cedear) salta
+ * de un día al otro al menos 20% y se sostiene (la mediana de las 5 ruedas de cada lado, cada una a menos de 10% de la suya). Es un
+ * cambio de ratio: data912 no lo corrige. serie: [[fecha, o, h, l, c, v]]; sub: [[fecha, cierre]] (US$); ccl: {fecha: valor}.
+ * [{fecha, factor (ratio nuevo / viejo: lo que hay que dividir los precios anteriores), provisorio (menos de 5 ruedas después)}]
+ */
+function escalonesCedear(serie, sub, ccl) {
+  const U = (sub || []).slice().sort((a, b) => a[0] < b[0] ? -1 : 1), C = Object.keys(ccl || {}).sort().map(f => [f, ccl[f]]), Q = [];
+  (serie || []).forEach(x => { const c = Number(x && x[4]); if (!(c > 0)) return; const u = cierreHasta(U, x[0], 4), k = cierreHasta(C, x[0], 7); if (u && k) Q.push([x[0], u * k / c]); });
+  const out = [], lim = Math.log(SALTO_RATIO);
+  for (let i = 1; i < Q.length; i++) {
+    const j = Q[i][1] / Q[i - 1][1]; if (Math.abs(Math.log(j)) < lim) continue;
+    const A = Q.slice(Math.max(0, i - 5), i).map(x => x[1]), B = Q.slice(i, i + 5).map(x => x[1]); if (A.length < 3) continue;
+    const mA = mediana(A), mB = mediana(B), r = mB / mA;
+    if (Math.abs(Math.log(r)) < lim || Math.abs(Math.log(j)) < 0.6 * Math.abs(Math.log(r))) continue;
+    if (!A.every(x => Math.abs(x / mA - 1) < 0.1) || !B.every(x => Math.abs(x / mB - 1) < 0.1)) continue;
+    out.push({ fecha: Q[i][0], factor: r6(r), provisorio: B.length < 5 });
+    i += 4;
+  }
+  return out;
+}
+/**
+ * Cambios de ratio de la lista de los lunes (docs/fund/cedears.json, `cambios`, de los últimos 60 días) que falta cargar: un cedear
+ * (o su especie D o C) de una cuenta por operaciones que tenía tenencia antes del aviso, cuya última operación es anterior a la fecha
+ * del aviso y sin un split cargado desde 60 días antes de esa fecha. [{cuenta, activo, fecha, antes, ahora, factor}]
+ */
+function ratiosPendientesDe(d, cambios, hoy) {
+  const I = invDeD(d), out = [];
+  (cambios || []).forEach(c => {
+    if (!c || !c.id || !FECHA.test(String(c.fecha)) || !(Number(c.antes) > 0) || !(Number(c.ahora) > 0) || diasEntre(c.fecha, hoy) > 60 || c.fecha > hoy) return;
+    const desde = restarDias(c.fecha, 60);
+    I.cuentas.forEach(cu => {
+      if (cu.modo === 'saldos') return;
+      [c.id, c.id + 'D', c.id + 'C'].forEach(id => {
+        const a = activoEn(d, id); if (!a || a.clase !== 'cedear') return;
+        const ops = I.ops.filter(o => o.cuenta === cu.id && o.activo === id); if (!ops.length) return;
+        if (ops.some(o => factorOp(o) && o.fecha >= desde) || ops.some(o => o.fecha >= c.fecha)) return;
+        const t = tenenciasDe(d, cu, restarDias(c.fecha, 1), false);
+        if (t && Number(t.T[id]) > 1e-9) out.push({ cuenta: cu.id, activo: id, fecha: c.fecha, antes: Number(c.antes), ahora: Number(c.ahora), factor: red10(Number(c.ahora) / Number(c.antes)) });
+      });
+    });
+  });
+  return out;
 }
 
 /* ───────── Bonos ───────── */
@@ -578,7 +721,9 @@ function evalReglaDe(d, r, hoyF, serieDe) {
   const a = activoEn(d, r.activo), v = Number(r.valor), t = r.tipo, mon = (a && a.moneda) === 'USD' ? 'US$' : '$';
   if (t === 'precio_bajo' || t === 'precio_sobre') {
     const p = precioEnDe(d, r.activo, hoyF); if (!p) return out(null, 'Sin precio');
-    return out(t === 'precio_bajo' ? p[1] <= v : p[1] >= v, `${mon} ${fmtP(p[1])}`, p[0]);
+    // Un cambio de ratio sin cargar (precio en revisión) se compara en la unidad de antes: no dispara la alerta.
+    const rv = revisionPrecioDe(d, r.activo, hoyF, serieDe ? serieDe(r.activo) : null), px = rv && rv.fecha ? p[1] * rv.factor : p[1];
+    return out(t === 'precio_bajo' ? px <= v : px >= v, `${mon} ${fmtP(p[1])}` + (rv && rv.fecha ? ' (precio en revisión: el ratio cambió el ' + rv.fecha.slice(8, 10) + '/' + rv.fecha.slice(5, 7) + ')' : ''), p[0], rv && rv.fecha ? { revision: rv } : {});
   }
   if (t === 'tir_sobre' || t === 'tir_bajo') {
     const c = condBonoDe(d, r.activo), P = c && precioBonoDe(d, r.activo, c, hoyF), m = P && metricasBono(c, P.precio, P.fecha, P.limpio);
@@ -946,7 +1091,8 @@ return {
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, corregirSerie, splitTxt, ADR_AR, distEdicion, basesBYMA, accionesBase, accionesParecidas,
   cagr, multiplos, umbralesDe, carteraLiteDe, invDeD,
-  tcMepDe, mepEnDe, EFECTIVO, efectoOp, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
+  tcMepDe, mepEnDe, EFECTIVO, efectoOp, factorOp, ordenOps, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
+  splitsDe, factorEntreDe, posConSplits, diarioConSplits, cclEnDe, revisionPrecioDe, escalonesCedear, ratiosPendientesDe, SALTO_RATIO,
   cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe,
   fijosPendientesDe, diasDelMes, fechaMasMeses, recordatoriosDe,

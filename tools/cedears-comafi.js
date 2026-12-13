@@ -11,7 +11,9 @@
  * Yahoo) / cedear en pesos. Si
  * difiere más de 10% del oficial, hubo operaciones ese día y redondeado da otro número, el programa queda con `dudoso: true`, el
  * oficial en `rOficial`, el implícito en `imp` y como ratio a usar (`r`) el implícito redondeado (HWM: oficial 1, implícito 52).
- * `dudosos` es la lista de la semana. Un ratio a usar que cambia (por la lista o por la comprobación) queda en `cambios` con la fecha.
+ * `dudosos` es la lista de la semana. Un ratio a usar que cambia (por la lista o por la comprobación) queda en `cambios` con la fecha;
+ * también el de un estimado (con operaciones esa semana, más de 10% y otro número redondeado), con `estimado: true`. La app y el servidor
+ * avisan con eso que falta cargar el cambio de ratio de un cedear de la cartera (etapa 9).
  *
  * La lista de Comafi no trae todos los cedears (faltan ETF como SPY y programas nuevos como ANT). Para todo lo que cotiza en el panel
  * en vivo de BYMA, tiene precio en EE. UU. y no está en la lista, `estimados` trae el ratio implícito, redondeado. La app lo muestra
@@ -166,11 +168,19 @@ async function main(o = {}) {
   await completarUS(lista, P, yahoo);
   const dudosos = revisarRatios(lista, P, ant, hoy);
   const estimados = await estimar(lista, P, yahoo);
+  // Un estimado sin operaciones esa semana tiene un precio que puede ser viejo: queda el de la semana anterior.
+  const antE = (ant && ant.estimados && ant.estimados.lista) || {};
+  for (const id in estimados) if (!(P.ops[id] > 0) && antE[id]) estimados[id] = antE[id];
   const acciones = NUCLEO.accionesBase(P.stocks);
   const cambios = (ant && ant.cambios) || [];
   if (ant && ant.lista) for (const id in lista) {
     const a = ant.lista[id], x = lista[id];
     if (a && a.r !== x.r) cambios.unshift(Object.assign({ id, antes: a.r, ahora: x.r, fecha: hoy }, x.dudoso ? { dudoso: true, oficial: x.rOficial, imp: x.imp } : {}));
+  }
+  // Los estimados también (SPY no está en la lista de Comafi y es la posición más grande): con operaciones, más de 10% y otro número redondeado.
+  if (ant) for (const id in estimados) {
+    const a = antE[id], x = estimados[id];
+    if (a && a.r !== x.r && P.ops[id] > 0 && Math.abs(x.imp / a.r - 1) > DUDOSO_DIF) cambios.unshift({ id, antes: a.r, ahora: x.r, fecha: hoy, estimado: true, imp: x.imp });
   }
   // Lo que cambia todas las semanas (el implícito) no cuenta como cambio de la lista.
   const sinImp = L => JSON.stringify(Object.keys(L || {}).map(k => { const c = Object.assign({}, L[k]); delete c.imp; return [k, c]; }));
