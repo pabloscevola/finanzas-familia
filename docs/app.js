@@ -8,7 +8,7 @@ const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, nu
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe, splitTxt, ADR_AR, accionesParecidas,
   normTxt, claveComercio, usdDeNota, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, cargosDe, CARGO_MARGEN } = NUCLEO;
-const VERSION = '1.42.0';
+const VERSION = '1.43.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1878,12 +1878,23 @@ async function cargarCedears() {
   else if ((S.view === 'inversiones' || S.view === 'analisis') && !S.fi) render();
   return S.cedears;
 }
-/** Ratio de un cedear según la lista: {r, oficial, o (ticker en EE. UU.), n (nombre), imp (el implícito, si es estimado)} o null. AAPLD y AAPLC son AAPL. */
+/**
+ * Ratio de un cedear según la lista: {r (el ratio a usar), oficial, o (ticker en EE. UU.), n (nombre), imp (el implícito, si es estimado
+ * o dudoso), dudoso, rOficial, desde} o null. Dudoso: el ratio de Comafi no cierra con los precios y se usa el implícito. AAPLD y AAPLC son AAPL.
+ */
 function ratioLista(id) {
   const C = S.cedears; if (!C || !id) return null;
-  const busca = t => { const a = C.lista?.[t]; if (a) return { r: a.r, oficial: true, o: a.o, n: a.n, t }; const e = C.estimados?.lista?.[t]; return e ? { r: e.r, oficial: false, o: e.o, imp: e.imp, t } : null; };
+  const busca = t => { const a = C.lista?.[t]; if (a) return { r: a.r, oficial: true, o: a.o, n: a.n, t, dudoso: !!a.dudoso, rOficial: a.rOficial, imp: a.imp, desde: a.desde }; const e = C.estimados?.lista?.[t]; return e ? { r: e.r, oficial: false, o: e.o, imp: e.imp, t } : null; };
   return busca(id) || (/[DC]$/.test(id) ? busca(id.slice(0, -1)) : null);
 }
+/** Cambio reciente del ratio a usar de un cedear (lista de los lunes, últimos 60 días) o ratio dudoso: {fecha, antes, ahora, dudoso, oficial} o null. */
+function ratioCambio(id) {
+  const C = S.cedears, L = ratioLista(id); if (!C || C.error || !L || !L.oficial) return null;
+  const c = (C.cambios || []).find(x => x.id === L.t && x.fecha >= restarDias(hoy(), 60));
+  if (c) return { fecha: c.fecha, antes: c.antes, ahora: c.ahora, dudoso: L.dudoso, oficial: L.rOficial };
+  return L.dudoso ? { fecha: L.desde || '', antes: L.rOficial, ahora: L.r, dudoso: true, oficial: L.rOficial } : null;
+}
+const ratioCambioTxt = (id, c) => `El ratio de ${esc(id)} cambió${c.fecha ? ' el ' + ddmm(c.fecha) : ''}: de ${ratioTxt(c.antes)} a ${ratioTxt(c.ahora)}${c.dudoso ? ` (por los precios; la lista oficial de Comafi todavía dice ${ratioTxt(c.oficial)})` : ''}. Revisá la cantidad que tienen en el broker.`;
 /** Cedears de la lista con el ticker o la primera palabra del nombre a una o dos letras de id (NVDIA → NVDA; TESLA → TSLA). [] si id está en la lista. */
 function cedearesParecidos(id) {
   const C = S.cedears; if (!C || C.error || !id || ratioLista(id)) return [];
@@ -2459,6 +2470,7 @@ function ratioHint(a) {
       : '<div class="small mut" style="margin-top:4px">No está en la lista de cedears: cargá el ratio del prospecto o del broker.</div>';
   }
   const usar = !(Math.abs(Number(a.ratio) / L.r - 1) <= 1e-6) || (L.o && L.o !== L.t && idAct(a.subyacente) !== L.o) ? ` <button class="lnk" data-act="fi-ratio" data-r="${L.r}" data-o="${esc(L.o && L.o !== L.t ? L.o : '')}">Usar</button>` : ' ✓';
+  if (L.dudoso) return `<div class="small" style="margin-top:4px">La lista oficial de Comafi dice ${ratioTxt(L.rOficial)}, pero con los precios del ${fechaNum(L.desde || hoy())} da ${cant(L.imp)}: se usa ${ratioTxt(L.r)}. Confirmalo con el broker.${L.o && L.o !== L.t ? ' · en EE. UU.: ' + esc(L.o) : ''}${usar}</div>`;
   return `<div class="small mut" style="margin-top:4px">${L.oficial ? 'Lista oficial de Comafi' : `Estimado con los precios del ${fechaNum(S.cedears.estimados.fecha)} (implícito ${cant(L.imp)}; no está en la lista oficial de Comafi, confirmalo con el broker)`}: ${ratioTxt(L.r)}${L.o && L.o !== L.t ? ' · en EE. UU.: ' + esc(L.o) : ''}${usar}</div>`;
 }
 /** Si el ticker no es el de BYMA: el ADR de una acción argentina (YPF → YPFD) o una acción que BYMA no tiene. Con botón para cambiarlo, salvo al editar el activo. */
@@ -2775,6 +2787,9 @@ async function cargarSerie(id, anios = 4) {
 function analisisDetalle(el, A) {
   const a = activoDe(A.id) || { id: A.id, nombre: A.id, clase: 'otro', moneda: 'USD' }, seg = (INV().seguimiento || []).find(s => s.activo === A.id), D = S.series?.[A.id];
   let h = `<div class="row" style="margin-bottom:12px;align-items:center"><button class="btn sec cel" data-act="an-lista">← Lista</button><div style="flex:1"><b style="font-size:18px">${esc(A.id)}</b> <span class="mut">${esc(a.nombre && a.nombre !== a.id ? a.nombre + ' · ' : '')}${esc(claseAn(a))}</span></div></div>`;
+  const RC = a.clase === 'cedear' && S.cedears ? ratioCambio(A.id) : null;
+  if (RC) h += `<div class="alert" style="margin:0 0 12px"><div>${ratioCambioTxt(A.id, RC)}${Number(a.ratio) > 0 && Math.abs(Number(a.ratio) / RC.ahora - 1) > 1e-6 ? ` Está cargado ${ratioTxt(Number(a.ratio))}.` : ''} <button class="lnk" data-act="inv-activo" data-id="${esc(A.id)}">Revisar</button></div></div>`;
+  else if (a.clase === 'cedear' && !S.cedears) cargarCedears();
   const VC = veredictoCard(A.id, a);
   if (!D) { cargarSerie(A.id); el.innerHTML = h + VC + '<div class="card"><p class="mut"><span class="spin"></span> Buscando el historial…</p></div>'; return; }
   if (!D.error && (D.anios || 4) < 10) cargarSerie(A.id, 10);
@@ -3303,14 +3318,20 @@ function alertasActivoHtml(id) {
     ${D.length ? `<p class="small" style="margin-top:0">En el diario: ${ab} abierta${ab === 1 ? '' : 's'} y ${D.length - ab} cerrada${D.length - ab === 1 ? '' : 's'}.</p>` : ''}
     <div class="row"><button class="btn sec" data-act="rg-ed" data-id="" data-a="${esc(id)}">Agregar alerta</button><button class="btn sec" data-act="di-nuevo" data-a="${esc(id)}">Anotar en el diario</button></div></div>`;
 }
-/** Cedears con el ratio vacío o distinto del de la lista oficial. Un cambio de ratio (por ejemplo, por un split) también cambia la cantidad que se tiene. */
+/**
+ * Cedears con el ratio vacío o distinto del ratio a usar de la lista (el oficial o, si es dudoso, el implícito por precios), y los de la
+ * cartera o el seguimiento cuyo ratio cambió hace poco. Un cambio de ratio (por ejemplo, por un split) también cambia la cantidad que se tiene.
+ */
 function avisosCedears() {
   const A = []; if (!S.cedears || S.cedears.error) return A;
+  const vigilados = new Set(listaAnalisis().map(x => x.id));
   for (const a of INV().activos.filter(x => x.clase === 'cedear')) {
     const L = ratioLista(a.id), r = Number(a.ratio), btn = ` <button class="lnk" data-act="inv-activo" data-id="${esc(a.id)}">Revisar</button>`;
     if (!L || !L.oficial) continue;
-    if (!(r > 0)) A.push({ nivel: 'i', txt: `Falta el ratio de ${esc(a.id)}: según la lista oficial de Comafi es ${ratioTxt(L.r)}.${btn}` });
-    else if (Math.abs(r / L.r - 1) > 1e-6) A.push({ nivel: 'w', txt: `El ratio de ${esc(a.id)} en la lista oficial de Comafi es ${ratioTxt(L.r)} y está cargado ${ratioTxt(r)}. Si cambió, también cambia la cantidad de cedears que tienen: revisala en el broker.${btn}` });
+    const c = vigilados.has(a.id) ? ratioCambio(a.id) : null, fuente = L.dudoso ? `con los precios del ${fechaNum(L.desde || hoy())} (la lista oficial de Comafi dice ${ratioTxt(L.rOficial)})` : 'en la lista oficial de Comafi';
+    if (c) A.push({ nivel: 'w', txt: ratioCambioTxt(a.id, c) + (r > 0 && Math.abs(r / L.r - 1) > 1e-6 ? ` Está cargado ${ratioTxt(r)}.` : '') + btn });
+    else if (!(r > 0)) A.push({ nivel: 'i', txt: `Falta el ratio de ${esc(a.id)}: ${L.dudoso ? fuente : 'según la lista oficial de Comafi'} es ${ratioTxt(L.r)}.${btn}` });
+    else if (Math.abs(r / L.r - 1) > 1e-6) A.push({ nivel: 'w', txt: `El ratio de ${esc(a.id)} ${fuente} es ${ratioTxt(L.r)} y está cargado ${ratioTxt(r)}. Si cambió, también cambia la cantidad de cedears que tienen: revisala en el broker.${btn}` });
   }
   return A;
 }
@@ -3750,7 +3771,9 @@ function fundCard(id, a, D) {
     ${fila('Crecimiento anual de la ganancia neta (5 años)', M.cNeto == null ? '—' : pct1(M.cNeto))}</table>
     <p class="small mut" style="margin:8px 0 0">${T.fin ? (T.soloAnual ? 'Resultados del último ejercicio, al ' : 'Últimos doce meses al ') + fechaNum(T.fin) + '. ' : ''}${F.balance ? 'Balance al ' + fechaNum(F.balance.fecha) + '. ' : ''}${F.acciones ? cant(F.acciones.cantidad) + ' acciones al ' + fechaNum(F.acciones.fecha) + '.' : 'Sin la cantidad de acciones: faltan la capitalización y los múltiplos que dependen de ella.'}</p>
     ${M.capDudosa ? `<p class="small" style="margin:6px 0 0">La cantidad de acciones informada no corresponde a la clase que cotiza (por ejemplo, Berkshire informa por acción clase A): no se calculan la capitalización ni los múltiplos que dependen de ella.</p>` : ''}
-    ${F.acciones?.promedio ? `<p class="small mut" style="margin:6px 0 0">Acciones: promedio diluido del último período (la empresa las informa por clase).</p>` : ''}
+    ${F.acciones && (F.acciones.promedio || ['balance', 'Yahoo'].includes(F.accionesFuente)) ? `<p class="small mut" style="margin:6px 0 0">Acciones: ${F.accionesFuente === 'Yahoo' ? 'las del último balance según Yahoo Finance' : F.accionesFuente === 'balance' ? 'las del último balance que las informa' : 'promedio diluido del último período'} (${F.acciones.portadaVieja ? 'en la SEC, el dato de portada es del ' + fechaNum(F.acciones.portadaVieja) : 'la empresa las informa por clase'}${F.acciones.equiv ? '; ' + esc(F.acciones.equiv) : ''}).</p>` : ''}
+    ${F.acciones?.vieja ? `<p class="small" style="margin:6px 0 0">La cantidad de acciones es vieja (${fechaNum(F.acciones.fecha)}): la capitalización y los múltiplos que dependen de ella pueden no ser exactos.</p>` : ''}
+    ${F.acciones?.split ? `<p class="small mut" style="margin:6px 0 0">Corregidas por el split del ${fechaNum(F.acciones.splitFecha)} (× ${cant(F.acciones.split)}).</p>` : ''}
     ${F.acciones?.clases > 1 ? `<p class="small" style="margin:6px 0 0">La empresa tiene ${F.acciones.clases} clases de acciones: si valen distinto (como Berkshire), la capitalización y los múltiplos que dependen de ella no son exactos.</p>` : ''}`;
   const n = F.anual.fin.length, idx = [...Array(Math.min(6, n)).keys()].map(i => n - 1 - i), A = F.anual;
   const big = Math.max(...A.ventas.filter(x => x != null).map(Math.abs), 0) >= 1e10, u = x => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + (big ? nc((Math.abs(x) / 1e9).toFixed(1)) : NF.format(Math.round(Math.abs(x) / 1e6)));
@@ -4836,5 +4859,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, COBRAR, porCobrarDe, cargosDe, percepComoGasto, efectoPasar, pasarPercepciones, usdProvisorios, revaluo, aplicarRevaluo, pcEstado, impComprasUsd, guardarReintegro, cobrarReintegro, cobrarCard, cargosCard, cargosAnioCard, gananciasDatos, gananciasTexto, gananciasCsv, gananciasCard, deducibles, catsCard, leerCats, pcRender, controlResumen, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, ratioCambio, COBRAR, porCobrarDe, cargosDe, percepComoGasto, efectoPasar, pasarPercepciones, usdProvisorios, revaluo, aplicarRevaluo, pcEstado, impComprasUsd, guardarReintegro, cobrarReintegro, cobrarCard, cargosCard, cargosAnioCard, gananciasDatos, gananciasTexto, gananciasCsv, gananciasCard, deducibles, catsCard, leerCats, pcRender, controlResumen, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
 }

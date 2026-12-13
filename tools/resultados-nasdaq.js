@@ -5,7 +5,8 @@
  * Nasdaq no responde a los pedidos que salen de Google, y UrlFetchApp no tiene límite de espera: por eso no lo pide el servidor.
  *
  * Solo guarda los tickers de los cedears (lista de Comafi, estimados y balances de docs/fund), para que el archivo sea chico.
- * Formato: { fuente, generado, fechas: [días pedidos], fallas: [días sin respuesta], mapa: { TICKER: primera fecha } }.
+ * Formato: { fuente, generado, fechas: [días pedidos], fallas: [días sin respuesta], mapa: { TICKER: primera fecha } }; el ticker va
+ * con guion antes de la clase (BRK-B), igual que los archivos de balances.
  * Si no respondió ningún día, no se toca el archivo anterior y el paso termina con error (visible en Actions).
  *
  * Uso local: node tools/resultados-nasdaq.js
@@ -16,7 +17,8 @@ const DIAS = 10, ESPERA_MAX = 20000;
 const espera = ms => new Promise(r => setTimeout(r, ms));
 const fechaAR = () => new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
 const sumarDia = f => new Date(Date.parse(f + 'T12:00:00Z') + 864e5).toISOString().slice(0, 10);
-const tk = s => String(s || '').toUpperCase().replace(/[/-]/g, '.').trim();
+/** Forma única del ticker en docs/fund: la clase con guion, como los archivos de balances (BRK.B y BRK/B → BRK-B). */
+const tk = s => String(s || '').toUpperCase().replace(/[/.]/g, '-').trim();
 
 /** Tickers que puede pedir el motor: los de la lista de cedears (id y acción de origen) y los que tienen balances. */
 function universo() {

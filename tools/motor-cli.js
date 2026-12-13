@@ -87,7 +87,7 @@ const intento = async (nombre, fn) => { try { return await fn(); } catch (e) { c
       for (let i = 0, f = hoy, n = 0; n < 8 && i < 14; i++, f = NUCLEO.restarDias(f, -1)) {
         const w = new Date(f + 'T12:00:00Z').getUTCDay(); if (w === 0 || w === 6) continue; n++;
         const J = await json('https://api.nasdaq.com/api/calendar/earnings?date=' + f, { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' });
-        if (((J.data && J.data.rows) || []).some(r => String(r.symbol).toUpperCase() === TK)) return { fecha: f };
+        if (((J.data && J.data.rows) || []).some(r => String(r.symbol).toUpperCase().replace(/[./]/g, '-') === TK.replace(/[./]/g, '-'))) return { fecha: f };
       }
       return {};
     }) || { estado: 'falla' };

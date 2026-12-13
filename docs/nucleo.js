@@ -288,13 +288,24 @@ function distEdicion(a, b) {
   return p[b.length];
 }
 /**
- * Acciones de una lista de tickers de BYMA (como la del panel de data912), sin las especies en dólares: las que terminan en D
- * (GGALD, TGSUD) salvo la que tiene la suya con DD (YPFD, en pesos; YPFDD), y las de cable (C) de otra que está (REITC).
+ * Tickers de BYMA (como los de los paneles de data912) sin las especies en dólares (D) ni cable (C). Es la única regla de especies:
+ * la usan la app, el servidor y los procesos de los lunes (tools/sec-balances.js y tools/cedears-comafi.js).
+ * - Cedears (con `programas`, los de la lista de Comafi y los estimados, como objeto o lista): un ticker que es un programa nunca es
+ *   especie (BAC no es la C de BA; BBD no es la D de BB); el resto que termina en D o C es especie si su base cotiza o es un programa
+ *   (AAPLD, SPYC; el panel a veces las trae con punto: B.D, BA.C). Admite el punto de la clase (AKO.B).
+ * - Acciones argentinas (sin `programas`): las que terminan en D son especies (GGALD, TGSUD) salvo la que tiene la suya con DD
+ *   (YPFD, en pesos; YPFDD, en dólares), y las de cable (C), si su base cotiza (REITC; CARC es una acción).
  */
-function accionesBase(lista) {
-  const T = {}; (lista || []).forEach(t => { T[String(t).toUpperCase()] = 1; });
-  return Object.keys(T).filter(t => /^[A-Z0-9]+$/.test(t) && (/D$/.test(t) ? T[t + 'D'] : !(/C$/.test(t) && T[t.slice(0, -1)]))).sort();
+function basesBYMA(lista, programas) {
+  const T = {}, P = {}; (lista || []).forEach(t => { t = String(t || '').toUpperCase().trim(); if (t) T[t] = 1; });
+  const conP = !!programas; (Array.isArray(programas) ? programas : Object.keys(programas || {})).forEach(t => { P[String(t).toUpperCase()] = 1; });
+  return Object.keys(T).filter(t => {
+    if (conP) { if (!/^[A-Z0-9.]+$/.test(t)) return false; if (P[t]) return true; const b = t.slice(0, /\.[CD]$/.test(t) ? -2 : -1); return !(/[CD]$/.test(t) && (T[b] || P[b])); }
+    return /^[A-Z0-9]+$/.test(t) && (/D$/.test(t) ? !!T[t + 'D'] : !(/C$/.test(t) && T[t.slice(0, -1)]));
+  }).sort();
 }
+/** Acciones argentinas de una lista de tickers de BYMA, sin las especies (basesBYMA sin programas). */
+function accionesBase(lista) { return basesBYMA(lista); }
 /** Acciones de BYMA (de accionesBase) que pueden ser la que se quiso cargar con id, hasta 3: la del ADR o las que están a una letra (a dos si id tiene más de 4). */
 function accionesParecidas(id, acciones) {
   id = String(id || '').toUpperCase();
@@ -933,7 +944,7 @@ return {
   normTxt, claveComercio, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, ipcEntre, cargosDe, CARGO_MARGEN, usdDeNota, ymMas,
   restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, numAR, fmtP, pct1, numS, nc,
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
-  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, corregirSerie, splitTxt, ADR_AR, distEdicion, accionesBase, accionesParecidas,
+  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, corregirSerie, splitTxt, ADR_AR, distEdicion, basesBYMA, accionesBase, accionesParecidas,
   cagr, multiplos, umbralesDe, carteraLiteDe, invDeD,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
   cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
