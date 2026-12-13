@@ -611,8 +611,22 @@ function evalReglaDe(d, r, hoyF, serieDe) {
 }
 
 /* ───────── Recordatorios (Etapa 3) ───────── */
-/** Fijos sin confirmar: los que no tienen un movimiento del mes que los cubra (confirmado o del mismo tipo, subcategoría y persona). */
-const fijosPendientesDe = (fijos, lista) => fijos.filter(f => !lista.some(m => m.origen === 'fijo:' + f.id || (m.tipo === f.tipo && m.subcategoria === f.subcategoria && m.quien === f.quien && !/^(proyectada|cuotas)$/.test(m.origen))));
+/**
+ * Fijos sin confirmar: los que no tienen movimientos del mes que los cubran. Lo cubre el que vino de confirmarlo (origen
+ * fijo:id) o los del mismo tipo, subcategoría y persona que entre todos suman al menos el 60% del monto del fijo, sin tope
+ * arriba (un fijo sin monto acepta cualquiera). Así $1,08 de intereses no confirma un fijo de $30.000, dos expensas no
+ * reclaman y los rendimientos que llegan día por día cuentan juntos. Decidido en la etapa 3 (13/12/2026).
+ */
+const FIJO_MIN = 0.6;
+function fijosPendientesDe(fijos, lista) {
+  return fijos.filter(f => {
+    if (lista.some(m => m.origen === 'fijo:' + f.id)) return false;
+    const L = lista.filter(m => m.tipo === f.tipo && m.subcategoria === f.subcategoria && m.quien === f.quien && !/^(proyectada|cuotas)$/.test(m.origen));
+    if (!L.length) return true;
+    const a = Math.abs(Number(f.monto) || 0);
+    return a > 0 && Math.abs(L.reduce((s, m) => s + (Number(m.monto) || 0), 0)) < a * FIJO_MIN;
+  });
+}
 const diasDelMes = ym => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate();
 const ymMas = (ym, n) => { const t = Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1 + n; return Math.floor(t / 12) + '-' + pad(t % 12 + 1); };
 /** La misma fecha n meses después; si ese mes es más corto, su último día (31/01 + 1 mes = 28/02). */

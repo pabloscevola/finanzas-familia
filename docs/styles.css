@@ -538,6 +538,8 @@ body.oculto main input[inputmode=decimal]:not(:focus){color:transparent;text-sha
 .vc-2 label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mut);min-width:0}
 .vc-2 input,.vc-2 select{min-height:36px;font-size:14px;padding:4px 8px}
 @media(min-width:980px){.vc-2{grid-template-columns:1.2fr 1fr .8fr .9fr 1.2fr}}
+/* Arqueo de efectivo (lista de cierre): dos columnas también en la computadora */
+.vc-2.aq{grid-template-columns:repeat(2,minmax(0,1fr))}
 
 /* Motor de veredictos: la etiqueta (índigo para comprar, índigo suave para mantener, gris para esperar y gris oscuro para salir) y la tarjeta */
 .ver{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.02em;padding:2px 7px;border-radius:6px;white-space:nowrap;vertical-align:1px;border:1px solid transparent}

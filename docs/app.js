@@ -7,7 +7,7 @@ const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, nu
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe, splitTxt, ADR_AR, accionesParecidas } = NUCLEO;
-const VERSION = '1.40.0';
+const VERSION = '1.41.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -28,7 +28,8 @@ const ymNom = ym => MESES[Number(ym.slice(5)) - 1] + ' ' + ym.slice(0, 4);
 const ymCorto = ym => MESES[Number(ym.slice(5)) - 1].slice(0, 3);
 const diasMes = ym => new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)), 0).getDate();
 const fechaLarga = f => { const d = new Date(f + 'T12:00:00'); return d.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' }); };
-const parseMonto = v => {
+/** Número escrito a mano: coma decimal, punto de miles, "15 lucas", "1,5 palos". Los montos se redondean a centavos. */
+const leerNum = (v, redondear) => {
   let s = String(v ?? '').toLowerCase().replace(/\$|ars|\s/g, '');
   let mult = 1;
   if (/^[-−]/.test(s)) { mult = -1; s = s.slice(1); }
@@ -37,8 +38,11 @@ const parseMonto = v => {
   if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
   else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
   const n = parseFloat(s);
-  return isFinite(n) ? Math.round(n * mult * 100) / 100 : 0;
+  return !isFinite(n) ? 0 : redondear ? Math.round(n * mult * 100) / 100 : n * mult;
 };
+const parseMonto = v => leerNum(v, true);
+/** Precio: sin redondear (una cripto de centavos o una entrada de 0,1234 no pierde decimales). En el formulario va con nc(). */
+const parsePrecio = v => leerNum(v, false);
 /** Monto para un campo editable: con centavos si los tiene, para que leerlo de vuelta dé exactamente el mismo número. */
 const NF2 = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 2 });
 const montoTxt = n => n ? NF2.format(n) : '';
@@ -240,7 +244,8 @@ const subsDe = (tipo, cat) => ((tipo === 'ingreso' ? cfg().ingresos : cfg().gast
 const mes = ym => S.d.meses[ym] || { estado: 'abierto', checklist: {}, nota: '' };
 const cerrado = ym => mes(ym).estado === 'cerrado';
 function tcMep() { return tcMepDe(S.d); }
-const mepDe = ym => mes(ym).mep || tcMep();
+/** MEP de un mes: el guardado al cerrarlo; si sigue abierto, el de su último día (el de hoy, si es el mes en curso). */
+const mepDe = ym => mes(ym).mep || mepDeMes(ym);
 /** MEP de un día (ver mepEnDe en nucleo.js). */
 function mepEn(fecha) { return mepEnDe(S.d, fecha); }
 /** MEP con el que se cierra un mes: el del último día del mes (o el de hoy, si el mes no terminó). */
@@ -265,6 +270,104 @@ function comparables(antes, n = 3) {
 }
 function promedio(fn, yms) { return yms.length ? yms.reduce((a, y) => a + fn(y), 0) / yms.length : null; }
 function fijosPendientes(ym) { return fijosPendientesDe(S.d.fijos, movs(ym)); }
+const red2 = x => Math.round(x * 100) / 100;
+const sumaMonto = L => L.reduce((a, m) => a + m.monto, 0);
+
+/* ───────── Arqueo de efectivo (etapa 3) ─────────
+   A fin de mes se cuenta el efectivo: al inicio + cobrado en efectivo + extracciones − contado = gastado en efectivo. Lo que
+   no está anotado va a un solo movimiento por mes, "Efectivo sin detallar", el último día. Su categoría es del grupo
+   Esenciales (decidido el 13/12/2026): suma al gasto y a los esenciales (meta del fondo de emergencia) y no entra
+   en ningún tope. El efectivo contado queda como saldo del renglón "Pesos en efectivo" del balance del mes. */
+const EFVO_SD = { n: 'Efectivo sin detallar', sub: 'Efectivo sin detallar', grupo: 'esencial' };
+const esSinDetallar = m => String(m.origen || '').startsWith('arqueo:') || m.categoria === EFVO_SD.n;
+const pnEfectivo = () => S.d.pn.find(p => p.id === 'liq-efvo') || S.d.pn.find(p => p.tipo === 'liquidez' && p.moneda !== 'USD' && /efectivo/i.test(p.nombre));
+/** Lo que el arqueo de ym ya sabe: efectivo al inicio (balance anterior; null el primer mes), contado (si ya se cargó), cobrado y anotado en efectivo. */
+function arqueoDatos(ym) {
+  const p = pnEfectivo(), ef = rol('efectivo'), L = movs(ym), prev = L.find(m => m.origen === 'arqueo:' + ym) || null;
+  const ini = p ? (S.d.pnv[ymAdd(ym, -1)] || {})[p.id] : null, cnt = p ? (S.d.pnv[ym] || {})[p.id] : null;
+  // Lo cargado la vez anterior queda en la nota del movimiento: sirve para volver a calcular sin escribir todo de nuevo.
+  const deNota = k => { const x = prev && new RegExp(k + '[\\s\u00a0]*\\$[\\s\u00a0]*([\\d.,]+)').exec(prev.nota || ''); return x ? parseMonto(x[1]) : null; };
+  return { p, prev, iniBal: ini == null ? null : ini, inicio: ini == null ? deNota('al inicio') : ini, contado: cnt == null ? deNota('contado') : cnt, extracciones: deNota('extracciones'),
+    cobrado: red2(sumaMonto(L.filter(m => m.tipo === 'ingreso' && m.metodo === ef))),
+    detallado: red2(sumaMonto(L.filter(m => m.tipo === 'gasto' && m.metodo === ef && !esSinDetallar(m)))) };
+}
+const arqueoHecho = ym => !!arqueoDatos(ym).prev || !!((mes(ym).checklist || {}).efvo && arqueoDatos(ym).contado != null);
+/** Hace el arqueo de ym: carga o corrige el movimiento sin detallar (uno solo por mes), guarda el contado en el balance y tilda la lista. */
+async function guardarArqueo(ym, v) {
+  const D = arqueoDatos(ym), n = x => Number(x) || 0;
+  const gastado = red2(n(v.inicio) + n(v.cobrado) + n(v.extracciones) - n(v.contado)), sd = red2(gastado - D.detallado);
+  if (sd < -1) { toast('Lo anotado en efectivo (' + ars(D.detallado) + ') supera lo que salió (' + ars(gastado) + '): revisá el contado y las extracciones'); return null; }
+  if (sd > 0) {
+    if (!cfg().gastos.some(c => c.n === EFVO_SD.n)) await encolar('saveConfig', ['gastos', cfg().gastos.concat([{ n: EFVO_SD.n, grupo: EFVO_SD.grupo, presu: 0, subs: [EFVO_SD.sub] }])]);
+    const $t = x => '$ ' + NF2.format(x); // la nota va a la planilla: sin tapar aunque los importes estén ocultos
+    const nota = 'Arqueo: al inicio ' + $t(n(v.inicio)) + ' + cobrado ' + $t(n(v.cobrado)) + (n(v.extracciones) ? ' + extracciones ' + $t(n(v.extracciones)) : '') + ' − contado ' + $t(n(v.contado)) + ' = gastado ' + $t(gastado) + '; anotado ' + $t(D.detallado);
+    await guardarMovs([{ id: D.prev ? D.prev.id : '', tipo: 'gasto', fecha: finMes(ym), categoria: EFVO_SD.n, subcategoria: EFVO_SD.sub, metodo: rol('efectivo'), quien: D.prev ? D.prev.quien : S.conf?.persona || cfg().personas[0],
+      para: '', monto: sd, cuota: '', nota, origen: 'arqueo:' + ym, revisar: '' }], 'Arqueo cargado: ' + ars(sd) + ' sin detallar');
+  } else if (D.prev) await borrarMovs([D.prev.id]);
+  if (D.p && (!pnDesde() || ym >= pnDesde())) await encolar('savePatrimonioValores', [ym, { [D.p.id]: n(v.contado) }]);
+  const M = Object.assign({}, mes(ym)); M.checklist = Object.assign({}, M.checklist, { efvo: true }); await guardarMes(ym, M);
+  if (!(sd > 0)) toast('Arqueo hecho: todo el efectivo está anotado');
+  return { gastado, sd };
+}
+function arqueoHtml(ym) {
+  const D = arqueoDatos(ym), ant = ymNom(ymAdd(ym, -1)).split(' ')[0];
+  const campo = (id, nom, v, hint) => `<label><span>${nom}</span><input type="text" inputmode="decimal" id="${id}" value="${v == null ? '' : esc(v ? montoTxt(v) : '0')}" placeholder="$">${hint ? `<span>${hint}</span>` : ''}</label>`;
+  const hecho = D.prev ? `Cargado: ${ars(D.prev.monto)} sin detallar.` : D.contado != null && (mes(ym).checklist || {}).efvo ? 'Hecho: todo el efectivo estaba anotado.' : '';
+  return `<details class="plg-in"${hecho ? '' : ' open'}><summary>Arqueo de efectivo${hecho ? ' · hecho' : ''}</summary>
+    <p class="small mut" style="margin:6px 0 0">Contá el efectivo a fin de mes. Lo que salió y no está anotado va a un solo movimiento “${esc(EFVO_SD.n)}” el ${fechaNum(finMes(ym))}. ${hecho}</p>
+    <div class="vc-2 aq">${campo('aq-ini', 'Al inicio del mes', D.inicio, D.iniBal == null ? 'Sin balance anterior: ponelo a mano' : 'Balance de ' + esc(ant))}${campo('aq-cob', 'Cobrado en efectivo', D.cobrado, 'Ingresos en efectivo')}
+    ${campo('aq-ext', 'Extracciones', D.extracciones, 'De cajeros o cajas')}${campo('aq-cnt', 'Contado hoy', D.contado, 'Queda en el balance')}</div>
+    <div class="row" style="margin-top:10px"><span class="small mut">Ya anotado en efectivo: ${ars(D.detallado)}</span><button class="btn sec" style="flex:none" data-act="arqueo" data-ym="${esc(ym)}">${D.prev ? 'Volver a calcular' : 'Calcular y cargar'}</button></div></details>`;
+}
+
+/* ───────── Ahorro provisorio y cierre incompleto (etapa 3) ───────── */
+/** La tarjeta t ya trajo todo ym: lo tildó la importación del resumen que cubre el mes, o hay un resumen que cierra el último día o después. */
+const tjCubre = (t, ym) => !!(mes(ym).checklist || {})['tj:' + t] || (S.d.resumenes || []).some(r => r.tarjeta === t && String(r.cierre || '') >= finMes(ym));
+/**
+ * Mientras falte el resumen de alguna tarjeta, el ahorro del mes es provisorio. El estimado le resta, por cada tarjeta que
+ * falta, lo que suele gastarse con ella (promedio de los meses cerrados comparables) menos lo que ya está cargado de ella.
+ * null si el mes está cerrado o no falta ninguna.
+ */
+function ahorroEstimado(ym) {
+  if (cerrado(ym) || ym > hoy().slice(0, 7)) return null;
+  const tj = cfg().tarjetas.filter(t => !tjCubre(t, ym)); if (!tj.length) return null;
+  const comp = comparables(ym), t0 = tot(ym), deTj = (y, t) => sumaMonto(movs(y).filter(m => m.tipo === 'gasto' && m.origen === 'resumen:' + t && grupo(m.categoria) !== 'ahorro'));
+  const faltan = tj.map(t => { const prom = promedio(y => deTj(y, t), comp) || 0, cargado = deTj(ym, t); return { t, prom, cargado, falta: Math.max(0, prom - cargado) }; });
+  const extra = faltan.reduce((a, x) => a + x.falta, 0), bal = t0.bal - extra;
+  return { faltan, extra, bal, tasa: t0.ing ? bal / t0.ing : null };
+}
+const estTxt = e => e.extra >= 1 ? `Estimado con ${e.faltan.length === 1 ? 'el resumen que falta' : 'los ' + e.faltan.length + ' resúmenes que faltan'} (${e.faltan.map(x => x.t).join(', ')}): ${ars(e.bal)}${e.tasa != null ? ' · ' + pct(e.tasa) : ''}`
+  : `${e.faltan.length === 1 ? 'Falta el resumen de ' : 'Faltan los resúmenes de '}${e.faltan.map(x => x.t).join(', ')}: sin meses cerrados con ${e.faltan.length === 1 ? 'esa tarjeta' : 'esas tarjetas'} para estimar lo que falta.`;
+/** Lo que hace pensar que un mes está incompleto: un medio de pago con menos de la mitad de sus movimientos de siempre, o fijos sin confirmar. */
+function avisosCierre(ym) {
+  const comp = comparables(ym), L = [], ef = rol('efectivo');
+  const cuenta = (y, met) => movs(y).filter(m => m.metodo === met && !/^(proyectada|cuotas)$/.test(m.origen) && !esSinDetallar(m)).length;
+  if (comp.length) for (const met of cfg().metodos) {
+    if (met === ef && arqueoHecho(ym)) continue; // con el arqueo, lo que no se anotó ya está en el movimiento sin detallar
+    const prom = promedio(y => cuenta(y, met), comp), n = cuenta(ym, met);
+    if (prom >= 5 && n < prom / 2) L.push(met + ': ' + n + (n === 1 ? ' movimiento' : ' movimientos') + ' contra ' + Math.round(prom) + ' de promedio');
+  }
+  const fp = fijosPendientes(ym); if (fp.length) L.push((fp.length === 1 ? 'Falta un fijo: ' : 'Faltan ' + fp.length + ' fijos: ') + fp.map(f => f.desc).join(', '));
+  return L;
+}
+function cerrarMes(ym) {
+  const pend = fijosPendientes(ym).length;
+  const M = Object.assign({}, mes(ym), { estado: 'cerrado', mep: mepDeMes(ym), cerradoPor: S.conf?.persona || '', cerradoEl: new Date().toISOString() });
+  guardarMes(ym, M); toast(ymNom(ym) + ' cerrado' + (pend ? ' (quedaron ' + pend + ' fijos sin confirmar)' : ''));
+}
+/** Cuotas de este mes y de los tres siguientes, y qué parte de los sueldos (promedio de los meses cerrados con sueldo) es la de este mes. */
+function cuotasComprometidas(ym) {
+  const meses = [0, 1, 2, 3].map(i => { const y = ymAdd(ym, i); return { ym: y, t: red2(sumaMonto(movs(y).filter(m => m.tipo === 'gasto' && cuotaKN(m.cuota)))) }; });
+  if (!meses.some(x => x.t)) return null;
+  const sub = rol('subSueldo'), sue = y => sumaMonto(movs(y).filter(m => m.tipo === 'ingreso' && m.subcategoria === sub));
+  const sueldo = promedio(sue, comparables(ym, 6).filter(y => sue(y) > 0).slice(0, 3));
+  return { meses, sueldo, pct: sueldo ? meses[0].t / sueldo : null };
+}
+function comprometidoHtml(ym) {
+  if (cerrado(ym)) return '';
+  const c = cuotasComprometidas(ym); if (!c) return '';
+  return `<p class="small mut" style="margin:8px 0 0">Ya comprometido en cuotas: ${c.meses.map(x => esc(ymCorto(x.ym)) + ' ' + corto(x.t)).join(' · ')}${c.pct != null ? ` (${pct(c.pct)} de los sueldos este mes)` : ''}.</p>`;
+}
 
 /* ───────── Render general ───────── */
 const TITULOS = { mes: 'Mes', movs: 'Movimientos', importar: 'Resúmenes', anio: 'Año', patrimonio: 'Patrimonio', inversiones: 'Inversiones', analisis: 'Análisis', ajustes: 'Ajustes' };
@@ -291,7 +394,7 @@ function toast(t, accion) {
 
 /* ───────── Vista: Mes ───────── */
 function vMes() {
-  const ym = S.ym, t = tot(ym), M = mes(ym), comp = comparables(ym), mep = mepDe(ym);
+  const ym = S.ym, t = tot(ym), M = mes(ym), comp = comparables(ym), mep = mepDe(ym), est = ahorroEstimado(ym);
   const promGas = promedio(y => tot(y).gas, comp);
   const abiertosAntes = []; for (let y = ymAdd(ym, -1), i = 0; i < 12; i++, y = ymAdd(y, -1)) if (movs(y).length && !cerrado(y)) abiertosAntes.push(y);
   const esHoy = ym === hoy().slice(0, 7);
@@ -312,9 +415,10 @@ function vMes() {
   h += `<div class="grid2"><div>
   <div class="hero${neg ? ' neg' : ''}">
     <div class="row" style="justify-content:space-between"><span class="est ${cerrado(ym) ? 'ok' : 'open'}" style="flex:none">${cerrado(ym) ? 'Mes cerrado' : 'Mes abierto'}${S.cola.some(o => o.accion === 'patchMes' && o.args[0] === ym) ? ' · sin subir todavía' : ''}</span><span class="small mut num" style="flex:none">${usd(t.bal / mep)}</span></div>
-    <div class="lbl0">${neg ? 'Déficit del mes' : 'Ahorro del mes'}</div>
+    <div class="lbl0">${neg ? 'Déficit' : 'Ahorro'} ${est ? 'provisorio' : 'del mes'}</div>
     <div class="big num">${ars(t.bal)}</div>
     <div class="lbl"><span class="delta ${t.bal >= 0 ? 'up' : 'down'}">${pct(t.tasa)}</span><span>de los ingresos</span>${promGas ? `<span>· gastos</span><span class="delta ${t.gas <= promGas ? 'up' : 'down'}">${t.gas >= promGas ? '+' : '−'}${pct(Math.abs(t.gas / promGas - 1))}</span><span>vs. promedio</span>` : ''}</div>
+    ${est ? `<div class="lbl"><span>${esc(estTxt(est))}</span></div>` : ''}
     <div class="flow">
       <div class="bar">
         <i style="width:${t.ess / base * 100}%;background:var(--c-ess)"></i>
@@ -343,11 +447,11 @@ function vMes() {
 }
 /* Mes en la computadora: cuatro cifras arriba, el presupuesto como tabla y, al costado, lo que hay que hacer (cierre, fijos, revisar). */
 function mesPC(ym, t, comp, promGas, ritmo, mep, aq, aqNuevo) {
-  const T = presuTabla(ym, comp, ritmo), neg = t.bal < 0, c = cerrado(ym);
+  const T = presuTabla(ym, comp, ritmo), neg = t.bal < 0, c = cerrado(ym), est = ahorroEstimado(ym);
   const dl = (x, bueno) => x == null || !isFinite(x) ? '' : `<span class="delta ${bueno ? 'up' : 'down'}">${x >= 0 ? '+' : '−'}${pct(Math.abs(x))}</span>`;
   const base = Math.max(t.ing, t.gas) || 1;
   return `<div class="stat kpi4">
-    <div><span>${neg ? 'Déficit del mes' : 'Ahorro del mes'}</span><b class="num ${neg ? 'c-neg' : ''}">${ars(t.bal)}</b><span>${t.tasa != null ? pct(t.tasa) + ' de los ingresos · ' : ''}${usd(t.bal / mep)}</span></div>
+    <div><span>${neg ? 'Déficit' : 'Ahorro'} ${est ? 'provisorio' : 'del mes'}</span><b class="num ${neg ? 'c-neg' : ''}">${ars(t.bal)}</b><span>${t.tasa != null ? pct(t.tasa) + ' de los ingresos · ' : ''}${usd(t.bal / mep)}</span>${est ? `<span>${esc(estTxt(est))}</span>` : ''}</div>
     <div><span>Ingresos</span><b class="num">${ars(t.ing)}</b><span><span class="est-p ${c ? 'ok' : 'open'}">${c ? 'Mes cerrado' : 'Mes abierto'}</span></span></div>
     <div><span>Gastos</span><b class="num">${ars(t.gas)}</b><span>${promGas ? dl(t.gas / promGas - 1, t.gas <= promGas) + ' vs. promedio (' + corto(promGas) + ')' : 'sin meses cerrados para comparar'}</span></div>
     <div><span>Presupuesto usado</span><b class="num">${T.totP ? pct(T.totG / T.totP) : '—'}</b><span>${ritmo ? 'día ' + Number(hoy().slice(8)) + ' de ' + diasMes(ym) + ' (' + pct(ritmo) + ' del mes)' : corto(T.totG) + ' de ' + corto(T.totP)}</span></div></div>
@@ -390,7 +494,7 @@ function presuTabla(ym, comp, ritmo) {
   }
   const html = `<div class="scroll"><table class="tbl presu"><thead><tr><th>Categoría</th><th class="r">Gastado</th><th class="r">Tope</th><th style="width:28%">Uso</th><th class="r">Disponible</th><th class="r">Promedio</th></tr></thead><tbody>${filas}
     <tr class="gr tot"><td>Total${P.fondos.length ? ' (con los fondos)' : ''}</td><td class="r num">${corto(totG)}</td><td class="r num">${corto(totP)}</td><td>${totP ? uso(totG / totP, ritmo, totG > totP ? 'x' : '') : ''}</td><td class="r num ${totG > totP ? 'c-neg' : ''}">${corto(totP - totG)}</td><td></td></tr></tbody></table></div>
-    ${fondos}${G.previas ? `<p class="small mut" style="margin:8px 0 0">Además, ${ars(G.previas)} de cuotas de compras anteriores a ${esc(ymNom(P.desde))}: ya eran deuda, no cuentan contra el presupuesto.</p>` : ''}`;
+    ${fondos}${G.previas ? `<p class="small mut" style="margin:8px 0 0">Además, ${ars(G.previas)} de cuotas de compras anteriores a ${esc(ymNom(P.desde))}: ya eran deuda, no cuentan contra el presupuesto.</p>` : ''}${G.sinDet ? `<p class="small mut" style="margin:8px 0 0">Además, ${ars(G.sinDet)} de efectivo sin detallar (arqueo): cuenta en el gasto y en los esenciales, no en un tope.</p>` : ''}${comprometidoHtml(ym)}`;
   return { html, totG, totP };
 }
 /* ───────── Presupuesto por año: topes mensuales y fondos anuales ───────── */
@@ -408,9 +512,10 @@ const fondoDe = (P, m) => P.fondos.find(f => f.categoria === m.categoria && (!f.
 const esPrevia = (P, m) => !!(P.desde && cuotaKN(m.cuota) && ymCompra(m) < P.desde);
 /** Gasto de un mes para el presupuesto: por categoría (contra el tope), por fondo anual y las cuotas de compras anteriores. */
 function gastoPresu(ym, P) {
-  const r = { cat: {}, fondo: {}, previas: 0 };
+  const r = { cat: {}, fondo: {}, previas: 0, sinDet: 0 };
   for (const m of movs(ym)) {
     if (m.tipo !== 'gasto') continue;
+    if (esSinDetallar(m)) { r.sinDet += m.monto; continue; }
     if (esPrevia(P, m)) { r.previas += m.monto; continue; }
     const f = fondoDe(P, m);
     if (f) r.fondo[f.id] = (r.fondo[f.id] || 0) + m.monto; else r.cat[m.categoria] = (r.cat[m.categoria] || 0) + m.monto;
@@ -451,6 +556,7 @@ function presupuesto(ym, comp, ritmo) {
   h += `<div class="sum"><span>Total gastos</span><span class="num">${ars(totG)} / ${ars(totP)}</span></div>`;
   if (P.fondos.length) h += `<p class="small mut" style="margin:0">El total incluye lo gastado este mes de los fondos y, en el presupuesto, lo que se aparta por mes (1/12 de cada fondo).</p>`;
   if (G.previas) h += `<p class="small mut">Además, ${ars(G.previas)} de cuotas de compras anteriores a ${esc(ymNom(P.desde))}: ya eran deuda, no cuentan contra el presupuesto.</p>`;
+  h += `${G.sinDet ? `<p class="small mut" style="margin:8px 0 0">Además, ${ars(G.sinDet)} de efectivo sin detallar (arqueo): cuenta en el gasto y en los esenciales, no en un tope.</p>` : ''}${comprometidoHtml(ym)}`;
   return h;
 }
 /** Análisis con Claude del mes: la revisión de mitad de mes y el análisis a pedido. En la computadora, plegado salvo que haya algo nuevo. */
@@ -469,21 +575,26 @@ function cierreCard(ym) {
   const pend = fijosPendientes(ym).length;
   const conPN = !pnDesde() || ym >= pnDesde(), bPN = conPN ? balance(ym) : null, pnOk = !!(bPN && bPN.hay && !bPN.faltan.length);
   const cInv = invDesde() && ym >= invDesde() ? INV().cuentas.filter(c => c.modo === 'saldos') : [], fInv = cInv.filter(c => !ymSaldo(c, ym, true)).map(c => c.nombre);
-  const items = cfg().tarjetas.map(t => ['tj:' + t, 'Resumen ' + t, 'Completo con el resumen que cierra en ' + ymNom(ymAdd(ym, 1)).split(' ')[0]]).concat([
+  // Las tarjetas las tilda solo la importación del resumen que cubre el mes (el que cierra el mes siguiente), no un toque.
+  const aq = arqueoDatos(ym);
+  const items = cfg().tarjetas.map(t => ['tj:' + t, 'Resumen ' + t, tjCubre(t, ym) ? 'Importado' : 'Se tilda solo al importar el resumen que cierra en ' + ymNom(ymAdd(ym, 1)).split(' ')[0], tjCubre(t, ym), true]).concat([
     ['mp', 'Mercado Pago revisado', 'Extracto importado o movimientos cargados'],
-    ['efvo', 'Efectivo cargado', 'Verdulería, kiosco, changas…'],
+    ['efvo', 'Efectivo: arqueo', aq.prev ? 'Hecho: ' + ars(aq.prev.monto) + ' sin detallar' : 'Contá el efectivo a fin de mes (abajo)'],
     ['fijos', 'Fijos confirmados', pend ? pend + ' pendiente(s) abajo' : 'Todos confirmados', !pend],
   ].concat(cInv.length ? [['inv', 'Saldos de cripto', fInv.length ? 'Faltan en Inversiones: ' + fInv.join(', ') : 'Cargados en Inversiones', !fInv.length]] : []).concat(conPN ? [['pn', 'Balance del mes', pnOk ? 'Saldos completos' : bPN.hay ? 'Faltan ' + bPN.faltan.length + ' saldos en Patrimonio' : 'Cargar los saldos en Patrimonio', pnOk]] : []));
   const hechos = items.filter(i => i[3] || ck[i[0]]).length;
   const c = cerrado(ym);
   const faltan = items.filter(i => !(i[3] || ck[i[0]])).map(i => i[1]);
-  const pc = esPC(), abrir = !c && ym < hoy().slice(0, 7);
+  const pc = esPC(), av = S.avisoCierre && S.avisoCierre.ym === ym && !c ? S.avisoCierre.av : null, abrir = !c && (ym < hoy().slice(0, 7) || !!av);
   return `${pc ? `<details class="card plg"${abrir ? ' open' : ''}><summary>` : '<div class="card">'}<h2>Cierre del mes<small>${hechos}/${items.length}</small></h2>
     ${pc ? `<div class="prog"><i style="width:${items.length ? hechos / items.length * 100 : 0}%"></i></div><div class="small mut" style="margin-top:8px">${c ? 'Cerrado' + (M.cerradoPor ? ' por ' + esc(M.cerradoPor) : '') : faltan.length ? 'Falta: ' + esc(faltan.slice(0, 3).join(', ')) + (faltan.length > 3 ? ' y ' + (faltan.length - 3) + ' más' : '') : 'Todo listo para cerrar'}</div></summary><div style="margin-top:10px">` : ''}
-    ${items.map(([k, n, hint, auto]) => `<div class="chk"><input type="checkbox" id="ck-${esc(k)}" data-on="check" data-k="${esc(k)}" ${auto || ck[k] ? 'checked' : ''} ${auto || c ? 'disabled' : ''}><label for="ck-${esc(k)}">${esc(n)}<span class="hint">${esc(hint)}</span></label></div>`).join('')}
+    ${items.map(([k, n, hint, auto, solo]) => `<div class="chk"><input type="checkbox" id="ck-${esc(k)}" data-on="check" data-k="${esc(k)}" ${auto || ck[k] ? 'checked' : ''} ${auto || solo || c ? 'disabled' : ''}><label for="ck-${esc(k)}">${esc(n)}<span class="hint">${esc(hint)}</span></label></div>`).join('')}
+    ${c ? '' : arqueoHtml(ym)}
     <label class="f" for="nota-mes">Nota del mes</label><textarea id="nota-mes" data-on="nota-mes" placeholder="Ej.: falta el resumen de BBVA, gasto extra por arreglo del auto…">${esc(M.nota || '')}</textarea>
     <div class="row" style="margin-top:12px">${c
       ? `<div class="small mut">Cerrado${M.cerradoPor ? ' por ' + esc(M.cerradoPor) : ''}. Tipo de cambio del cierre: ${ars(M.mep || 0)}</div><button class="btn sec" data-act="reabrir">Reabrir</button>`
+      : av ? `<div class="alert" style="margin:0;flex-basis:100%"><div><b>${esc(ymNom(ym).replace(/^./, x => x.toUpperCase()))} parece incompleto.</b> ${av.map(esc).join('. ')}. Si lo cerrás así, entra en los promedios: gasto, esenciales y la meta del fondo de emergencia.</div></div>
+        <button class="btn" data-act="cerrar-mes-si">Cerrar igual</button><button class="btn sec" data-act="cerrar-mes-no">Volver</button>`
       : `<button class="btn full" data-act="cerrar-mes">Cerrar ${esc(ymNom(ym))}</button>`}</div>${pc ? '</div></details>' : '</div>'}`;
 }
 /* ───────── Vencimientos (Etapa 3) ───────── */
@@ -500,7 +611,25 @@ function vencMesCard(ym) {
   const pend = L.filter(x => !x.pagado).length;
   return `<div class="card"><h2>Próximos vencimientos<small>${pend ? pend + (pend === 1 ? ' sin pagar' : ' sin pagar') : 'todo pagado'}</small></h2>${L.map(x => `
     <div class="vn${x.pagado ? ' ok' : ''}"><div><b>${esc(x.tipo === 'tarjeta' ? 'Tarjeta ' + x.n : x.n)}</b><div class="small mut">${x.fecha < h && !x.pagado ? '<span class="tag w" style="margin-left:0">venció</span> ' : ''}${esc(cuandoVence(x.fecha))}${x.estimada ? ' · fecha estimada' : ''}${x.quien ? ' · ' + esc(x.quien) : ''}</div></div>
-    ${x.porFijo ? '<span class="small mut">pagado: el fijo ya está cargado</span>' : `<button class="btn sec" data-act="venc-pag" data-k="${esc(x.k)}">${x.pagado ? 'Pagado ✓' : 'Ya lo pagué'}</button>`}</div>`).join('')}</div>`;
+    ${x.porFijo ? '<span class="small mut">pagado: el fijo ya está cargado</span>' : S.vencPago === x.k ? '' : `<button class="btn sec" data-act="venc-pag" data-k="${esc(x.k)}">${x.pagado ? 'Pagado ✓' : 'Ya lo pagué'}</button>`}</div>
+    ${S.vencPago === x.k && !x.pagado && fijoDeVenc(x) ? vencPagoHtml(x, fijoDeVenc(x)) : ''}`).join('')}</div>`;
+}
+/** Fijo asociado a un vencimiento de la lista (no a una tarjeta), o null. */
+function fijoDeVenc(x) {
+  if (x.tipo !== 'venc') return null;
+  const v = (cfg().vencimientos || []).find(y => y.id === x.id);
+  return v && v.fijo ? S.d.fijos.find(f => f.id === v.fijo) || null : null;
+}
+/** "Ya lo pagué" con un fijo asociado: en el mismo toque, cargar su movimiento con el monto del fijo (editable). */
+function vencPagoHtml(x, f) {
+  return `<div class="fj"><div class="small mut">Cargar “${esc(f.desc)}” con</div><input type="text" inputmode="decimal" id="vp-monto" value="${esc(montoTxt(f.monto))}" aria-label="Monto de ${esc(f.desc)}"><button class="btn" data-act="venc-pag-fijo" data-k="${esc(x.k)}">OK</button></div>
+    <div class="row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="lnk" style="flex:none" data-act="venc-pag-solo" data-k="${esc(x.k)}">Solo marcar pagado</button><button class="lnk" style="flex:none" data-act="venc-pag-no">Cancelar</button></div>`;
+}
+function marcarVencPagado(k) {
+  const P = Object.assign({}, cfg().vencPagados || {}), lim = restarDias(hoy(), 120);
+  if (P[k]) delete P[k]; else P[k] = hoy();
+  Object.keys(P).forEach(x => { if (x.slice(-10) < lim) delete P[x]; });
+  encolar('saveConfig', ['vencPagados', P], { msg: P[k] ? 'Marcado como pagado: no avisa más' : 'Vuelve a quedar sin pagar' });
 }
 /** Ajustes: la lista de vencimientos, con un borrador mientras se edita. */
 function vencCard() {
@@ -772,12 +901,12 @@ function leerForm() {
   if (g('f-cuotas')) f.cuotas = Number(g('f-cuotas').value);
 }
 function ctxIA() {
-  return { roles: roles(), hoy: hoy(), gastos: cfg().gastos.filter(c => c.grupo !== 'otro'), ingresos: cfg().ingresos, metodos: cfg().metodos, personas: cfg().personas, etiquetas: cfg().etiquetas, reglas: cfg().reglas || {}, yo: S.conf?.persona || cfg().personas[0] };
+  return { roles: roles(), hoy: hoy(), gastos: cfg().gastos.filter(c => c.grupo !== 'otro' && c.n !== EFVO_SD.n), ingresos: cfg().ingresos, metodos: cfg().metodos, personas: cfg().personas, etiquetas: cfg().etiquetas, reglas: cfg().reglas || {}, yo: S.conf?.persona || cfg().personas[0] };
 }
 /** Lo que devuelve Claude se acepta solo si existe en la configuración; si no, queda vacío para que la persona elija. */
 function validarIA(m) {
   const tipo = m.tipo === 'ingreso' ? 'ingreso' : 'gasto';
-  const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro');
+  const lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos.filter(c => c.grupo !== 'otro' && c.n !== EFVO_SD.n);
   const categoria = lista.some(c => c.n === m.categoria) ? m.categoria : '';
   const subs = categoria ? subsDe(tipo, categoria) : [];
   const subcategoria = subs.includes(m.subcategoria) ? m.subcategoria : subs.length === 1 ? subs[0] : '';
@@ -1437,14 +1566,21 @@ function vAnio() {
   const yms = Array.from({ length: 12 }, (_, i) => yr + '-' + pad(i + 1));
   const T = yms.map(tot);
   const ing = T.reduce((a, t) => a + t.ing, 0), gas = T.reduce((a, t) => a + t.gas, 0);
-  const comp = yms.filter(y => cerrado(y) && !mes(y).excluir && movs(y).length);
-  const usdAnio = yms.reduce((a, y, i) => a + T[i].bal / mepDe(y), 0);
+  // Las cifras de arriba, solo con meses cerrados (y no excluidos): un mes abierto tiene el sueldo y todavía no los resúmenes.
+  const comp = yms.filter(y => cerrado(y) && !mes(y).excluir && movs(y).length), TC = comp.map(tot);
+  const ingC = TC.reduce((a, t) => a + t.ing, 0), gasC = TC.reduce((a, t) => a + t.gas, 0);
+  const usdAnio = comp.reduce((a, y, i) => a + TC[i].bal / mepDe(y), 0);
+  const aparte = yms.filter(y => !comp.includes(y) && movs(y).length && y <= hoy().slice(0, 7)).map(y => {
+    const t = tot(y), e = ahorroEstimado(y);
+    return esc(ymNom(y)) + ' (' + (cerrado(y) ? 'excluido' : 'abierto') + '): ahorro ' + (e ? 'provisorio ' : '') + esc(corto(t.bal)) + (e && e.extra >= 1 ? ', estimado ' + esc(corto(e.bal)) : '');
+  });
   let acu = 0; const acum = T.map(t => (acu += t.bal));
   const cats = cfg().gastos.map(c => c.n).filter(c => yms.some(y => porCat(y)[c]));
   let h = `<div class="card"><h2>${yr}<small>${comp.length} meses cerrados</small></h2>
-    <div class="stat"><div><b class="num">${corto(ing)}</b><span>Ingresos</span></div><div><b class="num">${corto(gas)}</b><span>Gastos</span></div>
-    <div><b class="num">${corto(ing - gas)}</b><span>Ahorro · ${pct(ing ? (ing - gas) / ing : null)}</span></div><div><b class="num">${usd(usdAnio)}</b><span>Ahorro en dólares MEP</span></div>
+    <div class="stat"><div><b class="num">${corto(ingC)}</b><span>Ingresos</span></div><div><b class="num">${corto(gasC)}</b><span>Gastos</span></div>
+    <div><b class="num">${corto(ingC - gasC)}</b><span>Ahorro · ${pct(ingC ? (ingC - gasC) / ingC : null)}</span></div><div><b class="num">${usd(usdAnio)}</b><span>Ahorro en dólares MEP</span></div>
     ${comp.length ? `<div><b class="num">${corto(promedio(y => tot(y).gas, comp))}</b><span>Gasto promedio (meses cerrados)</span></div>` : ''}</div>
+    <p class="small mut" style="margin:8px 0 0">Arriba, solo los meses cerrados.${aparte.length ? ' Aparte: ' + aparte.join(' · ') + '.' : ''}</p>
     <div class="fig" id="fig-anio" role="img" aria-label="Ingresos y gastos por mes"><svg></svg></div>
     <div class="flow" style="margin-top:6px"><div class="leg" style="color:var(--mut)"><span style="--c:var(--c-ing)">Ingresos</span><span style="--c:var(--c-gas)">Gastos</span><span style="--c:var(--c-acu)">Ahorro acumulado</span><span style="--c:var(--line)">Barras claras: mes abierto</span></div></div></div>
     <div class="card"><h2>Gastos por categoría</h2><div class="scroll"><table class="tbl ctab"><thead><tr><th>Categoría</th>${yms.map(y => `<th class="r">${ymCorto(y)}${cerrado(y) ? '' : '*'}</th>`).join('')}<th class="r">Total</th><th class="r">Prom.</th></tr></thead><tbody>
@@ -1459,11 +1595,11 @@ function vAnio() {
     const G = yms.slice(0, k).map(y => gastoPresu(y, PA)), F = k ? fondosHasta(yr + '-' + pad(k), PA) : [];
     const filas = cfg().gastos.filter(c => c.grupo !== 'ahorro' && (PA.tope(c.n) || G.some(g => g.cat[c.n]))).map(c => [c.n, PA.tope(c.n) * 12, PA.tope(c.n) * k, G.reduce((a, g) => a + (g.cat[c.n] || 0), 0)])
       .concat(F.map(x => ['Fondo: ' + x.f.n, x.anual, x.apartado, x.anio]));
-    const sum = i => filas.reduce((a, f) => a + f[i], 0), prev = G.reduce((a, g) => a + g.previas, 0);
+    const sum = i => filas.reduce((a, f) => a + f[i], 0), prev = G.reduce((a, g) => a + g.previas, 0), sdA = G.reduce((a, g) => a + g.sinDet, 0);
     h += `<div class="card"><h2>Presupuesto ${yr}<small>${k} de 12 meses</small></h2><div class="scroll"><table class="tbl"><thead><tr><th></th><th class="r">Del año</th><th class="r">Hasta ${k ? ymCorto(yms[k - 1]) : '—'}</th><th class="r">Gastado</th><th class="r">%</th></tr></thead><tbody>
       ${filas.map(f => `<tr><td>${esc(f[0])}</td><td class="r num">${corto(f[1])}</td><td class="r num">${corto(f[2])}</td><td class="r num ${f[3] > f[2] && f[2] ? 'c-neg' : ''}">${corto(f[3])}</td><td class="r num">${f[2] ? pct(f[3] / f[2]) : '—'}</td></tr>`).join('')}
       <tr><td><b>Total</b></td><td class="r num"><b>${corto(sum(1))}</b></td><td class="r num"><b>${corto(sum(2))}</b></td><td class="r num"><b>${corto(sum(3))}</b></td><td class="r num"><b>${sum(2) ? pct(sum(3) / sum(2)) : '—'}</b></td></tr></tbody></table></div>
-      ${prev ? `<p class="small mut">Fuera del presupuesto: ${ars(prev)} de cuotas de compras anteriores a ${esc(ymNom(PA.desde))}.</p>` : ''}</div>`;
+      ${prev ? `<p class="small mut">Fuera del presupuesto: ${ars(prev)} de cuotas de compras anteriores a ${esc(ymNom(PA.desde))}.</p>` : ''}${sdA ? `<p class="small mut">Fuera de los topes: ${ars(sdA)} de efectivo sin detallar (arqueos).</p>` : ''}</div>`;
   }
   h += escenariosCard();
   $('#v-anio').innerHTML = h;
@@ -1704,7 +1840,9 @@ function parseCant(v) {
 /** Sugerencias para un activo nuevo según su clase y su ticker (se pueden cambiar). */
 function activoSugerido(id, clase) {
   const cripto = ['cripto', 'stable'].includes(clase);
-  const a = { id, nombre: id, clase, moneda: cripto || (/^[A-Z0-9]{3,}D$/.test(id) && !(clase === 'accion' && esAccionBYMA(id))) ? 'USD' : 'ARS', base: ['bono', 'on', 'letra'].includes(clase) ? 100 : clase === 'fci' ? 1000 : 1,
+  // Un ticker que termina en D suele ser la especie en dólares (AAPLD), salvo YPFD y los cedears que se llaman así (GILD, GOLD, OGZD).
+  const enD = /^[A-Z0-9]{3,}D$/.test(id) && !(clase === 'accion' && esAccionBYMA(id)) && !(clase === 'cedear' && cedearPorNombre(id));
+  const a = { id, nombre: id, clase, moneda: cripto || enD ? 'USD' : 'ARS', base: ['bono', 'on', 'letra'].includes(clase) ? 100 : clase === 'fci' ? 1000 : 1,
     fuente: ['cedear', 'accion', 'bono', 'on', 'letra'].includes(clase) ? 'byma' : cripto ? 'cripto' : clase === 'fci' ? 'fci' : 'manual', idFuente: clase === 'fci' ? '' : id, emisor: '', pais: '' };
   return clase === 'cedear' ? conListaCedears(a) : a;
 }
@@ -1738,6 +1876,8 @@ function cedearesParecidos(id) {
 }
 const parecidosTxt = P => P.map(x => '<b>' + esc(x.t) + '</b>' + (x.n ? ' (' + esc(x.n) + ')' : '')).join(', ');
 const ratioTxt = r => r >= 1 ? cant(r) + ':1' : '1:' + cant(Math.round(1 / r));
+/** El ticker es un cedear de la lista tal cual (no su especie D o C): cotiza en pesos aunque termine en D. */
+const cedearPorNombre = id => !!(S.cedears && ((S.cedears.lista || {})[id] || (S.cedears.estimados?.lista || {})[id]));
 /** Un cedear nuevo toma de la lista oficial el ratio, la acción en EE. UU. y el nombre (los estimados no se cargan solos). */
 function conListaCedears(a) {
   const L = ratioLista(a.id);
@@ -1809,10 +1949,13 @@ function resultadoInvPN(ym) {
   }
   return n ? r : null;
 }
+/** Hasta qué fecha cuentan los aportes de una valuación: en una cuenta por saldos, hasta el último saldo cargado (un aporte
+ *  posterior todavía no está en el valor, y restarlo daría una pérdida que no existe); en las otras, hasta la fecha de la valuación. */
+const hastaFlujos = (c, v) => c.modo === 'saldos' && v.ym && finMes(v.ym) < v.fecha ? finMes(v.ym) : v.fecha;
 /** Resultado de una cuenta entre dos valuaciones, en US$: valor final − valor inicial − aportes netos (cada uno al MEP de su día). */
 function resultadoCuenta(c, A, B) {
   if (!A || !B) return null;
-  const ap = flujos(c, A.fecha, B.fecha).reduce((s, [fe, x, mo]) => s + (mo === 'USD' ? x : x / mepEn(fe)), 0);
+  const ap = flujos(c, A.fecha, hastaFlujos(c, B)).reduce((s, [fe, x, mo]) => s + (mo === 'USD' ? x : x / mepEn(fe)), 0);
   return { ap, res: B.totUSD - A.totUSD - ap, base: A.totUSD };
 }
 /** Valuación de todas las cuentas para la pantalla: al día de hoy en el mes actual, o al cierre en un mes pasado. */
@@ -1843,7 +1986,7 @@ function rendMes(ym, memo) {
   for (const x of K.filas) {
     if (!x.A || !x.v) { if (x.A) m.faltan.push(x.c.nombre); continue; }
     m.n++; m.A += x.A.totUSD; m.B += x.v.totUSD; m.Aars += x.A.totARS; m.Bars += x.v.totARS;
-    for (const [fe, val, mo] of flujos(x.c, ini, fin)) m.F.push({ fe, usd: montoUSD(val, mo, fe), ars: mo === 'USD' ? val * mepEn(fe) : val });
+    for (const [fe, val, mo] of flujos(x.c, ini, hastaFlujos(x.c, x.v))) m.F.push({ fe, usd: montoUSD(val, mo, fe), ars: mo === 'USD' ? val * mepEn(fe) : val });
     for (const o of INV().ops) {
       if (o.cuenta !== x.c.id || o.fecha <= ini || o.fecha > fin) continue;
       const mo = o.moneda === 'USD' ? 'USD' : 'ARS';
@@ -2270,7 +2413,7 @@ function cuentasInvCard() {
 function abrirOp(cuenta, o, tipo) {
   const c = INV().cuentas.find(x => x.id === cuenta); if (!c) return;
   const primera = !opsCuenta(cuenta, '9999-12-31').length;
-  S.fi = o ? Object.assign({ k: 'op' }, o, { cantidad: o.cantidad === '' ? '' : String(o.cantidad).replace('.', ','), precio: o.precio === '' ? '' : montoTxt(o.precio), comision: montoTxt(o.comision), neto: o.neto === '' ? '' : montoTxt(o.neto) })
+  S.fi = o ? Object.assign({ k: 'op' }, o, { cantidad: o.cantidad === '' ? '' : String(o.cantidad).replace('.', ','), precio: o.precio === '' ? '' : nc(o.precio), comision: montoTxt(o.comision), neto: o.neto === '' ? '' : montoTxt(o.neto) })
     : { k: 'op', id: '', cuenta, tipo: tipo || (primera ? 'inicial' : 'compra'), fecha: tipo !== 'aporte' && primera ? finMes(invDesde()) : S.ym === hoy().slice(0, 7) ? hoy() : finMes(S.ym), activo: '', cantidad: '', precio: '', moneda: 'ARS', comision: '', neto: '', nota: '', origen: 'manual' };
   fiRender(); abrirSheet();
 }
@@ -2433,7 +2576,7 @@ function guardarFi() {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(f.fecha || '')) { toast('Falta la fecha'); return; }
   if (conAct && !id) { toast('Falta el activo'); return; }
   if (f.tipo === 'inicial' && f.fecha > finMes(invDesde()) && !f.id && opsCuenta(f.cuenta, '9999-12-31').length) { toast('Después del primer día, lo que entra va como Aporte (o Compra)'); return; }
-  const q = conCant ? parseCant(f.cantidad) : NaN, p = parseMonto(f.precio), com = parseMonto(f.comision);
+  const q = conCant ? parseCant(f.cantidad) : NaN, p = parsePrecio(f.precio), com = parseMonto(f.comision);
   if (conCant && !(q > 0)) { toast('Revisá la cantidad'); return; }
   const a = activoDe(id) || (conAct && f.nuevo ? f.nuevo : null);
   if (a && !activoDe(id) && a.fuente === 'fci' && !/\|/.test(a.idFuente)) { toast('Para un FCI, el código es "tipo|nombre del fondo"'); return; }
@@ -3238,7 +3381,7 @@ function guardarRegla(borrar) {
   leerFi(); const f = S.fi; if (!f || f.k !== 'regla') return;
   const L = (cfg().reglasInv || []).filter(r => r.id !== f.id);
   if (borrar) { encolar('saveConfig', ['reglasInv', L], { msg: 'Alerta borrada' }); cerrarSheet(); return; }
-  const id = idAct(f.activo), t = TIPOS_REGLA.find(x => x[0] === f.tipo), v = parseMonto(f.valor);
+  const id = idAct(f.activo), t = TIPOS_REGLA.find(x => x[0] === f.tipo), v = parsePrecio(f.valor);
   if (!id) { toast('Falta el activo'); return; }
   if (!activoDe(id)) { toast('Primero sumá ' + id + ' en Análisis, así tiene precio'); return; }
   if (!t) { toast('Elegí la condición'); return; }
@@ -3282,7 +3425,7 @@ function abrirDiario(id, activo, cerrar) {
 function diarioFormHtml(f) {
   const hd = t => `<div class="hd"><h2>${t}</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>`;
   const a = activoDe(idAct(f.activo)), base = Number(a?.base) || 1, m = f.moneda === 'USD' ? 'US$' : '$', cada = base > 1 ? ' (cada ' + base + ')' : '';
-  if (f.modo === 'cerrar') return hd('Cerrar ' + esc(f.activo)) + `<p class="small mut" style="margin-top:0">Entrada: ${cant(parseCant(f.cantidad))} a ${m} ${fmtP(parseMonto(f.pEntrada))} el ${fechaNum(f.fEntrada)}.</p>
+  if (f.modo === 'cerrar') return hd('Cerrar ' + esc(f.activo)) + `<p class="small mut" style="margin-top:0">Entrada: ${cant(parseCant(f.cantidad))} a ${m} ${fmtP(parsePrecio(f.pEntrada))} el ${fechaNum(f.fEntrada)}.</p>
     <div class="row"><div><label class="f" for="di-fs">Fecha de salida</label><input id="di-fs" type="date" value="${esc(f.fSalida)}"></div>
     <div><label class="f" for="di-ps">Precio de salida en ${m}${cada}</label><input id="di-ps" type="text" inputmode="decimal" value="${esc(f.pSalida)}"></div></div>
     <div class="row"><div><label class="f" for="di-qs">Cantidad que vendés</label><input id="di-qs" type="text" inputmode="decimal" value="${esc(f.qSalida)}"></div>
@@ -3322,10 +3465,10 @@ function guardarDiario(borrar) {
   leerFi(); const f = S.fi; if (!f || f.k !== 'diario') return;
   planAlPlazo(f);
   if (borrar) { encolar('saveDiario', [[{ id: f.id, borrado: true }]], { msg: 'Posición borrada del diario' }); cerrarSheet(); return; }
-  const num = x => String(x ?? '').trim() === '' ? '' : parseMonto(x), fOk = x => /^\d{4}-\d{2}-\d{2}$/.test(x || ''), red2 = x => Math.round(x * 100) / 100;
+  const num = x => String(x ?? '').trim() === '' ? '' : parseMonto(x), numP = x => String(x ?? '').trim() === '' ? '' : parsePrecio(x), fOk = x => /^\d{4}-\d{2}-\d{2}$/.test(x || ''), red2 = x => Math.round(x * 100) / 100;
   if (f.modo === 'cerrar') {
     const e = diarioL().find(x => x.id === f.id); if (!e) { cerrarSheet(); return; }
-    const ps = num(f.pSalida), qs = parseCant(f.qSalida), cs = num(f.comSalida) || 0, q = Number(e.cantidad) || 0;
+    const ps = numP(f.pSalida), qs = parseCant(f.qSalida), cs = num(f.comSalida) || 0, q = Number(e.cantidad) || 0;
     if (!fOk(f.fSalida) || f.fSalida < e.fEntrada) { toast('Revisá la fecha de salida'); return; }
     if (!(ps > 0)) { toast('Falta el precio de salida'); return; }
     if (!(qs > 0 && qs <= q * (1 + 1e-9))) { toast('La cantidad va de 0 a ' + cant(q)); return; }
@@ -3335,7 +3478,7 @@ function guardarDiario(borrar) {
     if (prop < 1 - 1e-9) L.push(Object.assign({}, e, { id: nuevoIdDi(), cantidad: red4(q - qs) || q - qs, comisiones: comE ? red2(comE * (1 - prop)) : '', fSalida: '', pSalida: '', cumplida: '', notaSalida: '' }));
     encolar('saveDiario', [L], { msg: prop < 1 - 1e-9 ? 'Venta parcial anotada: el resto sigue abierto' : 'Posición cerrada' }); cerrarSheet(); return;
   }
-  const id = idAct(f.activo), pE = num(f.pEntrada), q = parseCant(f.cantidad), com = num(f.comisiones), st = num(f.stop), ob = num(f.objetivo);
+  const id = idAct(f.activo), pE = numP(f.pEntrada), q = parseCant(f.cantidad), com = num(f.comisiones), st = numP(f.stop), ob = numP(f.objetivo);
   if (!id) { toast('Falta el activo'); return; }
   if (!activoDe(id)) { toast('Primero sumá ' + id + ' en Análisis, así tiene precio'); return; }
   if (!fOk(f.fEntrada) || f.fEntrada > hoy()) { toast('Revisá la fecha de entrada'); return; }
@@ -3860,6 +4003,10 @@ function resumenIA(ym, dia) {
     categorias: cfg().gastos.filter(c => pc[c.n] || presuDe(ym).tope(c.n)).map(c => ({ categoria: c.n, grupo: c.grupo, gasto: Math.round(pc[c.n] || 0), presupuesto: presuDe(ym).tope(c.n), promedio: Math.round(promedio(y => porCat(y)[c.n] || 0, comp) || 0) })),
     fondosAnuales: fondosHasta(ym).map(x => ({ fondo: x.f.n, delAnio: Math.round(x.anual), apartadoHastaEsteMes: Math.round(x.apartado), gastadoEnElAnio: Math.round(x.anio) })),
     fijosSinConfirmar: fijosPendientes(ym).map(f => f.desc), dolarMEP: tcMep() };
+  const est = ahorroEstimado(ym);
+  if (est) Object.assign(r, { ahorroEstimado: Math.round(est.bal), tasaAhorroEstimada: pct(est.tasa),
+    tarjetasSinResumen: est.faltan.map(x => ({ tarjeta: x.t, promedioMesCompleto: Math.round(x.prom), yaCargado: Math.round(x.cargado), falta: Math.round(x.falta) })),
+    aclaracionEstimado: 'Faltan resúmenes de tarjeta: el ahorro de arriba es provisorio. El estimado le resta lo que suele gastarse con cada tarjeta que falta (promedio de los meses cerrados) menos lo ya cargado de ella.' });
   if (!dia && invDesde() && ym >= invDesde() && S.d.inv) { try { const ri = resumenInv(ym); if (ri) r.inversiones = ri; } catch (e) { /* sin inversiones */ } }
   if (dia) {
     const tj = rol('tarjeta'), conTj = y => movs(y).filter(m => m.tipo === 'gasto' && m.metodo === tj).reduce((a, m) => a + m.monto, 0);
@@ -3892,11 +4039,20 @@ const ACT = {
     encolar('saveConfig', ['vencimientos', L], { msg: L.length === 1 ? 'Vencimiento guardado' : 'Vencimientos guardados' });
   },
   'venc-pag': b => {
-    const k = b.dataset.k, P = Object.assign({}, cfg().vencPagados || {}), lim = restarDias(hoy(), 120);
-    if (P[k]) delete P[k]; else P[k] = hoy();
-    Object.keys(P).forEach(x => { if (x.slice(-10) < lim) delete P[x]; });
-    encolar('saveConfig', ['vencPagados', P], { msg: P[k] ? 'Marcado como pagado: no avisa más' : 'Vuelve a quedar sin pagar' });
+    const k = b.dataset.k, x = vencimientosDe(S.d, hoy(), 10, 5).find(v => v.k === k);
+    if (x && !x.pagado && fijoDeVenc(x)) { S.vencPago = k; render(); return; } // ofrece cargar el fijo
+    S.vencPago = null; marcarVencPagado(k);
   },
+  'venc-pag-fijo': b => {
+    const k = b.dataset.k, x = vencimientosDe(S.d, hoy(), 10, 5).find(v => v.k === k), f = x && fijoDeVenc(x);
+    S.vencPago = null; if (!f) { render(); return; }
+    const inp = $('#vp-monto'), v = inp ? parseMonto(inp.value) : Number(f.monto) || 0;
+    if (!(v > 0)) { S.vencPago = k; render(); toast('Revisá el monto'); return; }
+    const ym = x.fecha.slice(0, 7);
+    guardarMovs([{ tipo: f.tipo, fecha: ym + '-' + pad(Math.min(Number(f.dia) || 1, diasMes(ym))), categoria: f.categoria, subcategoria: f.subcategoria, metodo: f.metodo, quien: f.quien, para: '', monto: v, cuota: '', nota: f.desc, origen: 'fijo:' + f.id, revisar: '' }], f.desc + ' cargado: queda pagado');
+  },
+  'venc-pag-solo': b => { S.vencPago = null; marcarVencPagado(b.dataset.k); },
+  'venc-pag-no': () => { S.vencPago = null; render(); },
   'ojo': () => { OCULTO = !OCULTO; store.set('ocultar', OCULTO); render(); },
   'esc-pre': b => { Object.assign(escP(), ESC_PRE[Number(b.dataset.i)][1]); store.set('esc', S.esc); vAnio(); },
   'fi-usar-id': b => { leerFi(); if (!S.fi) return; S.fi.activo = b.dataset.id; S.fi.nuevo = null; fiRender(); },
@@ -3942,9 +4098,16 @@ const ACT = {
   'resuelto': b => { const m = S.d.movs.find(x => x.id === b.dataset.id); if (m) guardarMovs([Object.assign({}, m, { revisar: '' })], 'Marcado como resuelto'); },
   'ver-cat': b => { S.filtro = Object.assign({}, S.filtro, { cat: b.dataset.cat, tipo: '', q: '', alcance: 'mes' }); S.view = 'movs'; render(); scrollTo(0, 0); },
   'cerrar-mes': () => {
-    const ym = S.ym, pend = fijosPendientes(ym).length;
-    const M = Object.assign({}, mes(ym), { estado: 'cerrado', mep: mepDeMes(ym), cerradoPor: S.conf?.persona || '', cerradoEl: new Date().toISOString() });
-    guardarMes(ym, M); toast(ymNom(ym) + ' cerrado' + (pend ? ' (quedaron ' + pend + ' fijos sin confirmar)' : ''));
+    const ym = S.ym, av = avisosCierre(ym);
+    if (av.length) { S.avisoCierre = { ym, av }; render(); return; } // avisa; no impide cerrar
+    cerrarMes(ym);
+  },
+  'cerrar-mes-si': () => { const ym = S.avisoCierre?.ym || S.ym; S.avisoCierre = null; cerrarMes(ym); },
+  'cerrar-mes-no': () => { S.avisoCierre = null; render(); },
+  'arqueo': b => {
+    const ym = b.dataset.ym || S.ym, v = id => { const el = $('#' + id); return el ? el.value : ''; };
+    if (String(v('aq-ini')).trim() === '' || String(v('aq-cnt')).trim() === '') { toast('Falta el efectivo al inicio o el contado hoy (si no hay, poné 0)'); return; }
+    guardarArqueo(ym, { inicio: parseMonto(v('aq-ini')), cobrado: parseMonto(v('aq-cob')), extracciones: parseMonto(v('aq-ext')), contado: parseMonto(v('aq-cnt')) });
   },
   'reabrir': () => guardarMes(S.ym, Object.assign({}, mes(S.ym), { estado: 'abierto' })),
   'analizar': async b => {
@@ -4013,7 +4176,7 @@ const ACT = {
   'fi-cero': () => { const f = S.fi; if (!f) return; encolar('saveSaldos', [f.ym, f.cuenta, f.filas.filter(r => r.tenia).map(r => ({ activo: idAct(r.activo), cantidad: null })).concat([{ activo: 'USD', cantidad: 0 }])], { msg: 'Cuenta en cero en ' + ymNom(f.ym) }); cerrarSheet(); },
   'fi-borrar': () => { const f = S.fi; if (!f?.id) return; if (!f.confBorrar) { f.confBorrar = true; leerFi(); fiRender(); const b = $('[data-act="fi-borrar"]'); if (b) { b.textContent = 'Sí, borrar'; b.classList.add('dan'); } return; } encolar('deleteOps', [[f.id]], { msg: 'Operación borrada' }); cerrarSheet(); },
   'inv-precios-guardar': b => {
-    const L = []; $$('[data-precio]').forEach(i => { const v = parseMonto(i.value); if (v > 0) L.push({ fecha: b.dataset.f, activo: i.dataset.precio, precio: v, moneda: activoDe(i.dataset.precio)?.moneda || '', fuente: 'manual' }); });
+    const L = []; $$('[data-precio]').forEach(i => { const v = parsePrecio(i.value); if (v > 0) L.push({ fecha: b.dataset.f, activo: i.dataset.precio, precio: v, moneda: activoDe(i.dataset.precio)?.moneda || '', fuente: 'manual' }); });
     if (!L.length) { toast('No hay precios cargados'); return; }
     encolar('savePrecios', [L], { msg: L.length === 1 ? 'Precio guardado' : L.length + ' precios guardados' });
   },
@@ -4351,5 +4514,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
 }
