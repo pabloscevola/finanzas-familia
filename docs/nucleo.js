@@ -1085,7 +1085,47 @@ function cargosDe(d, ym, hoyF) {
   return { lista, avisos, ipcUltimo: xi ? xi.ultimo : '' };
 }
 
+/* ───────── La orden concreta y las cuotas ───────── */
+/** Hacia abajo, a 2 decimales en pesos y a 3 en dólares (un límite nunca paga más que el número que lo originó). */
+const redAbajo = (x, usd) => { const k = usd ? 1000 : 100; return Math.floor(x * k + 1e-7) / k; };
+/**
+ * Orden con precio límite para un cedear: la paridad es la acción en EE. UU. × CCL / ratio (la especie en dólares, acción / ratio),
+ * y el límite no pasa del techo de la zona de entrada del motor (US$ de la acción) pasado a la misma moneda.
+ * o: { sub (acción en EE. UU., US$), ccl, ratio, moneda ('USD' en la especie D), techoUSD (opcional), precio (del cedear, opcional) }.
+ * Devuelve { paridad, techo, limite, acotado, brecha (precio contra la paridad) } o null.
+ */
+function paridadCedear(o) {
+  const r = Number(o && o.ratio), s = Number(o && o.sub), usd = !!(o && o.moneda === 'USD'), fx = usd ? 1 : Number(o && o.ccl);
+  if (!(r > 0) || !(s > 0) || !(fx > 0)) return null;
+  const par = s * fx / r, tU = Number(o.techoUSD), techo = tU > 0 ? tU * fx / r : null, acotado = techo != null && techo < par, p = Number(o.precio);
+  return { paridad: Math.round(par * 1000) / 1000, techo: techo == null ? null : redAbajo(techo, usd), limite: redAbajo(acotado ? techo : par, usd), acotado, brecha: p > 0 ? p / par - 1 : null };
+}
+/**
+ * Con dólares en la cuenta: comprar la especie en dólares (a su punta vendedora) o vender los dólares por MEP (comprar el bono en
+ * dólares y venderlo en pesos: dos comisiones de bonos) y comprar la especie en pesos. o: { askP, askD, mepVenta (pesos por dólar al
+ * vender), costoMep (lo que cuestan las dos puntas del MEP, en tanto por uno) }. Devuelve { directo, viaPesos (US$ por cedear), conviene, ahorro } o null.
+ */
+function rutaEspecie(o) {
+  const aP = Number(o && o.askP), aD = Number(o && o.askD), m = Number(o && o.mepVenta), c = Number(o && o.costoMep) || 0;
+  if (!(aP > 0) || !(aD > 0) || !(m > 0)) return null;
+  const via = aP / m * (1 + c);
+  return { directo: aD, viaPesos: via, conviene: via < aD ? 'pesos' : 'dolares', ahorro: Math.abs(1 - Math.min(via, aD) / Math.max(via, aD)) };
+}
+/**
+ * Cuotas sin interés contra contado: a qué descuento equivale pagar en n cuotas iguales (la primera hoy, una por mes) con una tasa
+ * mensual i. Si el contado ofrece un descuento mayor, conviene el contado.
+ */
+function descuentoCuotas(n, i) {
+  n = Math.round(Number(n)); i = Number(i);
+  if (!(n > 1) || !(i > 0)) return 0;
+  let vp = 0; for (let k = 0; k < n; k++) vp += 1 / Math.pow(1 + i, k);
+  return 1 - vp / n;
+}
+/** Nombres de las categorías y medios de pago con un papel fijo (Config.roles los pisa). Los usan la app y el servidor. */
+const ROLES_DEF = { tarjeta: 'Tarjeta de Crédito', transferencia: 'Transferencia Bancaria', billetera: 'Transferencia MP', efectivo: 'Efectivo', catImpuestos: 'Servicios e Impuestos', subImpuestos: 'Comisiones Bancarias', subSueldo: 'Sueldo Neto', catOtrosIngresos: 'Otros Ingresos' };
+
 return {
+  paridadCedear, rutaEspecie, descuentoCuotas, ROLES_DEF,
   normTxt, claveComercio, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, ipcEntre, cargosDe, CARGO_MARGEN, usdDeNota, ymMas,
   restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, numAR, fmtP, pct1, numS, nc,
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,

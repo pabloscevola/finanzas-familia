@@ -3,13 +3,13 @@
 'use strict';
 {
 // Cálculos compartidos con el servidor (docs/nucleo.js, cargado antes que este archivo).
-const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
-  tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
-  UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
-  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe, splitTxt, ADR_AR, accionesParecidas,
+const { restarDias, diasEntre, addMeses, idxHasta, tir, fmtP, pct1, numS, nc, sma, ema, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
+  tcMepDe, mepEnDe, EFECTIVO, precioEnDe, ymSaldoDe, tenenciasDe, familiaSob, condBonoDe, dias30, fechasPago, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
+  usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
+  vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, splitTxt, ADR_AR, accionesParecidas,
   normTxt, claveComercio, usdDeNota, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, cargosDe, CARGO_MARGEN,
-  factorOp, ordenOps, splitsDe, factorEntreDe, posConSplits, revisionPrecioDe, ratiosPendientesDe } = NUCLEO;
-const VERSION = '1.44.0';
+  factorOp, ordenOps, splitsDe, posConSplits, revisionPrecioDe, ratiosPendientesDe, ipcEntre, umbralesDe, distEdicion } = NUCLEO;
+const VERSION = '1.45.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -25,7 +25,7 @@ const pct = x => x == null || !isFinite(x) ? '—' : Math.round(x * 100) + '%';
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const pad = n => String(n).padStart(2, '0');
 const hoy = () => { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
-const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return y + '-' + pad(m); };
+const ymAdd = NUCLEO.ymMas; // nucleo.js (eran dos funciones iguales)
 const ymNom = ym => MESES[Number(ym.slice(5)) - 1] + ' ' + ym.slice(0, 4);
 const ymCorto = ym => MESES[Number(ym.slice(5)) - 1].slice(0, 3);
 const diasMes = ym => new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)), 0).getDate();
@@ -123,9 +123,11 @@ async function cargar(silencioso) {
     for (const op of S.recientes.filter(r => r.t >= t0).map(r => r.op).concat(S.cola)) aplicarOp(d, op);
     const primera = !S.d;
     S.d = d; S.cargadoEn = Date.now(); reindex(); store.set('data', d);
-    // Al refrescar solo, no se redibujan pantallas con campos que la persona puede estar escribiendo.
+    // Al refrescar solo, no se redibujan pantallas con campos que la persona puede estar escribiendo. Análisis e Inversiones sí, si no
+    // hay un campo en foco ni un formulario abierto: al abrir la app desde el aviso del motor tiene que verse el veredicto de hoy.
     // La primera carga (sin datos guardados en el celular) dibuja siempre, aunque la app haya abierto en otra vista.
-    if (!silencioso || primera || ['mes', 'movs', 'anio'].includes(S.view)) render(); else pintarCola();
+    const libre = !S.f && !S.fi && !document.activeElement?.matches?.('input, textarea, select');
+    if (!silencioso || primera || ['mes', 'movs', 'anio'].includes(S.view) || (['analisis', 'inversiones'].includes(S.view) && libre)) render(); else pintarCola();
     if (!silencioso) toast('Datos actualizados');
     quincenaAuto();
   } catch (e) {
@@ -843,7 +845,7 @@ function formRender() {
     <div class="row"><div><label class="f" for="f-fecha">Fecha</label><input id="f-fecha" type="date" value="${esc(f.fecha)}" data-on="f-fecha">${f.fechaReal ? `<div class="small mut" style="margin-top:4px">${f.tipo === 'ingreso' ? 'Cobrado' : 'Compra'} el ${esc(ddmm(f.fechaReal))}; cuenta en el mes de esta fecha.</div>` : ''}</div>
     ${nuevo && f.tipo === 'gasto' && !f.devol && f.metodo === rol('tarjeta') ? `<div><label class="f" for="f-cuotas">Cuotas</label><select id="f-cuotas" data-on="f-cuotas">${[1, 2, 3, 4, 5, 6, 9, 12, 18, 24].map(n => `<option ${n == f.cuotas ? 'selected' : ''} value="${n}">${n === 1 ? 'Sin cuotas' : n + ' cuotas'}</option>`).join('')}</select></div>` : ''}
     ${!nuevo && f.cuota ? `<div><label class="f">Cuota</label><input type="text" value="${esc(f.cuota)}" data-on="f-cuota"></div>` : ''}</div>
-    ${nuevo && !f.devol && f.cuotas > 1 && f.monto ? `<p class="small mut">Total ${ars(f.monto)} en ${f.cuotas} cuotas de ${ars(f.monto / f.cuotas)}. La 1ª va en la fecha de compra y las demás el 1° de cada mes siguiente.</p>` : ''}
+    ${nuevo && !f.devol && f.cuotas > 1 && f.monto ? `<p class="small mut">Total ${ars(f.monto)} en ${f.cuotas} cuotas de ${ars(f.monto / f.cuotas)}. La 1ª va en la fecha de compra y las demás el 1° de cada mes siguiente.</p>${cuotasContado(f.cuotas)}` : ''}
     <label class="f" for="f-nota">Detalle (opcional)</label><input id="f-nota" type="text" placeholder="Comercio o detalle" value="${esc(f.nota)}" data-on="f-nota">
     ${f.revisar ? `<div class="alert" style="margin-top:12px"><div>${esc(f.revisar)}</div>${f.id ? '<button class="btn sec" data-act="f-resuelto">Ya lo revisé</button>' : ''}</div>` : ''}
     <div class="row" style="margin-top:18px">
@@ -963,7 +965,7 @@ const AUTO = 'Detectar automáticamente';
 const NO_IMPORTA = { pago: 'Pago de la tarjeta: no se importa', ajuste: 'Movimiento interno: no se importa' };
 const importable = x => !NO_IMPORTA[x.clase];
 /** Métodos y categorías con un papel especial. Se guardan en Config.roles y se actualizan al renombrar. */
-const ROLES_DEF = { tarjeta: 'Tarjeta de Crédito', transferencia: 'Transferencia Bancaria', billetera: 'Transferencia MP', efectivo: 'Efectivo', catImpuestos: 'Servicios e Impuestos', subImpuestos: 'Comisiones Bancarias', subSueldo: 'Sueldo Neto', catOtrosIngresos: 'Otros Ingresos' };
+const ROLES_DEF = NUCLEO.ROLES_DEF; // nucleo.js: los mismos nombres que usa el servidor
 /** Si un método con papel especial ya no existe con ese nombre (se renombró antes de que existieran los roles), se busca el parecido. */
 const PARECIDO = { tarjeta: /cr[eé]dito/i, transferencia: /banc/i, billetera: /mercado|\bmp\b/i, efectivo: /efectivo/i };
 function roles() {
@@ -1619,7 +1621,7 @@ function vAnio() {
       <tr><td><b>Total</b></td><td class="r num"><b>${corto(sum(1))}</b></td><td class="r num"><b>${corto(sum(2))}</b></td><td class="r num"><b>${corto(sum(3))}</b></td><td class="r num"><b>${sum(2) ? pct(sum(3) / sum(2)) : '—'}</b></td></tr></tbody></table></div>
       ${prev ? `<p class="small mut">Fuera del presupuesto: ${ars(prev)} de cuotas de compras anteriores a ${esc(ymNom(PA.desde))}.</p>` : ''}${sdA ? `<p class="small mut">Fuera de los topes: ${ars(sdA)} de efectivo sin detallar (arqueos).</p>` : ''}</div>`;
   }
-  h += cargosAnioCard(yr) + gananciasCard(yr);
+  h += gastoRealCard(yr) + cargosAnioCard(yr) + gananciasCard(yr);
   h += escenariosCard();
   $('#v-anio').innerHTML = h;
   const s = $('#fig-anio svg');
@@ -1849,7 +1851,8 @@ const idAct = v => String(v || '').trim().toUpperCase();
 const activoDe = id => EFECTIVO[id] || INV().activos.find(a => a.id === id) || null;
 const NFQ = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 8 });
 const cant = n => NFQ.format(n || 0);
-const precioTxt = (p, mon) => (mon === 'USD' ? 'US$ ' : '$ ') + p.toLocaleString('es-AR', { maximumFractionDigits: p < 10 ? 4 : 2 });
+/** Precio con su moneda, con los decimales de fmtP (el mismo criterio en toda la app: desde 1.000, sin decimales). */
+const precioTxt = (p, mon) => (mon === 'USD' ? 'US$ ' : '$ ') + fmtP(p);
 /** Cantidad: la coma es decimal; el punto es de miles solo si separa grupos de 3 cifras (1.500 = 1500; 0.125 y 1.5 son decimales). */
 function parseCant(v) {
   let s = String(v ?? '').trim().replace(/\s/g, '');
@@ -1899,7 +1902,7 @@ const ratioCambioTxt = (id, c) => `El ratio de ${esc(id)} cambió${c.fecha ? ' e
 /** Cedears de la lista con el ticker o la primera palabra del nombre a una o dos letras de id (NVDIA → NVDA; TESLA → TSLA). [] si id está en la lista. */
 function cedearesParecidos(id) {
   const C = S.cedears; if (!C || C.error || !id || ratioLista(id)) return [];
-  const dist = (a, b) => { let p = Array.from({ length: b.length + 1 }, (_, j) => j); for (let i = 1; i <= a.length; i++) { const q = [i]; for (let j = 1; j <= b.length; j++) q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = q; } return p[b.length]; };
+  const dist = distEdicion; // nucleo.js
   const x = id.toLowerCase(), tope = x.length <= 4 ? 1 : 2, R = [];
   const ver = (t, n) => { const d = Math.min(dist(x, t.toLowerCase()), n ? dist(x, String(n).toLowerCase().split(/[\s,.]+/)[0]) : 99); if (d <= tope) R.push({ t, n: n || '', d }); };
   for (const t in C.lista || {}) ver(t, C.lista[t].n);
@@ -2140,6 +2143,20 @@ function vInversiones() {
 const ymAbrev = ym => ymCorto(ym) + ' ' + ym.slice(2, 4);
 const clSigno = x => x == null || !isFinite(x) ? '' : x >= 0 ? 'c-pos' : 'c-neg';
 /** Tarjeta de rendimiento: mes, año y desde el inicio (TWR y TIR), de dónde viene la ganancia, pesos reales y el detalle por mes. */
+/**
+ * Cuánto del resultado del mes es el canje (CCL contra MEP): los cedears siguen al CCL y la app los valúa al MEP, así que una suba del
+ * canje con la acción quieta aparece como ganancia. Con los cedears que había al empezar el mes: valor × (canje final / inicial − 1).
+ * Aproximado (no mira lo comprado en el mes); no cambia ningún total. null sin cedears o sin el CCL guardado de los dos días.
+ */
+function canjeMes(ym) {
+  const cclDe = f => { const cs = S.d.cotizaciones || []; for (let i = cs.length - 1; i >= 0; i--) { const c = cs[i]; if (!c.fecha || c.fecha > f) continue; return Number(c.ccl) > 0 && diasEntre(c.fecha, f) <= 7 ? Number(c.ccl) : null; } return null; };
+  const K = carteraDe(ym), ini = finMes(ymAdd(ym, -1)), fin = K.fecha;
+  let v = 0; for (const x of K.filas) if (x.A) for (const i of x.A.items) if (i.a.clase === 'cedear' && i.usd > 0) v += i.usd;
+  const c0 = cclDe(ini), c1 = cclDe(fin), m0 = mepEn(ini), m1 = mepEn(fin);
+  if (!(v > 0) || !c0 || !c1 || !(m0 > 0) || !(m1 > 0)) return null;
+  const k0 = c0 / m0, k1 = c1 / m1;
+  return { usd: v * (k1 / k0 - 1), k0: k0 - 1, k1: k1 - 1, base: v, ini, fin };
+}
 function rendCard(ym) {
   const d = invDesde(), ini = d ? ymAdd(d, 1) : ''; if (!d || ym < ini) return '';
   const memo = {}, anio = ym.slice(0, 4) + '-01';
@@ -2165,13 +2182,15 @@ function rendCard(ym) {
   L.push('dólar MEP: ' + pct1(Y.mep));
   h += `<p class="small" style="margin:10px 0 0">${L.join(' · ')}</p>`;
   if (Y.faltan.length) h += `<div class="alert" style="margin-top:10px"><div>Sin datos al cierre de algún mes: ${esc(Y.faltan.join(', '))}. Ese mes la cuenta no entra en el rendimiento: cargá sus saldos.</div></div>`;
+  const Cj = P[0][0] === 'Mes' ? canjeMes(ym) : null;
+  if (Cj && Math.abs(Cj.usd) >= 0.5) h += `<p class="small" style="margin:6px 0 0"><b>Canje en el mes:</b> ${usdS(Cj.usd)} del resultado del mes es el CCL contra el MEP (de ${pct1(Cj.k0)} a ${pct1(Cj.k1)}), no la acción: los cedears siguen al CCL y acá se valúan al MEP. <span class="mut">Con los cedears del ${fechaNum(Cj.ini)} (${usd(Cj.base)}); ya está dentro del resultado.</span></p>`;
   if (todo.meses.length > 1) h += `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">Por mes (${todo.meses.length})</summary><table class="tbl inv" style="margin-top:6px">
     <tr><th>Mes</th><th class="r">Aportes</th><th class="r">Resultado</th><th class="r">TWR</th></tr>
     ${todo.meses.slice().reverse().map(m => `<tr><td>${esc(ymAbrev(m.ym))}<div class="small mut">${usd(m.B)}</div></td><td class="r num">${usd(m.ap)}</td><td class="r num ${clSigno(m.gan)}">${usd(m.gan)}</td><td class="r num">${pct1(m.r)}</td></tr>`).join('')}</table></details>`;
   return h + `<p class="small mut" style="margin:10px 0 0"><b>TWR:</b> rendimiento de la cartera, sin el efecto de cuándo se aportó (Modified Dietz por mes, encadenado); sirve para comparar. <b>TIR:</b> rendimiento de la plata de la familia, con el efecto de cuándo y cuánto se aportó; en menos de un año no se anualiza.</p></div>`;
 }
 /* ───────── Metas, alertas y diagnóstico (Etapa 2, F5) ───────── */
-const umbrales = () => Object.assign({}, UMBRALES_DEF, cfg().inversiones?.umbrales || {});
+const umbrales = () => umbralesDe(S.d); // nucleo.js: los mismos umbrales que usa el servidor
 const NOM_CLASE = Object.fromEntries(CLASES.concat([['efectivo', 'Efectivo']]));
 const metasCfg = () => cfg().metas || {};
 /** Renglones del balance que pueden respaldar una meta: disponibilidades e inversiones. */
@@ -2247,15 +2266,20 @@ function metasCard(ym, M, b, K) {
 }
 /** Composición de la cartera de inversiones y alertas de concentración y liquidez: dato y umbral, nunca qué hacer. */
 function alertasInv(ym, K, M, b) {
-  const U = umbrales(), A = [], T = K.tot, porAct = {}, porClase = {}, porMon = { ARS: 0, USD: 0 };
+  const U = umbrales(), A = [], T = K.tot, porAct = {}, porClase = {}, porMon = { ARS: 0, USD: 0 }, porSub = {};
   for (const x of K.filas) if (x.v) for (const i of x.v.items) if (i.usd != null) {
     const cl = EFECTIVO[i.id] ? 'efectivo' : i.a.clase || 'otro';
     porClase[cl] = (porClase[cl] || 0) + i.usd; porMon[i.a.moneda === 'USD' ? 'USD' : 'ARS'] += i.usd;
-    if (!EFECTIVO[i.id]) porAct[i.id] = (porAct[i.id] || 0) + i.usd;
+    if (!EFECTIVO[i.id]) {
+      porAct[i.id] = (porAct[i.id] || 0) + i.usd;
+      // La concentración se mide por la empresa de fondo: el cedear en pesos y su especie en dólares (X y XD) son la misma acción
+      const k = i.a.clase === 'cedear' && i.a.subyacente ? 'sub:' + String(i.a.subyacente).toUpperCase() : i.id, g = porSub[k] || (porSub[k] = { v: 0, ids: [] });
+      g.v += i.usd; if (!g.ids.includes(i.id)) g.ids.push(i.id);
+    }
   }
-  const pc = x => pct(x), sup = (n, x, u, que) => A.push({ nivel: 'w', txt: `${n} es el ${pc(x)} de la cartera de inversiones; el umbral configurado${que ? ' para ' + que : ''} es ${pc(u)}.` });
+  const pc = x => pct(x), sup = (n, x, u, que, son) => A.push({ nivel: 'w', txt: `${n} ${son ? 'son' : 'es'} el ${pc(x)} de la cartera de inversiones; el umbral configurado${que ? ' para ' + que : ''} es ${pc(u)}.` });
   if (T > 0) {
-    for (const [id, v] of Object.entries(porAct)) if (v / T > U.activo) sup(id, v / T, U.activo, 'un activo');
+    for (const g of Object.values(porSub)) if (g.v / T > U.activo) sup(yLista(g.ids.sort()) + (g.ids.length > 1 ? ' (la misma acción, en pesos y en dólares)' : ''), g.v / T, U.activo, 'un activo', g.ids.length > 1);
     for (const x of K.filas) if (x.v && x.v.totUSD / T > U.plataforma) sup(x.c.nombre, x.v.totUSD / T, U.plataforma, 'una plataforma');
     if ((porClase.cripto || 0) / T > U.cripto) sup('Cripto (sin stablecoins)', porClase.cripto / T, U.cripto);
     const dAR = ['bono', 'on', 'letra'].reduce((s, k) => s + (porClase[k] || 0), 0);
@@ -2739,11 +2763,16 @@ function lecturaTecnica(R) {
   if (R.obv && u >= 20) { const dO = R.obv[u] - R.obv[u - 20], dP = c - R.C[u - 20]; L.push(`En las últimas 20 ${uni}, el OBV ${dO >= 0 ? 'subió' : 'bajó'} y el precio ${dP >= 0 ? 'subió' : 'bajó'}${(dO >= 0) !== (dP >= 0) ? ' (lo que el análisis técnico llama divergencia)' : ''}.`); }
   return L;
 }
-/** Brecha de un cedear: dólar implícito (precio en pesos × ratio / subyacente en US$) contra el MEP del mismo día. */
-function brechaCedear(serie, sub, ratio) {
+/**
+ * Brecha de un cedear: la del motor (dólar implícito contra el CCL del mismo día, en las últimas 10 ruedas; la especie en dólares,
+ * contra la paridad directa), guardada con el veredicto. La app solo muestra de dónde sale: el último cierre del cedear y de la acción.
+ * Antes la app la medía contra el MEP y daba el canje (5,9% en diciembre de 2026) en todos los cedears.
+ */
+function brechaCedear(serie, sub, ratio, a, o) {
   if (!sub || !sub.serie?.length || !(ratio > 0) || !serie.length) return null;
   const S2 = {}; for (const [f, c] of sub.serie) S2[f] = c;
-  for (let i = serie.length - 1; i >= 0; i--) { const f = serie[i][0]; if (S2[f]) { const ccl = serie[i][4] * ratio / S2[f], mep = mepEn(f); return { f, ccl, mep, brecha: ccl / mep - 1, sub: S2[f], ced: serie[i][4] }; } }
+  const usd = a?.moneda === 'USD', b = o && o.brecha != null && isFinite(o.brecha) ? Number(o.brecha) : null;
+  for (let i = serie.length - 1; i >= 0; i--) { const f = serie[i][0]; if (S2[f]) return { f, impl: serie[i][4] * ratio / S2[f], usd, brecha: b, fBrecha: b == null ? '' : o.fecha, sub: S2[f], ced: serie[i][4] }; }
   return null;
 }
 /** Activos para analizar: los que están en la cartera (sin efectivo ni stablecoins) y los de la lista de seguimiento. */
@@ -2764,8 +2793,9 @@ function vAnalisis() {
   const tabs = `<div class="chips" style="margin-bottom:12px">${[['activos', 'Activos'], ['alertas', 'Alertas'], ['diario', 'Diario']].map(([k, n]) => `<button class="chip ${(A.tab || 'activos') === k ? 'on' : ''}" data-act="an-op" data-k="tab" data-v="${k}">${n}</button>`).join('')}</div>`;
   if (A.tab === 'alertas') { el.innerHTML = tabs + alertasRegHtml(); return; }
   if (A.tab === 'diario') { el.innerHTML = tabs + diarioHtml(); return; }
-  const L = listaAnalisis(), f = hoy(), hit = new Set(reglasInv().map(evalRegla).filter(x => x.cumple).map(x => x.r.activo));
+  const L = listaAnalisis();
   if (esPC()) { analisisPC(el, A, tabs, L); return; }
+  const hit = new Set(reglasInv().map(evalRegla).filter(x => x.cumple).map(x => x.r.activo)); // en la computadora no se usaba y se calculaba igual
   el.innerHTML = tabs + cartelFondo() + `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
     <p class="small mut" style="margin-top:0">Los activos de la cartera y los que sumes para mirar. Tocá uno para ver el gráfico y los indicadores.</p>
     ${L.map(x => { const v = varPrecio(x.id), p = v ? [v.f, v.c] : null; return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> ${verDe(x.id) ? verChip(verDe(x.id)) + ' ' : ''}<span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
@@ -2774,7 +2804,7 @@ function vAnalisis() {
     <button class="btn sec full" data-act="an-seg" data-id="">Sumar un activo para mirar</button></div></div>
     <div><div class="card"><h2>Qué muestra</h2><p class="small mut" style="margin-top:0">
     <b>Gráfico:</b> velas diarias, semanales o mensuales (hasta 10 años) con medias simples o exponenciales y volumen. Se pueden superponer bandas de Bollinger, Ichimoku, SAR parabólico, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci y puntos pivote; abajo, RSI, MACD, estocástico, CCI, Williams %R, ADX, ATR u OBV.<br>
-    <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares (sin el ruido del tipo de cambio), y la brecha del cedear contra el MEP.<br>
+    <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares (sin el ruido del tipo de cambio), y la brecha del cedear contra el CCL (la del motor).<br>
     <b>Fuentes:</b> data912 (BYMA), Yahoo Finance (EE. UU., con data912 de respaldo), Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.</p></div></div></div>`;
 }
 /* ───────── Análisis en la computadora: los activos en una tabla con filtros (Stripe) y el detalle del elegido al costado (Linear) ───────── */
@@ -2836,18 +2866,24 @@ function analisisPC(el, A, tabs, L) {
     <details class="plg-in an-info" data-plg="an-info"${S.plg?.['an-info'] ? ' open' : ''}><summary>Qué muestra y de dónde salen los datos</summary><p class="small mut">
     Los activos de la cartera (sin efectivo ni stablecoins) y los que sumes para mirar. Precio y variaciones en la moneda en que cotiza, con el último historial o la pestaña Precios (19 h); los cedears, con la acción en EE. UU. en US$ y el cedear en pesos abajo.<br>
     <b>Gráfico:</b> velas diarias, semanales o mensuales (hasta 10 años) con medias, volumen y, a un clic, Bollinger, Ichimoku, SAR, SuperTrend, VWAP anclado, perfil de volumen, Fibonacci, pivotes y un panel de indicador abajo.<br>
-    <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares, y la brecha contra el MEP.<br>
+    <b>Cedears:</b> por defecto, la acción en EE. UU. en dólares, y la brecha contra el CCL (la del motor).<br>
     <b>Fuentes:</b> data912 (BYMA), Yahoo Finance, Coinbase y CoinGecko. Las ON, letras y FCI no tienen historial gratuito.</p></details>
     </div></div><div class="an-det" id="an-det"></div></div>`;
   if (A.id) analisisDetalle($('#an-det'), A); else $('#an-det').innerHTML = '<div class="card empty">Elegí un activo para ver el gráfico y los indicadores.</div>';
 }
 /** Historial de un activo: 4 años para las alertas; 10 en Análisis (velas semanales y mensuales). */
+/** Serie de la vista e indicadores ya calculados, por serie bajada (se van con ella): { 'sub|D': { serie, R } }. */
+const memoInd = new WeakMap();
+/** Cuándo se vuelve a pedir una serie en la sesión: a las 6 horas; después de un error, a los 2 minutos (antes el error quedaba fijo). */
+const SERIE_VENCE = 6 * 3600e3, SERIE_REINTENTO = 120e3;
+const serieVencida = D => !!(D && D.t && Date.now() - D.t > (D.error ? SERIE_REINTENTO : SERIE_VENCE));
 async function cargarSerie(id, anios = 4) {
   S.series = S.series || {};
   const D = S.series[id];
-  if ((D && (D.error || (D.anios || 4) >= anios)) || cargarSerie.en === id) return;
+  if ((D && !serieVencida(D) && (D.error || (D.anios || 4) >= anios)) || cargarSerie.en === id) return;
   cargarSerie.en = id;
-  try { S.series[id] = Object.assign(await api('serieActivo', id, anios), { anios }); } catch (e) { if (!D) S.series[id] = { serie: [], nota: 'No se pudo traer el historial: ' + e.message, error: true }; }
+  try { S.series[id] = Object.assign(await api('serieActivo', id, Math.max(anios, D && !D.error ? D.anios || 4 : 0)), { anios: Math.max(anios, D && !D.error ? D.anios || 4 : 0), t: Date.now() }); }
+  catch (e) { if (!D || D.error) S.series[id] = { serie: [], nota: 'No se pudo traer el historial: ' + e.message, error: true, t: Date.now() }; else D.t = Date.now() - SERIE_VENCE + SERIE_REINTENTO; }
   cargarSerie.en = '';
   if (S.view === 'analisis' && S.an?.id === id) vAnalisis();
 }
@@ -2859,10 +2895,14 @@ function analisisDetalle(el, A) {
   else if (a.clase === 'cedear' && !S.cedears) cargarCedears();
   const VC = veredictoCard(A.id, a);
   if (!D) { cargarSerie(A.id); el.innerHTML = h + VC + '<div class="card"><p class="mut"><span class="spin"></span> Buscando el historial…</p></div>'; return; }
+  if (serieVencida(D)) cargarSerie(A.id, D.anios || 4); // sigue mostrando la que hay mientras llega la nueva
   if (!D.error && (D.anios || 4) < 10) cargarSerie(A.id, 10);
   const tf = UNIDADES[A.tf] ? A.tf : (A.tf = 'D'), UN = UNIDADES[tf];
   const sv = A.vista !== 'sub' ? null : a.clase === 'cedear' ? (subUsable(D) ? velasSub(D) : null) : a.clase === 'accion' ? D.usd || null : null, usaSub = !!sv && (a.clase === 'cedear' || sv.length > 30);
-  const base = usaSub ? sv : D.serie || [], serie = tf === 'D' ? base : agruparVelas(base, tf);
+  // La serie de la vista y sus indicadores se guardan por activo, vista y temporalidad: un chip que solo cambia el dibujo no los recalcula
+  const kInd = (usaSub ? 'sub' : 'propia') + '|' + tf, MI = memoInd.get(D) || {};
+  if (!MI[kInd]) { const b0 = usaSub ? sv : D.serie || [], s0 = tf === 'D' ? b0 : agruparVelas(b0, tf); MI[kInd] = { serie: s0, R: s0.length >= 2 ? indicadores(s0, UN[1]) : null }; memoInd.set(D, MI); }
+  const serie = MI[kInd].serie, base = usaSub ? sv : D.serie || [];
   const mon = usaSub || a.moneda === 'USD' ? 'US$' : '$';
   const esBono = ['bono', 'on', 'letra'].includes(a.clase) || !!familiaSob(A.id);
   if (serie.length < 2) {
@@ -2874,7 +2914,7 @@ function analisisDetalle(el, A) {
     el.innerHTML = h + VC + `<div class="grid2"><div><div class="card"><p class="mut" style="margin:0">${esc(D.nota || 'No hay historial para este activo.')}</p>${mal}</div>${esBono ? bonoCard(A.id, a) : ''}${a.clase === 'cedear' ? fundCard(A.id, a, D) : ''}</div><div>${fichaCard(A.id)}${alertasActivoHtml(A.id)}${segHtml(A.id, seg)}</div></div>`; return;
   }
   if (!RANGOS_TF[tf].includes(A.rango)) A.rango = RANGO_DEF[tf];
-  const R = indicadores(serie, UN[1]), B = a.clase === 'cedear' ? brechaCedear(D.serie || [], D.sub, Number(a.ratio)) : null, X = extrasGrafico(R, A, A.id);
+  const R = MI[kInd].R, B = a.clase === 'cedear' ? brechaCedear(D.serie || [], D.sub, Number(a.ratio), a, verDe(A.id)) : null, X = extrasGrafico(R, A, A.id);
   if (!panelOk(A.panel, R)) A.panel = 'rsi';
   const chip = (k, v, n, on) => `<button class="chip ${on ? 'on' : ''}" data-act="an-op" data-k="${k}" data-v="${v}">${n}</button>`, med = A.media || 'sma', velas = A.tipo !== 'linea' && R.ohlc;
   const ley = [velas ? `velas: <span class="c-pos">suba</span> o <span class="c-neg">baja</span> en ${tf === 'M' ? 'el mes' : 'la ' + UN[0]}` : '<span style="color:var(--acc)">━</span> precio'];
@@ -2945,9 +2985,9 @@ function analisisDetalle(el, A) {
     ${fila('Caída desde el máximo', `<span class="${clSigno(R.caida)}">${pct1(R.caida)}</span>`)}</table></div>`;
   P.bono = esBono ? bonoCard(A.id, a) : '';
   P.brecha = a.clase !== 'cedear' ? '' : `<div class="card" style="margin-top:16px"><h2>Brecha del cedear</h2>${B ? `<table class="tbl inv">
-    ${fila('Cedear en pesos', '$ ' + fmtP(B.ced))}${fila('Acción en EE. UU.', 'US$ ' + fmtP(B.sub))}${fila('Ratio', cant(Number(a.ratio)) + ' cedears por acción')}
-    ${fila('Dólar implícito', ars(B.ccl))}${fila('Dólar MEP', ars(B.mep))}${fila('<b>Brecha</b>', `<b>${pct1(B.brecha)}</b>`)}</table>
-    <p class="small mut" style="margin:8px 0 0">Al ${fechaNum(B.f)}. Positiva: el cedear cuesta más que comprar la acción con dólares MEP; negativa, menos.</p>${Math.abs(B.brecha) > 0.15 ? `<p class="small" style="margin:8px 0 0">Una brecha de más del 15% suele ser un ratio mal cargado o un precio viejo${ratioLista(A.id) ? ': según la lista de cedears, el ratio es ' + ratioTxt(ratioLista(A.id).r) : ''}.</p>` : ''}`
+    ${fila(B.usd ? 'Cedear en dólares' : 'Cedear en pesos', (B.usd ? 'US$ ' : '$ ') + fmtP(B.ced))}${fila('Acción en EE. UU.', 'US$ ' + fmtP(B.sub))}${fila('Ratio', cant(Number(a.ratio)) + ' cedears por acción')}
+    ${B.usd ? fila('Paridad', 'US$ ' + fmtP(B.sub / Number(a.ratio))) : fila('Dólar implícito', ars(B.impl))}${fila(B.usd ? '<b>Brecha contra la paridad</b>' : '<b>Brecha contra el CCL</b>', B.brecha == null ? '<span class="small mut">la calcula el motor a las 19 h</span>' : `<b>${pct1(B.brecha)}</b>`)}</table>
+    <p class="small mut" style="margin:8px 0 0">Cierres del ${fechaNum(B.f)}${B.brecha != null ? '; la brecha es la del motor, al ' + fechaNum(B.fBrecha) : ''}. ${B.usd ? 'Positiva: el cedear en dólares cuesta más que la acción; negativa, menos.' : 'Positiva: el cedear cuesta más que comprar la acción con dólares CCL; negativa, menos. El MEP no entra: la diferencia entre el CCL y el MEP (el canje) es la misma para todos los cedears.'}</p>${Math.abs(B.brecha || 0) > 0.15 ? `<p class="small" style="margin:8px 0 0">Una brecha de más del 15% suele ser un ratio mal cargado o un precio viejo${ratioLista(A.id) ? ': según la lista de cedears, el ratio es ' + ratioTxt(ratioLista(A.id).r) : ''}.</p>` : ''}`
     : `<p class="small mut" style="margin-top:0">${Number(a.ratio) > 0 ? 'Falta el historial de la acción en EE. UU.' + (D.nota ? ' (' + esc(D.nota) + ')' : '') : 'Cargá el ratio del cedear (cuántos cedears equivalen a una acción; lo publica BYMA) para ver la brecha.'}</p>`}
     <button class="btn sec full" style="margin-top:8px" data-act="inv-activo" data-id="${esc(A.id)}">Editar ratio y subyacente</button></div>`;
   P.fund = a.clase === 'cedear' ? fundCard(A.id, a, D) : '';
@@ -2987,6 +3027,7 @@ function dibujarAnalisis(R, A, X) {
   const velas = A.tipo !== 'linea' && R.ohlc, med = (A.media || 'sma') === 'ema' ? ['e20', 'e50', 'e200'] : A.media === 'no' ? [] : ['s20', 's50', 's200'];
   const draw = () => {
     const W = s.clientWidth, Hh = s.clientHeight; if (!W || u - i0 < 1) return;
+    s.__dib = W + 'x' + Hh;
     const pl = W < 520 ? 44 : 60, pr = 6, pt = 8, h1 = Math.round((Hh - 24) * 0.68), g2 = 14, h2 = Hh - 24 - h1 - g2, cw = (W - pl - pr) / nV, x = i => pl + (i - i0 + 0.5) * cw;
     const vis = (arr, hasta) => arr ? arr.slice(i0, (hasta ?? u) + 1).filter(v => v != null && isFinite(v)) : [];
     let vals = velas ? vis(R.H).concat(vis(R.L)) : vis(R.C);
@@ -3079,7 +3120,8 @@ function dibujarAnalisis(R, A, X) {
     s.innerHTML = g;
   };
   if (window.__roAn) window.__roAn.disconnect();
-  window.__roAn = new ResizeObserver(draw); window.__roAn.observe(s); draw();
+  // El ResizeObserver avisa también al empezar a observar: sin este control el gráfico se dibujaba dos veces en cada toque.
+  window.__roAn = new ResizeObserver(() => { if (s.__dib !== s.clientWidth + 'x' + s.clientHeight) draw(); }); window.__roAn.observe(s); draw();
 }
 /** Niveles del período que se mira: Fibonacci, puntos pivote y perfil de volumen. */
 function nivelesHtml(R, X) {
@@ -3114,8 +3156,8 @@ function datosFicha(id) {
     if (R.ichA?.[u] != null && R.ichB?.[u] != null) out.tecnico.nubeIchimoku = c > Math.max(R.ichA[u], R.ichB[u]) ? 'por encima' : c < Math.min(R.ichA[u], R.ichB[u]) ? 'por debajo' : 'dentro';
   }
   if (a.clase === 'cedear') {
-    const B = D ? brechaCedear(D.serie || [], D.sub, Number(a.ratio)) : null;
-    if (B) out.brechaCedearPct = { fecha: B.f, valor: pctN(B.brecha), dolarImplicito: r5(B.ccl), mep: r5(B.mep) };
+    const B = D ? brechaCedear(D.serie || [], D.sub, Number(a.ratio), a, verDe(id)) : null;
+    if (B && B.brecha != null) out.brechaCedearPct = Object.assign({ fecha: B.fBrecha, valor: pctN(B.brecha), contra: B.usd ? 'paridad directa' : 'CCL (la del motor)' }, B.usd ? {} : { dolarImplicito: r5(B.impl) });
     const F = S.fund?.[id];
     if (F?.anual?.fin?.length) {
       const pu = precioSub(id, a, D), M = multiplos(F, pu?.p), T = F.ttm || {};
@@ -3304,6 +3346,16 @@ function serieSPY() {
 }
 const refEn = (ref, f) => { const i = idxHasta(ref.F, f); return i >= 0 ? ref.C[i] : null; };
 const PLAZO_HZ = { corto: 90, mediano: 365, largo: 1095 };
+/** Días promedio de una posición en el backtest del motor (acciones de EE. UU.; el largo, el de la cartera simulada). */
+const DIAS_BT = { corto: 90, mediano: 100, largo: 270 };
+/** Lo que dice hoy el motor de una posición del diario, en su plazo, si es salir: "el motor dice VENDER hace 3 días". */
+function motorSalida(e) {
+  const o0 = verDe(e.activo); if (!o0) return '';
+  const o = o0.horizontes && e.horizonte && o0.horizontes[e.horizonte] ? verHz(o0, e.horizonte) : o0;
+  if (!['vender', 'reducir'].includes(o.estado)) return '';
+  const n = diasEntre(o.desde || o.fecha, hoy());
+  return 'el motor dice ' + o.etiqueta + (n > 0 ? ' hace ' + n + ' día' + (n === 1 ? '' : 's') : ' desde hoy');
+}
 const NOM_CUMPLIDA = { si: 'se cumplió', parcial: 'se cumplió en parte', no: 'no se cumplió' };
 /**
  * Resultado de una posición del diario. En la moneda de la posición y en US$ (lo en pesos, al MEP de cada fecha).
@@ -3324,6 +3376,8 @@ function evalDiario(e0, ref) {
   // Con un split posterior a la entrada, la posición en la unidad de hoy (nucleo.js); lo guardado no cambia.
   const e = posConSplits(S.d, e0), a = activoDe(e.activo), base = Number(a?.base) || 1, q = Number(e.cantidad) || 0, pE = Number(e.pEntrada) || 0, com = Number(e.comisiones) || 0;
   const r = { e, a, abierta: !e.fSalida, q, base, pS: null, fS: null };
+  // Lo pagado contra la paridad sugerida al anotar (los dos en la unidad de la entrada, sin los splits)
+  if (Number(e0.paridad) > 0 && Number(e0.pEntrada) > 0) r.sobrePar = Number(e0.pEntrada) / Number(e0.paridad) - 1;
   if (r.abierta) {
     const p = precioEn(e.activo, hoy()), rv = p && a?.clase === 'cedear' ? revisionPrecio(e.activo, hoy()) : null, px = p ? p[1] * (rv && rv.fecha ? rv.factor : 1) : null;
     if (p) { const am = a?.moneda === 'USD' ? 'USD' : 'ARS'; r.fS = p[0]; r.pS = am === e.moneda ? px : am === 'USD' ? px * mepEn(p[0]) : px / mepEn(p[0]); if (rv && rv.fecha) r.rev = rv; }
@@ -3362,7 +3416,9 @@ function resumenDiario(E) {
     payoff: g.length && p.length ? (sG / g.length) / (-sP / p.length) : null, factor: sP < 0 ? sG / -sP : null,
     total: sum(C, 'resUSD'), esperanza: prom(C, 'resUSD'), com: sum(C, 'comUSD'), dias: prom(C, 'dias'),
     rProm: prom(conR, 'R'), nR: conR.length, vsSPY: conRef.length ? sum(conRef, 'resUSD') - sum(conRef, 'resSPY') : null, nRef: conRef.length,
-    pasaron: p.filter(r => r.pasoStop).length, tesis: ['si', 'parcial', 'no'].map(k => C.filter(r => r.e.cumplida === k).length) };
+    pasaron: p.filter(r => r.pasoStop).length, tesis: ['si', 'parcial', 'no'].map(k => C.filter(r => r.e.cumplida === k).length),
+    // Lo pagado sobre la paridad sugerida: todas las que la tienen, abiertas y cerradas (meta: no más de 0,5%)
+    sobrePar: prom(E.filter(r => r.sobrePar != null), 'sobrePar'), nPar: E.filter(r => r.sobrePar != null).length };
 }
 const ppTxt = x => x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '−') + Math.abs(x * 100).toFixed(1).replace('.', ',') + ' pp';
 function reglaFila(x) {
@@ -3458,12 +3514,14 @@ function diarioHtml() {
   const mon = r => r.e.moneda === 'USD' ? 'US$' : '$', hz = k => (HORIZONTES.find(h => h[0] === k) || ['', ''])[1].toLowerCase();
   let h = `<div class="grid2"><div><div class="card"><h2>Posiciones abiertas<small>${Ab.length}</small></h2>`;
   h += Ab.map(r => {
-    const e = r.e, fl = [r.tocaStop && 'en el stop o debajo', r.tocaObj && 'llegó al objetivo', r.revisar && 'toca revisarla'].filter(Boolean), U = r.usd;
+    const e = r.e, fl = [r.tocaStop && 'en el stop o debajo', r.tocaObj && 'llegó al objetivo', r.revisar && 'toca revisarla', motorSalida(e)].filter(Boolean), U = r.usd;
+    const nD = diasEntre(e.fEntrada, hoy()), dias = nD >= 0 ? ` · ${nD} día${nD === 1 ? '' : 's'} en la posición${DIAS_BT[e.horizonte] ? ' (en el backtest, unos ' + DIAS_BT[e.horizonte] + ' a ' + hz(e.horizonte) + ')' : ''}` : '';
+    const par = r.sobrePar != null ? ` · pagado ${pct1u(Math.abs(r.sobrePar))} ${r.sobrePar >= 0 ? 'sobre' : 'debajo de'} la paridad sugerida (${mon(r)} ${fmtP(Number(e.paridad))})` : '';
     // Con el plan del motor, el stop y el objetivo son los de la serie del motor, en US$ (el stop vigente si ya subió)
     const niv = U ? ` · US$ ${fmtP(U.p)} en la serie del motor · stop US$ ${fmtP(U.stop)} (${pct1(U.stop / U.p - 1)})${U.obj ? ` · objetivo US$ ${fmtP(U.obj)} (${pct1(U.obj / U.p - 1)})` : ''}`
       : (Number(e.stop) ? ' · stop ' + fmtP(Number(e.stop)) + (r.pS ? ' (' + pct1(e.stop / r.pS - 1) + ')' : '') : '') + (Number(e.objetivo) ? ' · objetivo ' + fmtP(Number(e.objetivo)) + (r.pS ? ' (' + pct1(e.objetivo / r.pS - 1) + ')' : '') : '');
     return `<div class="brow" data-act="di-ed" data-id="${esc(e.id)}"><span class="n"><b>${esc(e.activo)}</b> <span class="small mut">${cant(r.q)} a ${mon(r)} ${fmtP(Number(e.pEntrada))} · ${ddmm(e.fEntrada)}${e.fEntrada.slice(0, 4) !== hoy().slice(0, 4) ? '/' + e.fEntrada.slice(2, 4) : ''}</span></span><span class="v num ${clSigno(r.resUSD)}">${usdS(r.resUSD)}</span></div>
-      <p class="small mut" style="margin:-4px 0 6px">${r.pS != null ? `ahora ${mon(r)} ${fmtP(r.pS)} (${pct1(r.ret)})` : 'sin precio'}${niv}${e.horizonte ? ' · ' + esc(hz(e.horizonte)) : ''}${e.estrategia ? ' · ' + esc(e.estrategia) : ''}${e.revisar ? ' · revisar el ' + fechaNum(e.revisar) : ''}</p>
+      <p class="small mut" style="margin:-4px 0 6px">${r.pS != null ? `ahora ${mon(r)} ${fmtP(r.pS)} (${pct1(r.ret)})` : 'sin precio'}${niv}${e.horizonte ? ' · ' + esc(hz(e.horizonte)) : ''}${e.estrategia ? ' · ' + esc(e.estrategia) : ''}${e.revisar ? ' · revisar el ' + fechaNum(e.revisar) : ''}${dias}${par}</p>
       ${fl.length ? `<p class="small" style="margin:0 0 6px;color:var(--acc);font-weight:600">${fl.join(' · ')}</p>` : ''}
       <button class="btn sec" style="margin:0 0 14px" data-act="di-cerrar" data-id="${esc(e.id)}">Cerrar posición</button>`;
   }).join('') || '<p class="small mut" style="margin-top:0">No hay posiciones abiertas en el diario.</p>';
@@ -3490,6 +3548,7 @@ function diarioHtml() {
       ${fila('Comisiones', usdS(R.com))}
       ${fila('Días promedio', R.dias == null ? '—' : Math.round(R.dias))}
       ${R.per ? fila('Pérdidas que pasaron el stop', `${R.pasaron} de ${R.per}`) : ''}
+      ${R.nPar ? fila('Pagado sobre la paridad sugerida', `${pct1(R.sobrePar)}<div class="small mut">${R.nPar} con paridad · meta: 0,5% o menos</div>`) : ''}
       ${R.tesis.some(Boolean) ? fila('Tesis', `${R.tesis[0]} sí · ${R.tesis[1]} en parte · ${R.tesis[2]} no`) : ''}</table>`;
     const grupos = (k, nom) => { const G = {}; for (const r of E) if (!r.abierta && r.resUSD != null) (G[r.e[k] || ''] = G[r.e[k] || ''] || []).push(r); const ks = Object.keys(G); if (ks.length < 2 && !ks[0]) return '';
       return `<table class="tbl inv" style="margin-top:12px"><tr><th>${nom}</th><th class="r">N</th><th class="r">Aciertos</th><th class="r">US$</th><th class="r">vs S&amp;P</th></tr>${ks.sort().map(g => { const x = resumenDiario(G[g]); return `<tr><td>${esc(k === 'horizonte' ? hz(g) || 'sin definir' : g || 'sin definir')}</td><td class="r num">${x.n}</td><td class="r num">${pct(x.aciertos)}</td><td class="r num ${clSigno(x.total)}">${usdS(x.total)}</td><td class="r num">${x.vsSPY == null ? '—' : usdS(x.vsSPY)}</td></tr>`; }).join('')}</table>`; };
@@ -3656,7 +3715,13 @@ const CON_MOTOR = ['cedear', 'accion', 'cripto', 'stable'];
 const mayus = t => t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
 /** Último veredicto guardado por el servidor (o el provisorio pedido desde esta pantalla). */
 const verDe = id => INV().veredictos?.[id] || (S.verProv?.[id]?.estado ? S.verProv[id] : null);
-const verViejo = o => !!(o && o.fecha && !o.provisorio && diasEntre(o.fecha, hoy()) > 6);
+/** Ruedas (lunes a viernes) entre dos fechas, sin contar la primera. */
+const ruedasEntre = (a, b) => { let n = 0; for (let f = a; f < b && n < 400; ) { f = restarDias(f, -1); const w = new Date(f + 'T12:00:00Z').getUTCDay(); if (w && w < 6) n++; } return n; };
+/**
+ * Un veredicto es viejo si le falta más de una rueda (la cripto, más de dos días: su vela cierra a las 21 h): el motor corre todos
+ * los días con el cierre, así que eso es una corrida que falló o una fuente caída. Antes se marcaba recién a los 7 días.
+ */
+const verViejo = o => !!(o && o.fecha && !o.provisorio && (o.modelo === 'cripto' || o.modelo === 'stable' ? diasEntre(o.fecha, hoy()) > 2 : ruedasEntre(o.fecha, hoy()) > 1));
 const yLista = L => L.length < 2 ? L.join('') : L.slice(0, -1).join(', ') + ' y ' + L[L.length - 1];
 /** Plazos del chip: los que comparten el veredicto principal ("Comprar · mediano y largo"); nada si son los tres. */
 const verPlazos = o => tresPlazos(o) && o.resumen && !o.resumen.todos && o.resumen.hz?.length ? yLista(o.resumen.hz) : '';
@@ -3692,11 +3757,53 @@ function pedirVeredicto(id) {
   api('evaluarActivo', id).then(o => { S.verProv[id] = o; }, e => { S.verProv[id] = { error: e.message }; })
     .finally(() => { delete S.verPend[id]; if (S.view === 'analisis' && S.an?.id === id) vAnalisis(); });
 }
-/** Un nivel de la serie del motor (US$) en la moneda en que cotiza el activo: el cedear en pesos con su dólar implícito; la acción argentina, al CCL. */
+/**
+ * Un nivel de la serie del motor (US$) en la moneda en que cotiza el activo: el factor sale de lo que el motor ya pasó a pesos
+ * (plan.enPesos: el cedear con su dólar implícito, la especie en dólares con su paridad, la acción argentina al CCL). Sin eso, null.
+ */
 function nivelLocal(o, a) {
-  const ep = o.plan?.enPesos, r = Number(a?.ratio) || 0;
-  return v => v == null || !isFinite(v) ? null : a?.clase === 'cedear' ? (a.moneda === 'USD' ? (r > 0 ? v / r : null) : ep?.ccl && r > 0 ? v * ep.ccl / r : null)
-    : a?.clase === 'accion' ? (ep?.ccl ? v * ep.ccl : null) : v;
+  const pl = o.plan || {}, ep = pl.enPesos, k = ep?.zona && pl.zona?.[0] > 0 && ep.zona[0] > 0 ? ep.zona[0] / pl.zona[0] : null;
+  return v => v == null || !isFinite(v) ? null : a?.clase === 'cedear' || a?.clase === 'accion' ? (k ? v * k : null) : v;
+}
+/* ───────── La orden concreta (etapa 11): comprar N cedears con límite a la paridad de ahora ───────── */
+function pedirParidad(id) {
+  S.par = S.par || {}; const P = S.par[id];
+  if (P?.pend || (P && Date.now() - P.t < 120000)) return;
+  S.par[id] = Object.assign({}, P, { pend: true });
+  api('paridadCedear', id).then(d => { S.par[id] = { t: Date.now(), d }; }, e => { S.par[id] = { t: Date.now(), error: e.message }; })
+    .finally(() => { if (S.view === 'analisis' && S.an?.id === id) vAnalisis(); });
+}
+/** Dólares de las cuentas de inversión hoy (el efectivo en US$), para decir qué especie conviene. */
+function usdEnCuentas() {
+  let s = 0;
+  try { for (const x of carteraDe(hoy().slice(0, 7)).filas) if (x.v) for (const i of x.v.items) if (EFECTIVO[i.id] && i.a.moneda === 'USD' && i.val > 0) s += i.val; } catch (e) { /* sin cartera */ }
+  return s;
+}
+/** Los números de la orden: paridad, límite y cantidad. null mientras no estén los precios. */
+function ordenDe(id, a, o) {
+  const P = S.par?.[id]?.d; if (!P) return null;
+  const usdEsp = a.moneda === 'USD', ced = usdEsp ? P.cedD : P.ced, pl = o.plan || {};
+  const X = NUCLEO.paridadCedear({ sub: P.sub?.c, ccl: P.ccl, ratio: Number(a.ratio) || P.ratio, moneda: a.moneda, techoUSD: pl.zona && !pl.sinPlan ? pl.zona[1] : null, precio: ced?.ask || ced?.c });
+  return X && Object.assign(X, { P, ced, usdEsp, n: o.tamano?.cantidad >= 1 ? Math.floor(o.tamano.cantidad) : 0 });
+}
+function ordenCedear(id, a, o) {
+  if (a.clase !== 'cedear' || !['comprar', 'acumular'].includes(o.estado)) return '';
+  pedirParidad(id);
+  const Q = S.par?.[id];
+  if (!Q?.d) return Q?.error ? `<p class="small mut" style="margin:8px 0 0"><b>Orden:</b> no se pudo traer el precio del momento (${esc(Q.error)}).</p>` : '<p class="small mut" style="margin:8px 0 0"><span class="spin"></span> Buscando la paridad de ahora…</p>';
+  const X = ordenDe(id, a, o);
+  if (!X) return `<p class="small mut" style="margin:8px 0 0"><b>Orden:</b> falta ${!Q.d.sub?.c ? 'el precio de ' + esc(Q.d.subTk) + ' en EE. UU.' : !Q.d.ccl ? 'el CCL del día' : 'el ratio'} para calcular la paridad.</p>`;
+  const m = X.usdEsp ? 'US$' : '$', P = X.P, sym = X.usdEsp ? P.symD : P.symP;
+  let h = `<p class="small" style="margin:8px 0 0"><b>Orden:</b> comprar ${X.n ? cant(X.n) + ' ' : ''}${esc(sym)} con límite ${m} ${fmtP(X.limite)} (${X.acotado ? 'el techo de la zona de entrada; la paridad es ' + m + ' ' + fmtP(X.paridad) : P.abierto ? 'paridad de ahora' : 'paridad del cierre; se recalcula mañana'}).`;
+  if (X.brecha != null) h += ` ${P.abierto ? 'Ahora' : 'Al cierre'} el cedear ${X.usdEsp ? 'en dólares ' : ''}está a ${m} ${fmtP(X.ced.ask || X.ced.c)}, ${Math.abs(X.brecha) < 0.0005 ? 'en la paridad' : pct1u(Math.abs(X.brecha)) + (X.brecha > 0 ? ' sobre' : ' debajo de') + ' la paridad'}.`;
+  h += `<span class="mut"> ${esc(P.subTk)} US$ ${fmtP(P.sub.c)}${X.usdEsp ? '' : ' · CCL ' + ars(P.ccl)} · ratio ${ratioTxt(Number(a.ratio) || P.ratio)} · ${P.hora}.</span></p>`;
+  // Qué especie: con dólares en la cuenta, la especie en dólares o vender los dólares por MEP y comprar en pesos (dos comisiones de bonos)
+  const cb = Number(cfg().motor?.costoClase?.bono ?? MOTOR.PARAM.config.costoClase.bono) || 0;
+  const E = usdEnCuentas() > 0 ? NUCLEO.rutaEspecie({ askP: P.ced?.ask, askD: P.cedD?.ask, mepVenta: P.mepVenta, costoMep: 2 * cb }) : null;
+  if (E && E.ahorro >= 0.001) h += `<p class="small" style="margin:6px 0 0"><b>Con tus dólares:</b> ${E.conviene === 'pesos'
+    ? `vender los dólares por MEP (${ars(P.mepVenta)}) y comprar ${esc(P.symP)} en pesos sale US$ ${fmtP(E.viaPesos)} por cedear, contra US$ ${fmtP(E.directo)} de ${esc(P.symD)}: ${pct1u(E.ahorro)} menos, ya con la comisión de las dos puntas del MEP.`
+    : `comprar ${esc(P.symD)} directo (US$ ${fmtP(E.directo)}) sale ${pct1u(E.ahorro)} menos que vender los dólares por MEP y comprar ${esc(P.symP)} en pesos (US$ ${fmtP(E.viaPesos)} con la comisión).`}</p>`;
+  return h;
 }
 /** Sin Config.motorCtx (no se pudo medir el fondo de emergencia) el motor frena toda compra: se dice arriba, con el camino. */
 const cartelFondo = est => cfg().motorCtx || !INV().activos.some(a => CON_MOTOR.includes(a.clase) && a.clase !== 'stable') ? ''
@@ -3726,7 +3833,7 @@ function veredictoCard(id, a) {
   if (tres) h += `<p class="ver-res">${esc(o0.resumen?.txt || '')}</p><div class="ver-hz" role="tablist" aria-label="Plazo">${MOTOR.HORIZONTES.map(k => { const x = Object.assign({ fecha: o0.fecha, provisorio: o0.provisorio }, o0.horizontes[k]);
     return `<button role="tab" aria-selected="${k === hz}" class="${k === hz ? 'on' : ''}" data-act="ver-hz" data-id="${esc(id)}" data-hz="${k}"${o0.porPosicion && k === o0.horizonte ? ' title="El plazo de tu posición en el diario"' : ''}><span class="small mut">${mayus(k)}<span class="hz-p"> plazo</span></span>${verChip(x)}<span class="num small mut">${ptsTxt(x.puntaje)}${o0.porPosicion && k === o0.horizonte ? ' · posición' : ''}</span></button>`; }).join('')}</div>
     <p class="small mut" style="margin:-8px 0 14px">El corto plazo es solo información: en el backtest no dejó ganancia después de costos.</p>`;
-  h += `<div class="ver-hd">${verChip(o, true)}<div class="ver-q small mut">${verViejo(o) ? '<b>al ' + fechaNum(o.fecha) + ' (no se pudo evaluar después)</b> · ' : ''}${tres ? 'a ' + esc(hz) + ' plazo' : esc(o.horizonte) + ' plazo'}${o.desde ? ' · desde el ' + fechaNum(o.desde) : ''} · ${esc(MODELO_NOM[o.modelo] || o.modelo)}${o.provisorio ? ' · <b>provisorio</b>' : ''}</div>
+  h += `<div class="ver-hd">${verChip(o, true)}<div class="ver-q small mut">${o.fecha && !o.provisorio ? (verViejo(o) ? '<b>al ' + fechaNum(o.fecha) + ' (no se pudo evaluar después)</b> · ' : 'al ' + fechaNum(o.fecha) + ' · ') : ''}${tres ? 'a ' + esc(hz) + ' plazo' : esc(o.horizonte) + ' plazo'}${o.desde ? ' · desde el ' + fechaNum(o.desde) : ''} · ${esc(MODELO_NOM[o.modelo] || o.modelo)}${o.provisorio ? ' · <b>provisorio</b>' : ''}</div>
     ${o.puntaje != null ? `<div class="ver-p num" title="Puntaje suavizado (10 ruedas), de −100 a +100">${ptsTxt(o.puntaje)}<small> / 100</small></div>` : ''}</div>
     <p class="ver-acc">${esc(o.accion || '')}</p>`;
   if (pl.zona && !pl.sinPlan) h += `<table class="tbl inv ver-plan">${fila(pl.modo === 'ruptura' ? 'Entrada (ruptura)' : 'Zona de entrada', `US$ ${fmtP(pl.zona[0])} – ${fmtP(pl.zona[1])}${loc2 && loc(pl.zona[0]) != null ? `<div class="small mut">${enPesos ? '$' : 'US$'} ${fmtP(loc(pl.zona[0]))} – ${fmtP(loc(pl.zona[1]))}</div>` : ''}`)}
@@ -3736,6 +3843,7 @@ function veredictoCard(id, a) {
   if (o.gestion) h += `<p class="small" style="margin:8px 0 0"><b>Stop vigente de tu posición:</b> US$ ${fmtP(o.gestion.stop)}${o.gestion.stopPesos ? ' ($ ' + fmtP(o.gestion.stopPesos) + ')' : ''}${o.gestion.tocoTp1 ? ', subió después de tocar el objetivo 1' : ''}${o.gestion.de === 'propio' ? ' (el de tu diario, pasado a la serie del motor)' : ''}.</p>`;
   const T = o.tamano;
   if (T && !T.sin && T.posUSD > 0 && ['comprar', 'acumular'].includes(o.estado)) h += `<p class="small" style="margin:8px 0 0"><b>Tamaño:</b> hasta ${usd(T.posUSD)} (${pct(T.pctCartera)} de la cartera${T.cantidad > 0 ? ', ' + cant(T.cantidad) + (a.clase === 'cedear' ? ' cedears' : a.clase === 'accion' ? ' acciones' : '') : ''}). Lo limita: ${esc(T.limitanteTxt)}.${T.notas.length ? ' ' + esc(mayus(T.notas.join('. '))) + '.' : ''}</p>`;
+  h += ordenCedear(id, a, o);
   const tz = o.tesis || {};
   if ((tz.aFavor || []).length || (tz.enContra || []).length) h += `<div class="ver-tz"><div><b class="small">A favor</b><ul>${(tz.aFavor || []).map(x => `<li>${esc(mayus(x))}</li>`).join('') || '<li class="mut">—</li>'}</ul></div>
     <div><b class="small">En contra</b><ul>${(tz.enContra || []).map(x => `<li>${esc(mayus(x))}</li>`).join('') || '<li class="mut">—</li>'}</ul></div></div>`;
@@ -3771,9 +3879,26 @@ function planMotorDe(id, hz) {
     tesis: `Motor ${o.v}, ${fechaNum(o.fecha)}: ${o.etiqueta}${o.horizontes ? ' a ' + o.horizonte + ' plazo' : ''} (${ptsTxt(o.puntaje)}).` + (tz.aFavor?.length ? ' A favor: ' + tz.aFavor.join('; ') + '.' : '') + (tz.enContra?.length ? ' En contra: ' + tz.enContra.join('; ') + '.' : ''),
     motor: { veredicto: o.etiqueta, puntaje: o.puntaje, motorV: o.v, plan: 'motor', nivelesMotor: idx ? '' : JSON.stringify({ entrada: pl.entrada, stop: pl.stop, tp1: pl.tp1, tp2: pl.tp2 || null, calidad: o.calidadHoy ?? null, moneda: 'US$', fecha: o.fecha, cierre: o.precio }) } };
 }
+/** Porcentaje sin el signo "+" (para un valor que ya dice "sobre", "menos" o "descuento"). */
+const pct1u = x => pct1(x).replace(/^\+/, '');
+/** Tasa mensual para comparar cuotas con contado: la que se escribió en el formulario o el último IPC de Config.ipc. */
+function tasaCuotas() {
+  if (S.tasaCuotas > 0) return { v: S.tasaCuotas, de: 'a mano' };
+  const I = cfg().ipc || {}, ks = Object.keys(I).filter(k => /^\d{4}-\d{2}$/.test(k) && Number(I[k]) > 0).sort(), u = ks[ks.length - 1];
+  return u ? { v: Number(I[u]) / 100, de: 'IPC de ' + ymNom(u).toLowerCase() } : { v: 0.02, de: 'supuesta' };
+}
+/** "En 12 cuotas sin interés equivale a un descuento de 9,2%: el contado conviene solo si el descuento es mayor." (nucleo.js) */
+function cuotasContado(n) {
+  const t = tasaCuotas(), d = NUCLEO.descuentoCuotas(n, t.v);
+  return d > 0 ? `<p class="small" style="margin:6px 0 0"><b>Cuotas o contado:</b> en ${n} cuotas sin interés equivale a un descuento de ${pct1u(d)}; el contado conviene solo si el descuento es mayor.
+    <span class="mut">Con una tasa de <input id="f-tasa" type="text" inputmode="decimal" value="${esc(numS(t.v * 100, 1).replace(/^\+/, ''))}" data-on="f-tasa" style="width:4.5em;display:inline-block;padding:2px 6px" aria-label="Tasa mensual"> % por mes (${esc(t.de)}).</span></p>` : '';
+}
 /** Abre el diario con el plan del motor en un plazo: horizonte, stop, objetivo y cantidad en la moneda del activo, y los niveles del motor para seguir la posición. */
 function anotarConPlan(id, hz) {
   const P = planMotorDe(id, hz); if (!P) return;
+  // La paridad sugerida queda en el diario, para medir después cuánto se pagó sobre ella
+  const a = activoDe(id), o0 = verDe(id), X = a && o0 ? ordenDe(id, a, verHz(o0, P.horizonte)) : null;
+  if (X) P.motor.paridad = X.limite;
   abrirDiario('', id);
   const f = S.fi;
   Object.assign(f, { horizonte: P.horizonte, estrategia: 'motor', stop: P.stop, objetivo: P.objetivo, cantidad: P.cantidad || f.cantidad, tesis: P.tesis, motor: P.motor });
@@ -3791,7 +3916,7 @@ function planAlPlazo(f) {
   const igual = k => String(f[k] ?? '').trim() === String(D[k] ?? '').trim(), stopIgual = igual('stop');
   for (const k of ['stop', 'objetivo', 'tesis']) if (igual(k)) f[k] = P[k];
   if (igual('cantidad') && P.cantidad) f.cantidad = P.cantidad;
-  f.motor = P.motor; if (stopIgual) f.motorStop = P.stop; // con el stop cambiado a mano, se guarda sin los niveles del motor
+  f.motor = Object.assign({}, P.motor, f.motor.paridad ? { paridad: f.motor.paridad } : {}); if (stopIgual) f.motorStop = P.stop; // con el stop cambiado a mano, se guarda sin los niveles del motor
   f.motorDe = { horizonte: P.horizonte, stop: P.stop, objetivo: P.objetivo, cantidad: P.cantidad || D.cantidad, tesis: P.tesis };
   return true;
 }
@@ -3888,7 +4013,7 @@ function fundCard(id, a, D) {
     ${idx.map(i => { const fcf = A.fco[i] != null ? A.fco[i] - (A.capex[i] || 0) : null; return `<tr><td>${A.fin[i].slice(5, 7)}/${A.fin[i].slice(2, 4)}</td><td class="r num">${u(A.ventas[i])}</td><td class="r num">${A.ventas[i] > 0 && A.operativo[i] != null ? pct(A.operativo[i] / A.ventas[i]) : '—'}</td><td class="r num ${clSigno(A.neto[i])}">${u(A.neto[i])}</td><td class="r num">${A.bpa[i] == null ? '—' : nc(A.bpa[i].toFixed(2))}</td><td class="r num">${u(fcf)}</td></tr>`; }).join('')}</table></div>
     <p class="small mut" style="margin:4px 0 0">Ventas, ganancia y flujo libre en ${big ? 'miles de millones' : 'millones'} de US$; por acción, en US$ (diluida, como se informó: los ejercicios anteriores a un split no se corrigen).</p>
     <details style="margin-top:10px"><summary class="small" style="cursor:pointer">Qué significa cada número</summary><p class="small mut">
-    <b>Precio / ganancias:</b> cuántos años de la ganancia de los últimos doce meses paga el precio (con la ganancia por acción diluida).<br>
+    <b>Precio / ganancias:</b> cuántos años de la ganancia de los últimos doce meses paga el precio (capitalización dividida por la ganancia neta: la ganancia por acción informada no se corrige por los splits).<br>
     <b>Valor empresa:</b> capitalización más deuda financiera menos caja e inversiones de corto plazo. <b>EBITDA:</b> resultado operativo más amortizaciones.<br>
     <b>Flujo libre:</b> flujo de las operaciones menos inversiones en bienes de uso. Su rendimiento es el flujo libre sobre la capitalización.<br>
     <b>Deuda financiera:</b> la que informa la empresa como deuda y papeles de corto plazo; puede no incluir arrendamientos.<br>
@@ -4282,6 +4407,31 @@ function cargosCard(ym) {
     <p class="small mut" style="margin-bottom:0">La lista completa, con lo que cuesta cada uno por año, está en Año.</p></div>`;
 }
 /** Año: todos los cargos que se repiten, con el importe de hoy, la variación contra la inflación y el total por año. */
+/**
+ * Gasto real: cada mes del año en pesos del último mes (con Config.ipc; un mes sin IPC publicado usa el último y se marca) y en US$ MEP
+ * del mes. La comparación interanual (contra el mismo mes del año anterior, en pesos del último mes) aparece cuando hay datos de los
+ * dos meses: la primera, en julio de 2027.
+ */
+function gastoRealDatos(yr) {
+  const hy = hoy().slice(0, 7), L = Array.from({ length: 12 }, (_, i) => yr + '-' + pad(i + 1)).filter(y => y <= hy && tot(y).gas > 0 && !mes(y).excluir);
+  if (!L.length) return null;
+  const ref = L[L.length - 1], ipc = cfg().ipc || {}, aRef = y => { const x = ipcEntre(ipc, y, ref); return x ? { k: 1 + x.v, est: x.estimados } : null; };
+  const filas = L.map(y => {
+    const g = tot(y).gas, a = aRef(y), y0 = ymAdd(y, -12), g0 = tot(y0).gas, a0 = g0 > 0 && !mes(y0).excluir ? aRef(y0) : null;
+    return { ym: y, gas: g, real: a ? g * a.k : null, est: a ? a.est : 0, usd: g / mepDe(y), abierto: !cerrado(y), inter: a && a0 ? (g * a.k) / (g0 * a0.k) - 1 : null };
+  });
+  return { ref, filas, sinIpc: !Object.keys(ipc).length, hayInter: filas.some(f => f.inter != null) };
+}
+function gastoRealCard(yr) {
+  const D = gastoRealDatos(yr); if (!D) return '';
+  const r = D.filas.filter(f => !f.abierto && f.real != null), prom = r.length ? r.reduce((a, f) => a + f.real, 0) / r.length : null;
+  return plegarCard(`<div class="card"><h2>Gasto real<small>en pesos de ${esc(ymNom(D.ref).toLowerCase())} y en US$</small></h2>
+    ${D.sinIpc ? '<p class="small mut" style="margin-top:0">Falta el IPC en Ajustes: sin él no se puede pasar a pesos de hoy.</p>' : ''}
+    <div class="scroll"><table class="tbl"><thead><tr><th>Mes</th><th class="r">Gasto</th><th class="r">En pesos de ${esc(ymCorto(D.ref))}</th><th class="r">En US$ MEP</th>${D.hayInter ? '<th class="r">Contra un año antes</th>' : ''}</tr></thead><tbody>
+    ${D.filas.map(f => `<tr><td>${esc(ymNom(f.ym))}${f.abierto ? '*' : ''}</td><td class="r num">${corto(f.gas)}</td><td class="r num">${f.real == null ? '—' : corto(f.real) + (f.est ? '<span class="mut">†</span>' : '')}</td><td class="r num">${usd(f.usd)}</td>${D.hayInter ? `<td class="r num">${f.inter == null ? '—' : `<span class="${f.inter > 0 ? 'c-neg' : 'c-pos'}">${pct1(f.inter)}</span>`}</td>` : ''}</tr>`).join('')}
+    </tbody></table></div>
+    <p class="small mut">${prom != null ? `Promedio de los meses cerrados en pesos de ${esc(ymNom(D.ref).toLowerCase())}: ${corto(prom)}. ` : ''}* mes abierto.${D.filas.some(f => f.est) ? ' † con el IPC de algún mes estimado (el último publicado).' : ''} El dólar de cada mes es el MEP de su cierre.${D.hayInter ? '' : ' La comparación con el mismo mes del año anterior aparece cuando haya doce meses de datos.'}</p></div>`, 'gasto-real', false);
+}
 function cargosAnioCard(yr) {
   const hy = hoy().slice(0, 7), ym = yr === hy.slice(0, 4) ? hy : yr + '-12', C = cargosDe(S.d, ym, hoy());
   if (!C.lista.length) return '';
@@ -4870,6 +5020,7 @@ const ON = {
   'f': el => { S.filtro[el.dataset.k] = el.value; clearTimeout(ON.t); ON.t = setTimeout(() => { const pos = el.selectionStart; vMovs(); const n = $(`[data-on="f"][data-k="${el.dataset.k}"]`); if (n && el.dataset.k === 'q') { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} } }, el.tagName === 'INPUT' ? 250 : 0); },
   'f-monto': () => { const prev = S.f.cuotas; leerForm(); if (prev > 1) formRender(); },
   'f-cuotas': () => { leerForm(); formRender(); },
+  'f-tasa': el => { const v = parseMonto(el.value); S.tasaCuotas = v > 0 && v < 50 ? v / 100 : 0; leerForm(); formRender(); },
   'fd-cat': () => { leerPres(); const i = S.edPres; i.fondos.forEach(f => { if (f.subcategoria && !(catG(f.categoria)?.subs || []).includes(f.subcategoria)) f.subcategoria = ''; }); vAjustes(); },
   'lote-meta': el => encolar('saveConfig', ['metas', Object.assign({}, metasCfg(), { lista: metasCfg().lista || metasLista(), lote: Object.assign({}, metasCfg().lote, { meta: el.value }) })], { msg: 'Guardado' }),
   'fi-activo': () => { leerFi(); fiRender(); setTimeout(() => $('#fi-q')?.focus(), 50); },
@@ -4910,7 +5061,7 @@ const ON = {
   'imp-cat': el => { const x = S.imp.grupos[el.dataset.g].items[el.dataset.i]; x.categoria = el.value; x.subcategoria = subsDe(x.tipo, x.categoria)[0] || ''; vImportar(); },
   'imp-sub': el => { S.imp.grupos[el.dataset.g].items[el.dataset.i].subcategoria = el.value; impPersistir(); }
 };
-document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'ocultar-siempre', 'vc-frec', 'nota-mes', 'fi-activo', 'fi-clase', 'fi-split', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'imp-usd', 'pc-cat', 'f-cuotas', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-on]'); if (el && ['check', 'ocultar-siempre', 'vc-frec', 'nota-mes', 'fi-activo', 'fi-clase', 'fi-split', 'lote-meta', 'esc', 'rg-tipo', 'an-panel', 'push-av', 'imp-file', 'imp-ok', 'imp-fut', 'imp-cat', 'imp-sub', 'imp-gtj', 'imp-gq', 'imp-gusd', 'imp-usd', 'pc-cat', 'f-cuotas', 'f-tasa', 'f'].includes(el.dataset.on) && !(el.dataset.on === 'f' && el.tagName === 'INPUT')) ON[el.dataset.on](el); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-on]'); if (el && (el.dataset.on === 'f' && el.tagName === 'INPUT' || el.dataset.on === 'f-monto')) ON[el.dataset.on](el); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && (S.f || S.fi)) { cerrarSheet(); return; }
@@ -4963,11 +5114,29 @@ async function revisarCambios() {
   try { const n = await api('cambio'); if (n && n !== S.d.cambio) { S.cargando = true; try { await cargar(true); } finally { S.cargando = false; } } } catch (e) {}
 }
 if (!window.FF_PRUEBAS) setInterval(revisarCambios, 20000);
+/**
+ * Un PDF o una imagen compartidos con la app desde el banco o el mail (share_target del manifiesto): el service worker los dejó en un
+ * caché propio, en el celular. Se cargan en la importación, como si se hubieran elegido a mano, y se borran de ahí.
+ */
+async function recibirCompartidos(cs) {
+  cs = cs || (typeof caches !== 'undefined' ? caches : null); if (!cs) return 0;
+  const c = await cs.open('ff-compartidos'), fs = [];
+  for (const k of await c.keys()) {
+    const r = await c.match(k);
+    if (r) { const b = await r.blob(), nom = decodeURIComponent(r.headers.get('X-Nombre') || 'compartido'); fs.push(new File([b], nom, { type: b.type || r.headers.get('Content-Type') || '' })); }
+    await c.delete(k);
+  }
+  if (!fs.length) return 0;
+  S.view = 'importar'; if (S.d) render();
+  ON['imp-file']({ files: fs });
+  return fs.length;
+}
+const compartido = /[?&]compartido=1/.test(location.search);
 const cache = store.get('data', null);
 if (window.FF_MOCK) { S.conf = S.conf || { url: 'mock', token: 'mock', persona: 'Demo' }; }
-if (irHash(location.hash)) try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* file:// no deja cambiar la dirección */ }
+if (irHash(location.hash) || compartido) try { history.replaceState(null, '', location.pathname + location.search.replace(/[?&]compartido=1/, '')); } catch (e) { /* file:// no deja cambiar la dirección */ }
 if (!S.conf) vSetup();
-else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
+else { if (cache) { S.d = cache; reindex(); render(); } const pc = cargar(true); if (compartido) (S.d ? Promise.resolve() : pc).then(() => recibirCompartidos()).catch(() => toast('No se pudo abrir el archivo compartido')); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, ratioCambio, COBRAR, porCobrarDe, cargosDe, percepComoGasto, efectoPasar, pasarPercepciones, usdProvisorios, revaluo, aplicarRevaluo, pcEstado, impComprasUsd, guardarReintegro, cobrarReintegro, cobrarCard, cargosCard, cargosAnioCard, gananciasDatos, gananciasTexto, gananciasCsv, gananciasCard, deducibles, catsCard, leerCats, pcRender, controlResumen, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, ratioCambio, COBRAR, porCobrarDe, cargosDe, percepComoGasto, efectoPasar, pasarPercepciones, usdProvisorios, revaluo, aplicarRevaluo, pcEstado, impComprasUsd, guardarReintegro, cobrarReintegro, cobrarCard, cargosCard, cargosAnioCard, gananciasDatos, gananciasTexto, gananciasCsv, gananciasCard, deducibles, catsCard, leerCats, pcRender, controlResumen, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, canjeMes, ordenCedear, ordenDe, motorSalida, usdEnCuentas, recibirCompartidos, cuotasContado, tasaCuotas, gastoRealDatos, gastoRealCard, serieVencida, ruedasEntre, TIPOS_REGLA, AVISOS_PUSH });
 }

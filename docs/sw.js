@@ -1,11 +1,23 @@
 // Guarda la app para que abra rápido y sin conexión. Los datos NO pasan por acá.
-const CACHE = 'finanzas-v1.44.0';
+const CACHE = 'finanzas-v1.45.0';
 const ARCHIVOS = ['./', 'index.html', 'styles.css', 'nucleo.js', 'motor.js', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'fonts/inter-latin.woff2'];
 // Al instalar baja todo del servidor ('reload'), nunca del caché del navegador, para no quedar con un archivo viejo.
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
-self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
+// Compartir con la app (share_target del manifiesto): el PDF o la imagen que se comparte desde el banco o el mail llega acá, dentro del
+// celular, y queda en un caché propio hasta que la app lo toma para la importación. No pasa por ningún servidor.
+const COMPARTIDOS = 'ff-compartidos';
+async function recibirCompartido(req) {
+  try {
+    const fd = await req.formData(), fs = fd.getAll('archivos').filter(f => f && typeof f === 'object' && f.size > 0), c = await caches.open(COMPARTIDOS);
+    for (const k of await c.keys()) await c.delete(k);
+    await Promise.all(fs.slice(0, 10).map((f, i) => c.put('compartido/' + i, new Response(f, { headers: { 'Content-Type': f.type || 'application/octet-stream', 'X-Nombre': encodeURIComponent(f.name || 'compartido') } }))));
+  } catch (x) { /* sin archivos: la app abre la importación vacía */ }
+  return Response.redirect(new URL('./?compartido=1#importar', self.registration.scope).href, 303);
+}
+self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== COMPARTIDOS).map(k => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
+  if (e.request.method === 'POST' && u.origin === location.origin && u.pathname.endsWith('/compartir')) { e.respondWith(recibirCompartido(e.request)); return; }
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   // Balances de la SEC (docs/fund): cambian sin nueva versión de la app, así que van primero a la red.
   if (u.pathname.includes('/fund/')) {

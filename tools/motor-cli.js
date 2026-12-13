@@ -27,6 +27,13 @@ if (!TK || TK.startsWith('--')) { console.log('Uso: node tools/motor-cli.js TICK
 const UA = { 'User-Agent': 'Mozilla/5.0 (compatible; finanzas-familia-motor)', Accept: 'application/json' };
 const hoy = new Date().toISOString().slice(0, 10), desde = new Date(Date.now() - 4 * 365.25 * 864e5).toISOString().slice(0, 10);
 const red = x => { const n = Number(x); return n ? Number(n.toPrecision(6)) : 0; };
+/** En qué difiere de lo que ve la familia (el veredicto guardado lo calcula el servidor a las 19 h); va al final de la salida y en --json. */
+const DIFIERE = ['En qué difiere del veredicto del servidor (el que ve la familia):',
+  'sin cartera ni Config.motor: no hay tamaño ni compuertas de concentración, fondo de emergencia o riesgo abierto;',
+  'sin memoria: arranca recorriendo las últimas 30 ruedas, y el servidor sigue con el estado guardado (un cambio pide confirmación);',
+  'la fecha es la de hoy en UTC (después de las 21 h de Argentina ya es mañana);',
+  'el cedear no usa su serie de BYMA ni el ratio: no hay brecha ni niveles en pesos, ni orden con límite;',
+  'la fecha de resultados sale de Nasdaq en vivo, no de docs/fund/resultados.json.'];
 
 async function json(url, headers) { const r = await fetch(url, { headers: headers || UA }); if (!r.ok) throw new Error(url.split('/')[2] + ': ' + r.status); return r.json(); }
 async function yahoo(sym, rango) {
@@ -94,7 +101,7 @@ const intento = async (nombre, fn) => { try { return await fn(); } catch (e) { c
   }
   const o0 = MOTOR.evaluar({ hoy, activo, horizonte: null, serie, ref, fund, resultados, cartera: null, posicion: null, precioLocal: null, mep: 0, previo: null, config: null });
   if (arg('salida')) fs.writeFileSync(arg('salida'), JSON.stringify(o0, null, 1));
-  if (process.argv.includes('--json')) { console.log(JSON.stringify(o0, null, 1)); return; }
+  if (process.argv.includes('--json')) { console.log(JSON.stringify(Object.assign({ difiereDelServidor: DIFIERE.slice(1) }, o0), null, 1)); return; }
   const p = x => x == null ? '—' : (x > 0 ? '+' : '') + Math.round(x);
   const h = MOTOR.HORIZONTES.indexOf(HZ) >= 0 ? HZ : o0.horizonte, x = o0.horizontes[h], o = Object.assign({}, o0, x);
   o.bloques = {}; for (const k in o0.bloques || {}) o.bloques[k] = Object.assign({}, o0.bloques[k], (x.bloques || {})[k] || {});
@@ -110,5 +117,5 @@ const intento = async (nombre, fn) => { try { return await fn(); } catch (e) { c
   if (o.tesis) { console.log('\nA favor: ' + (o.tesis.aFavor.join('; ') || '—')); console.log('En contra: ' + (o.tesis.enContra.join('; ') || '—')); }
   if ((o.riesgos || []).length) { console.log('\nQué lo cambiaría:'); o.riesgos.forEach(r => console.log('  - ' + r.si)); }
   if ((o.faltan || []).length) console.log('\nFalta: ' + o.faltan.join('; '));
-  console.log('\nSin cartera: el tamaño y las compuertas de concentración, fondo y riesgo abierto los calcula el servidor con los datos de la familia.');
+  console.log('\n' + DIFIERE.map(x => '· ' + x).join('\n'));
 })().catch(e => { console.error(e.message || e); process.exit(1); });

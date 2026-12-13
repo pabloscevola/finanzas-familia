@@ -644,13 +644,14 @@ function evaluarHz(ctx) {
     if (res && res.estado === 'falla') faltan.push('la fecha de resultados (Nasdaq no respondió)');
     gate('evento', false, !(ruedasRes != null && ruedasRes <= PARAM.eventoRuedas), fRes ? 'resultados el ' + ddmm(fRes) + (ruedasRes != null ? ' (en ' + ruedasRes + ' ruedas)' : '') : 'sin fecha de resultados cercana', { fecha: fRes });
   }
-  // Brecha del cedear: dólar implícito contra el CCL del mismo día.
+  // Brecha del cedear: dólar implícito contra el CCL del mismo día. La especie en dólares (D) se compara con la paridad directa
+  // (precio × ratio / acción = 1): contra el CCL daba −99,9% y la dejaba sin veredicto.
   let brecha = null, cclImpl = null;
   if (a.clase === 'cedear' && Number(a.ratio) > 0 && D.serie && D.serie.length && D.sub && D.sub.serie) {
     const S2 = {}; for (const z of D.sub.serie) S2[z[0]] = z[1];
-    for (let i = D.serie.length - 1; i >= Math.max(0, D.serie.length - 10); i--) { const f = D.serie[i][0]; if (S2[f]) { cclImpl = D.serie[i][4] * Number(a.ratio) / S2[f]; const cc = ctx.ref && ctx.ref.ccl ? cierreEn(ctx.ref.ccl.map(z => z[0]), ctx.ref.ccl.map(z => z[1]), f) : null; if (cc) brecha = cclImpl / cc - 1; break; } }
+    for (let i = D.serie.length - 1; i >= Math.max(0, D.serie.length - 10); i--) { const f = D.serie[i][0]; if (S2[f]) { cclImpl = D.serie[i][4] * Number(a.ratio) / S2[f]; const cc = a.moneda === 'USD' ? 1 : ctx.ref && ctx.ref.ccl ? cierreEn(ctx.ref.ccl.map(z => z[0]), ctx.ref.ccl.map(z => z[1]), f) : null; if (cc) brecha = cclImpl / cc - 1; break; } }
     if (brecha != null && Math.abs(brecha) > PARAM.brechaDudosa) faltan.push('un ratio o precio confiable del cedear (brecha de ' + pctT(brecha) + ')');
-    gate('brecha', false, !(brecha != null && brecha > PARAM.brechaMax), brecha == null ? 'sin brecha calculada' : 'dólar implícito ' + pctT(brecha, 1) + ' contra el CCL', { brecha: r2(brecha) });
+    gate('brecha', false, !(brecha != null && brecha > PARAM.brechaMax), brecha == null ? 'sin brecha calculada' : a.moneda === 'USD' ? 'precio ' + pctT(brecha, 1) + ' contra la paridad' : 'dólar implícito ' + pctT(brecha, 1) + ' contra el CCL', { brecha: r2(brecha) });
   } else if (a.clase === 'cedear' && !(Number(a.ratio) > 0)) faltan.push('el ratio del cedear');
 
   /* Tamaño. */
