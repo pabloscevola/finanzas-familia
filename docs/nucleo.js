@@ -392,19 +392,22 @@ function flujosBono(c, desde) {
   return out;
 }
 /**
- * Métricas de un bono con un precio cada 100 nominales (limpio, como cotiza en BYMA), liquidando el día hábil siguiente:
- * saldo, intereses corridos, valor técnico, paridad, TIR anual efectiva, duration de Macaulay y modificada, y próximo pago.
+ * Métricas de un bono con un precio cada 100 nominales, liquidando el día hábil siguiente: saldo, intereses corridos, valor técnico,
+ * paridad, TIR anual efectiva, duration de Macaulay y modificada, y próximo pago.
+ * El precio es como cotiza en BYMA: con los intereses corridos adentro (el día del pago, el precio cae por lo que se pagó). Sumárselos
+ * de nuevo bajaba la TIR entre 0,3 y 0,9 puntos. Con limpio = true el precio no los trae (uno cargado a mano sin corridos) y se suman.
+ * La paridad es el precio con corridos sobre el valor técnico (saldo más corridos).
  */
-function metricasBono(c, precio, fechaPrecio) {
+function metricasBono(c, precio, fechaPrecio, limpio) {
   const liq = sigHabil(fechaPrecio), fl = flujosBono(c, liq);
   if (!fl.length || !(precio > 0)) return null;
-  const p = fl[0], ic = p.resid * tasaEn(c, p.ini) / 100 * Math.max(0, dias30(p.ini, liq)) / 360, vt = p.resid + ic, sucio = precio + ic;
+  const p = fl[0], ic = p.resid * tasaEn(c, p.ini) / 100 * Math.max(0, dias30(p.ini, liq)) / 360, vt = p.resid + ic, sucio = limpio ? precio + ic : precio;
   const cf = [[liq, -sucio]].concat(fl.map(x => [x.f, x.renta + x.amort + x.final]));
   const y = tir(cf);
   let pv = 0, tw = 0;
   if (y != null) for (const x of fl) { const t = diasEntre(liq, x.f) / 365, v = (x.renta + x.amort + x.final) / Math.pow(1 + y, t); pv += v; tw += t * v; }
   const dur = pv > 0 ? tw / pv : null;
-  return { liq, resid: p.resid, ic, vt, sucio, paridad: precio / vt, tir: y, dur, durMod: dur != null ? dur / (1 + y) : null, prox: fl[0], flujos: fl };
+  return { liq, resid: p.resid, ic, vt, sucio, limpio: sucio - ic, paridad: sucio / vt, tir: y, dur, durMod: dur != null ? dur / (1 + y) : null, prox: fl[0], flujos: fl };
 }
 
 /* ───────── Reglas que usan el historial ───────── */
@@ -474,11 +477,15 @@ function condBonoDe(d, id) {
   if (!c || !c.venc) return null;
   return Object.assign({ moneda: 'USD', freq: 2, final: 0, fuente: 'manual' }, c);
 }
-/** Precio del bono cada 100 nominales en la moneda de sus flujos (un ticker en pesos se pasa a dólares al MEP de ese día). */
+/**
+ * Precio del bono cada 100 nominales en la moneda de sus flujos (un ticker en pesos se pasa a dólares al MEP de ese día).
+ * limpio: el precio no trae los intereses corridos. Solo puede pasar con un precio cargado a mano, si las condiciones del bono lo dicen
+ * (precioLimpio); el de BYMA siempre los trae.
+ */
 function precioBonoDe(d, id, c, fecha) {
   const a = activoEn(d, id), p = precioEnDe(d, id, fecha); if (!p) return null;
   const enUSD = !!a && a.moneda === 'USD', v = c.moneda === 'USD' && !enUSD ? p[1] / mepEnDe(d, p[0]) : c.moneda === 'ARS' && enUSD ? p[1] * mepEnDe(d, p[0]) : p[1];
-  return { precio: v, fecha: p[0], convertido: (c.moneda === 'USD') !== enUSD };
+  return { precio: v, fecha: p[0], convertido: (c.moneda === 'USD') !== enUSD, fuente: p[2] || '', limpio: !!(c.precioLimpio && p[2] !== 'byma') };
 }
 /** Próximo pago de cada bono de la cartera dentro de n días desde f: [{id, f, monto, moneda, renta, amort, final, vn}]. */
 function pagosProximosDe(d, f, n) {
@@ -563,7 +570,7 @@ function evalReglaDe(d, r, hoyF, serieDe) {
     return out(t === 'precio_bajo' ? p[1] <= v : p[1] >= v, `${mon} ${fmtP(p[1])}`, p[0]);
   }
   if (t === 'tir_sobre' || t === 'tir_bajo') {
-    const c = condBonoDe(d, r.activo), P = c && precioBonoDe(d, r.activo, c, hoyF), m = P && metricasBono(c, P.precio, P.fecha);
+    const c = condBonoDe(d, r.activo), P = c && precioBonoDe(d, r.activo, c, hoyF), m = P && metricasBono(c, P.precio, P.fecha, P.limpio);
     if (!m || m.tir == null) return out(null, c ? 'Sin precio para calcular la TIR' : 'Faltan las condiciones del bono');
     return out(t === 'tir_sobre' ? m.tir * 100 >= v : m.tir * 100 <= v, 'TIR ' + pct1(m.tir).replace('+', ''), P.fecha);
   }

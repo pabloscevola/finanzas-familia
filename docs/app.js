@@ -7,7 +7,7 @@ const { restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, fmtP, pct1, nu
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, precioEnDe, ymSaldoDe, tenenciasDe, cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   UMBRALES_DEF, REGLAS_OHLC, usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, carteraLiteDe, splitTxt, ADR_AR, accionesParecidas } = NUCLEO;
-const VERSION = '1.39.0';
+const VERSION = '1.40.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1942,6 +1942,7 @@ function vInversiones() {
     <div><span>Resultado del mes</span><b class="${K.hayR ? (K.res >= 0 ? 'c-pos' : 'c-neg') : ''}">${K.hayR ? usd(K.res) + (K.base > 0 ? ' · ' + pct1(K.res / K.base) : '') : '—'}</b></div>
     <div><span>Precios</span><b>${masViejo ? 'al ' + ddmm(masViejo) : '—'}</b></div></div></div>`;
   if (VR) h += VR.replace('class="card verres"', 'class="card verres" style="margin-top:16px"');
+  h += cartelFondo('margin-top:16px');
   if (!hay) h += `<div class="alert info" style="margin-top:16px"><div><b>Para empezar:</b> cargá las tenencias al ${fechaNum(finMes(d))}. En las cuentas por operaciones, un "Saldo inicial" por cada activo y otro por el efectivo en pesos (ARS) y en dólares (USD). En las cuentas por saldos, la cantidad de cada activo al cierre del mes.</div></div>`;
   if (sinPrecio.length) h += `<div class="alert" style="margin-top:16px"><div><b>Sin precio:</b> ${esc(sinPrecio.join(', '))}. No suman en la valuación: cargá el precio en Precios o revisá la fuente del activo.</div></div>`;
   if (viejos.length) h += `<div class="alert" style="margin-top:16px"><div><b>Precios de hace más de 4 días:</b> ${esc(viejos.join(', '))}. Probá "Actualizar ahora" o revisá la fuente.</div></div>`;
@@ -2114,6 +2115,7 @@ function inversionesPC(ym, K, X) {
     <div title="${esc(expl)}"><span>Resultado del mes</span><b class="num ${K.hayR ? clSigno(K.res) : ''}">${K.hayR ? usd(K.res) : '—'}</b><span>${K.hayR ? (K.base > 0 ? pct1(K.res / K.base) + ' · ' : '') + 'aportes netos ' + usd(K.ap) : 'desde el segundo cierre'}</span></div>
     <div><span>Rendimiento ${Y && anio > ini ? 'en ' + ym.slice(0, 4) : 'desde el inicio'}</span><b class="num ${Y ? clSigno(Y.twr) : ''}">${Y ? pct1(Y.twr) : '—'}</b><span>${Y ? usd(Y.gan) + ' · TIR ' + pct1(Y.tir) + ' · en US$' : 'hace falta un mes completo'}</span></div>
     <div><span>Fondo de emergencia</span><b class="num">${E && E.esen > 0 ? numS(E.actual / E.esen, 1) + ' meses' : E && E.avance != null ? pct(E.avance) : '—'}</b><span>${E && E.objetivo > 0 ? pct(E.avance) + ' de la meta · ' + fm(E.actual, E.mon) + ' de ' + fm(E.objetivo, E.mon) : 'sin meta'}</span></div></div>`;
+  h += cartelFondo();
   // Alertas y avisos de datos, en una línea que se despliega
   const A = (R ? R.A.slice() : []);
   if (!hay) A.unshift({ nivel: 'i', txt: `<b>Para empezar:</b> cargá las tenencias al ${fechaNum(finMes(d))}. En las cuentas por operaciones, un "Saldo inicial" por cada activo y otro por el efectivo en pesos (ARS) y en dólares (USD). En las cuentas por saldos, la cantidad de cada activo al cierre del mes.` });
@@ -2520,7 +2522,7 @@ function vAnalisis() {
   if (A.tab === 'diario') { el.innerHTML = tabs + diarioHtml(); return; }
   const L = listaAnalisis(), f = hoy(), hit = new Set(reglasInv().map(evalRegla).filter(x => x.cumple).map(x => x.r.activo));
   if (esPC()) { analisisPC(el, A, tabs, L); return; }
-  el.innerHTML = tabs + `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
+  el.innerHTML = tabs + cartelFondo() + `<div class="grid2"><div><div class="card"><h2>Análisis<small>${L.length} activo${L.length === 1 ? '' : 's'}</small></h2>
     <p class="small mut" style="margin-top:0">Los activos de la cartera y los que sumes para mirar. Tocá uno para ver el gráfico y los indicadores.</p>
     ${L.map(x => { const v = varPrecio(x.id), p = v ? [v.f, v.c] : null; return `<div class="brow" data-act="an-ver" data-id="${esc(x.id)}"><span class="n"><b>${esc(x.id)}</b> ${verDe(x.id) ? verChip(verDe(x.id)) + ' ' : ''}<span class="small mut">${esc(x.a.nombre && x.a.nombre !== x.id ? x.a.nombre : NOM_CLASE[x.a.clase] || '')}</span></span>
       <span class="v num">${p ? precioTxt(p[1], v.mon) : '—'}${cedearAbajo(x, v)}</span></div>
@@ -2582,7 +2584,7 @@ function analisisPC(el, A, tabs, L) {
       <td class="r num ${clSigno(v?.d)}">${v ? pct1(v.d) : '—'}</td><td class="r num ${clSigno(v?.m)}">${v ? pct1(v.m) : '—'}</td><td class="r">${al}</td></tr>`;
   }).join('');
   const cnt = k => L.filter(ok[k]).length;
-  el.innerHTML = tabs.replace('<div class="chips"', '<div class="chips an-tabs"') + `<div class="an-pc"><div class="an-l"><div class="card tabla">
+  el.innerHTML = tabs.replace('<div class="chips"', '<div class="chips an-tabs"') + cartelFondo() + `<div class="an-pc"><div class="an-l"><div class="card tabla">
     <div class="an-hd"><div class="chips">${FIL_AN.map(([k, n]) => `<button class="chip ${fil === k ? 'on' : ''}" data-act="an-op" data-k="fil" data-v="${k}">${n} <span class="mut">${cnt(k)}</span></button>`).join('')}</div></div>
     ${vis.length ? `<table class="tbl movt ant"><thead><tr><th>Activo</th><th title="Veredicto del motor (19 h, con los cierres)">Veredicto</th><th class="r" title="Los cedears, la acción en EE. UU. en US$ (abajo, el cedear en pesos)">Precio</th><th class="r">Día</th><th class="r" title="Contra el precio de hace 30 días">30 días</th><th class="r" title="Alertas activas; en color, las que se cumplen">Alertas</th></tr></thead><tbody>${filas}</tbody></table>`
       : `<div class="empty">${L.length ? 'Ningún activo con este filtro.' : 'Todavía no hay activos en la cartera ni en seguimiento.'}</div>`}
@@ -2878,7 +2880,7 @@ function datosFicha(id) {
   }
   const cb = condBono(id);
   if (cb) {
-    const P = precioBono(id, cb), m = P && metricasBono(cb, P.precio, P.fecha);
+    const P = precioBono(id, cb), m = P && metricasBono(cb, P.precio, P.fecha, P.limpio);
     if (m) out.bono = { moneda: cb.moneda, vencimiento: cb.venc, tirPct: pctN(m.tir), durationModificada: r5(m.durMod), paridadPct: pctN(m.paridad), valorTecnico: r5(m.vt), proximoPago: { fecha: m.prox.f, renta: r5(m.prox.renta), amortizacion: r5(m.prox.amort) } };
   }
   try {
@@ -2947,7 +2949,7 @@ function bonoCard(id, a) {
   const c = condBono(id), fila = (n, v) => `<tr><td>${n}</td><td class="r num">${v}</td></tr>`;
   if (!c) return `<div class="card" style="margin-top:16px"><h2>Condiciones del bono</h2><p class="small mut" style="margin-top:0">Para calcular TIR, duration y paridad hacen falta las condiciones de emisión (vencimiento, tasa y amortización), que figuran en el prospecto. Los soberanos en dólares (AL y GD) ya están cargados.</p>
     <button class="btn sec full" data-act="bono-ed" data-id="${esc(id)}">Cargar condiciones</button></div>`;
-  const P = precioBono(id, c), m = P ? metricasBono(c, P.precio, P.fecha) : null, mon = c.moneda === 'USD' ? 'US$' : '$';
+  const P = precioBono(id, c), m = P ? metricasBono(c, P.precio, P.fecha, P.limpio) : null, mon = c.moneda === 'USD' ? 'US$' : '$';
   let h = `<div class="card" style="margin-top:16px"><h2>Bono<small>${esc(c.nombre || id)}</small></h2>`;
   if (!m) h += `<p class="small mut" style="margin-top:0">${P ? 'El bono ya no tiene pagos futuros.' : 'Falta el precio para calcular.'}</p>`;
   else h += `<table class="tbl inv">
@@ -2958,7 +2960,7 @@ function bonoCard(id, a) {
     ${fila('Valor técnico', fmtP(m.vt) + `<div class="small mut">saldo ${fmtP(m.resid)} + corridos ${fmtP(m.ic)}</div>`)}
     ${fila('Próximo pago', fechaNum(m.prox.f) + `<div class="small mut">renta ${fmtP(m.prox.renta)} + amortización ${fmtP(m.prox.amort + m.prox.final)}</div>`)}
     ${fila('Vencimiento', fechaNum(c.venc))}</table>
-    <p class="small mut" style="margin:8px 0 0">Liquidación ${fechaNum(m.liq)}, con el precio como limpio (sin intereses corridos). La duration modificada es cuánto cambia el precio, en %, por cada punto que se mueve la TIR.</p>
+    <p class="small mut" style="margin:8px 0 0">Liquidación ${fechaNum(m.liq)}. ${P.limpio ? `El precio está cargado sin los intereses corridos: se le suman ${fmtP(m.ic)} (con ellos, ${fmtP(m.sucio)}).` : `El precio incluye los intereses corridos (${fmtP(m.ic)}), como cotiza en BYMA; sin ellos, ${fmtP(m.limpio)}.`} La paridad es el precio con corridos sobre el valor técnico. La duration modificada es cuánto cambia el precio, en %, por cada punto que se mueve la TIR.</p>
     <details style="margin-top:8px"><summary class="small" style="cursor:pointer">Flujo de pagos (${m.flujos.length})</summary><table class="tbl inv" style="margin-top:6px"><tr><th>Fecha</th><th class="r">Renta</th><th class="r">Amort.</th><th class="r">Total</th></tr>
     ${m.flujos.map(x => `<tr><td>${esc(fechaNum(x.f))}</td><td class="r num">${fmtP(x.renta)}</td><td class="r num">${fmtP(x.amort + x.final)}</td><td class="r num">${fmtP(x.renta + x.amort + x.final)}</td></tr>`).join('')}</table>
     <p class="small mut">Cada 100 nominales originales, en ${c.moneda === 'USD' ? 'dólares' : 'pesos'}. Se paga el día hábil siguiente si la fecha cae en feriado o fin de semana.</p></details>`;
@@ -2968,7 +2970,7 @@ function bonoCard(id, a) {
 function abrirBono(id) {
   const c = cfg().bonos?.[id] || {}, am = c.amort || [];
   S.fi = { k: 'bono', id, nombre: c.nombre || id, venc: c.venc || '', freq: String(c.freq || 2), tasa: c.tasas?.[0]?.[1] ?? '', moneda: c.moneda || (activoDe(id)?.moneda === 'ARS' ? 'ARS' : 'USD'),
-    tipoAm: am.length > 1 ? 'cuotas' : 'final', nAm: am.length > 1 ? am.length : '', desdeAm: am.length > 1 ? am[0][0] : '', final: c.final || '' };
+    tipoAm: am.length > 1 ? 'cuotas' : 'final', nAm: am.length > 1 ? am.length : '', desdeAm: am.length > 1 ? am[0][0] : '', final: c.final || '', precioLimpio: !!c.precioLimpio };
   fiRender(); abrirSheet();
 }
 function bonoFormHtml(f) {
@@ -2984,6 +2986,7 @@ function bonoFormHtml(f) {
     <div><label class="f" for="bo-da">Primera cuota</label><input id="bo-da" type="date" value="${esc(f.desdeAm)}"></div></div>
     <label class="f" for="bo-fi">Pago extra al vencimiento cada 100 VN (opcional)</label><input id="bo-fi" type="text" inputmode="decimal" value="${esc(f.final)}" placeholder="Letras capitalizables: lo que pagan de más sobre 100">
     <div class="small mut" style="margin-top:4px">Las cuotas van con la misma frecuencia que la renta. Si una fecha no coincide con las de pago, revisá el vencimiento.</div>
+    <div class="chk" style="margin-top:14px"><input type="checkbox" id="bo-pc" ${f.precioLimpio ? '' : 'checked'}><label for="bo-pc">El precio incluye los intereses corridos<span class="hint">Solo cuenta para un precio cargado a mano: el de BYMA siempre los trae. Destildalo si cargás el precio sin corridos.</span></label></div>
     <div class="row" style="margin-top:18px"><button class="btn" data-act="bono-guardar">Guardar</button>${cfg().bonos?.[f.id] ? '<button class="btn sec" data-act="bono-borrar">Borrar</button>' : ''}</div>`;
 }
 function guardarBono(borrar) {
@@ -3003,6 +3006,7 @@ function guardarBono(borrar) {
     if (c.amort[n - 1][0] !== venc) { toast('La última cuota (' + fechaNum(c.amort[n - 1][0]) + ') no coincide con el vencimiento'); return; }
     if (!fechasPago(c).includes(d)) { toast('La primera cuota no cae en una fecha de pago'); return; }
   }
+  if ($('#bo-pc') ? !$('#bo-pc').checked : f.precioLimpio) c.precioLimpio = true;
   B[f.id] = c;
   encolar('saveConfig', ['bonos', B], { msg: 'Condiciones guardadas' }); cerrarSheet();
 }
@@ -3057,6 +3061,17 @@ const NOM_CUMPLIDA = { si: 'se cumplió', parcial: 'se cumplió en parte', no: '
  * Resultado de una posición del diario. En la moneda de la posición y en US$ (lo en pesos, al MEP de cada fecha).
  * Abierta: contra el último precio. R: resultado sobre el riesgo anotado (entrada − stop). Referencia: SPY en US$ en las mismas fechas.
  */
+/**
+ * Una posición anotada con el plan del motor, en la serie del motor (US$): el precio, el stop y el objetivo 1. Con el veredicto guardado
+ * de esa posición, su cierre y su stop vigente (que sube después del objetivo 1); si no, el precio de la app pasado a US$ (el cedear
+ * por su ratio y el CCL) contra el stop del plan.
+ */
+function posMotorUSD(e, a, N) {
+  const o = INV().veredictos?.[e.activo], ult = diarioL().filter(z => z.activo === e.activo && !z.fSalida).sort((x, y) => String(y.fEntrada).localeCompare(String(x.fEntrada)))[0];
+  if (o && !verViejo(o) && o.precio > 0 && o.gestion?.stop > 0 && o.gestion.de === 'motor' && ult?.id === e.id) return { p: o.precio, stop: o.gestion.stop, obj: o.gestion.tp1 || N.tp1 || null, f: o.fecha, vigente: true };
+  const p = a ? precioEn(e.activo, hoy()) : null, pu = p ? MOTOR.precioUSDDe(a, p[1], { ccl: Number(S.d.tc?.ccl) || 0, mep: mepEn(p[0]) }) : null;
+  return pu > 0 ? { p: pu, stop: N.stop, obj: N.tp1 || null, f: p[0], vigente: false } : null;
+}
 function evalDiario(e, ref) {
   const a = activoDe(e.activo), base = Number(a?.base) || 1, q = Number(e.cantidad) || 0, pE = Number(e.pEntrada) || 0, com = Number(e.comisiones) || 0;
   const r = { e, a, abierta: !e.fSalida, q, base, pS: null, fS: null };
@@ -3071,9 +3086,19 @@ function evalDiario(e, ref) {
   r.comUSD = aUSD(com, r.fS);
   r.resUSD = q * (aUSD(r.pS, r.fS) - aUSD(pE, e.fEntrada)) / base - r.comUSD; r.retUSD = r.capUSD > 0 ? r.resUSD / r.capUSD : null;
   const st = Number(e.stop) || 0, ob = Number(e.objetivo) || 0;
-  if (st > 0 && st < pE) { r.riesgo = q * (pE - st) / base; r.R = r.res / r.riesgo; }
-  if (r.abierta) { r.tocaStop = st > 0 && r.pS <= st; r.tocaObj = ob > 0 && r.pS >= ob; r.revisar = !!e.revisar && hoy() >= e.revisar; }
-  else r.pasoStop = st > 0 && st < pE && r.pS < st * 0.99;
+  // Con los niveles del motor (en US$), el riesgo, el stop y el objetivo se miden en dólares: en una posición en pesos, una suba del
+  // dólar con la acción quieta no es ganancia ni la aleja del stop. Con stop propio, todo sigue en la moneda en que se anotó.
+  const N = MOTOR.nivelesDe(e), enUSD = !!(N && N.stop > 0);
+  if (st > 0 && st < pE) {
+    r.riesgo = q * (pE - st) / base;
+    if (enUSD && r.capUSD > 0) { r.riesgoUSD = r.capUSD * (pE - st) / pE; r.R = r.resUSD / r.riesgoUSD; } else r.R = r.res / r.riesgo;
+  }
+  if (r.abierta) {
+    const U = enUSD ? posMotorUSD(e, a, N) : null;
+    if (U) { r.usd = U; r.tocaStop = U.p <= U.stop; r.tocaObj = U.obj > 0 && U.p >= U.obj; }
+    else { r.tocaStop = st > 0 && r.pS <= st; r.tocaObj = ob > 0 && r.pS >= ob; }
+    r.revisar = !!e.revisar && hoy() >= e.revisar;
+  } else r.pasoStop = st > 0 && st < pE && (enUSD ? aUSD(r.pS, r.fS) < aUSD(st, e.fEntrada) * 0.99 : r.pS < st * 0.99);
   r.dias = diasEntre(e.fEntrada, r.fS);
   if (ref) { const x0 = refEn(ref, e.fEntrada), x1 = refEn(ref, r.fS); if (x0 && x1 && r.retUSD != null) { r.spy = x1 / x0 - 1; r.resSPY = r.capUSD * r.spy; r.exceso = r.retUSD - r.spy; } }
   return r;
@@ -3129,9 +3154,9 @@ function avisosReglas() {
   const A = [];
   for (const x of reglasInv().map(evalRegla)) if (x.cumple) A.push({ nivel: 'i', txt: `Tu alerta de ${esc(x.r.activo)} se cumple: ${esc(txtRegla(x.r))}. Ahora: ${esc(x.desc)}${x.fecha ? ' (' + fechaNum(x.fecha) + ')' : ''}.` });
   for (const e of diarioL().filter(e => !e.fSalida)) {
-    const r = evalDiario(e), m = e.moneda === 'USD' ? 'US$' : '$';
-    if (r.tocaStop) A.push({ nivel: 'i', txt: `Diario: ${esc(e.activo)} está en ${m} ${fmtP(r.pS)}, en el stop que anotaste o debajo (${m} ${fmtP(Number(e.stop))}).` });
-    if (r.tocaObj) A.push({ nivel: 'i', txt: `Diario: ${esc(e.activo)} llegó al objetivo que anotaste (${m} ${fmtP(Number(e.objetivo))}; ahora ${m} ${fmtP(r.pS)}).` });
+    const r = evalDiario(e), m = e.moneda === 'USD' ? 'US$' : '$', U = r.usd;
+    if (r.tocaStop) A.push({ nivel: 'i', txt: U ? `Diario: ${esc(e.activo)} ${U.vigente ? 'cerró' : 'está'} en US$ ${fmtP(U.p)}, en el stop ${U.vigente ? 'vigente' : 'del plan'} del motor o debajo (US$ ${fmtP(U.stop)}).` : `Diario: ${esc(e.activo)} está en ${m} ${fmtP(r.pS)}, en el stop que anotaste o debajo (${m} ${fmtP(Number(e.stop))}).` });
+    if (r.tocaObj) A.push({ nivel: 'i', txt: U ? `Diario: ${esc(e.activo)} llegó al objetivo 1 del plan del motor (US$ ${fmtP(U.obj)}; ahora US$ ${fmtP(U.p)}).` : `Diario: ${esc(e.activo)} llegó al objetivo que anotaste (${m} ${fmtP(Number(e.objetivo))}; ahora ${m} ${fmtP(r.pS)}).` });
     if (r.revisar) A.push({ nivel: 'i', txt: `Diario: llegó la fecha que anotaste para revisar ${esc(e.activo)} (${fechaNum(e.revisar)}).` });
   }
   return A;
@@ -3142,9 +3167,12 @@ function diarioHtml() {
   const mon = r => r.e.moneda === 'USD' ? 'US$' : '$', hz = k => (HORIZONTES.find(h => h[0] === k) || ['', ''])[1].toLowerCase();
   let h = `<div class="grid2"><div><div class="card"><h2>Posiciones abiertas<small>${Ab.length}</small></h2>`;
   h += Ab.map(r => {
-    const e = r.e, fl = [r.tocaStop && 'en el stop o debajo', r.tocaObj && 'llegó al objetivo', r.revisar && 'toca revisarla'].filter(Boolean);
+    const e = r.e, fl = [r.tocaStop && 'en el stop o debajo', r.tocaObj && 'llegó al objetivo', r.revisar && 'toca revisarla'].filter(Boolean), U = r.usd;
+    // Con el plan del motor, el stop y el objetivo son los de la serie del motor, en US$ (el stop vigente si ya subió)
+    const niv = U ? ` · US$ ${fmtP(U.p)} en la serie del motor · stop US$ ${fmtP(U.stop)} (${pct1(U.stop / U.p - 1)})${U.obj ? ` · objetivo US$ ${fmtP(U.obj)} (${pct1(U.obj / U.p - 1)})` : ''}`
+      : (Number(e.stop) ? ' · stop ' + fmtP(Number(e.stop)) + (r.pS ? ' (' + pct1(e.stop / r.pS - 1) + ')' : '') : '') + (Number(e.objetivo) ? ' · objetivo ' + fmtP(Number(e.objetivo)) + (r.pS ? ' (' + pct1(e.objetivo / r.pS - 1) + ')' : '') : '');
     return `<div class="brow" data-act="di-ed" data-id="${esc(e.id)}"><span class="n"><b>${esc(e.activo)}</b> <span class="small mut">${cant(r.q)} a ${mon(r)} ${fmtP(Number(e.pEntrada))} · ${ddmm(e.fEntrada)}${e.fEntrada.slice(0, 4) !== hoy().slice(0, 4) ? '/' + e.fEntrada.slice(2, 4) : ''}</span></span><span class="v num ${clSigno(r.resUSD)}">${usdS(r.resUSD)}</span></div>
-      <p class="small mut" style="margin:-4px 0 6px">${r.pS != null ? `ahora ${mon(r)} ${fmtP(r.pS)} (${pct1(r.ret)})` : 'sin precio'}${Number(e.stop) ? ' · stop ' + fmtP(Number(e.stop)) + (r.pS ? ' (' + pct1(e.stop / r.pS - 1) + ')' : '') : ''}${Number(e.objetivo) ? ' · objetivo ' + fmtP(Number(e.objetivo)) + (r.pS ? ' (' + pct1(e.objetivo / r.pS - 1) + ')' : '') : ''}${e.horizonte ? ' · ' + esc(hz(e.horizonte)) : ''}${e.estrategia ? ' · ' + esc(e.estrategia) : ''}${e.revisar ? ' · revisar el ' + fechaNum(e.revisar) : ''}</p>
+      <p class="small mut" style="margin:-4px 0 6px">${r.pS != null ? `ahora ${mon(r)} ${fmtP(r.pS)} (${pct1(r.ret)})` : 'sin precio'}${niv}${e.horizonte ? ' · ' + esc(hz(e.horizonte)) : ''}${e.estrategia ? ' · ' + esc(e.estrategia) : ''}${e.revisar ? ' · revisar el ' + fechaNum(e.revisar) : ''}</p>
       ${fl.length ? `<p class="small" style="margin:0 0 6px;color:var(--acc);font-weight:600">${fl.join(' · ')}</p>` : ''}
       <button class="btn sec" style="margin:0 0 14px" data-act="di-cerrar" data-id="${esc(e.id)}">Cerrar posición</button>`;
   }).join('') || '<p class="small mut" style="margin-top:0">No hay posiciones abiertas en el diario.</p>';
@@ -3183,6 +3211,7 @@ function diarioHtml() {
     <b>Factor de beneficio:</b> todo lo ganado sobre todo lo perdido; más de 1 es ganancia neta.<br>
     <b>Esperanza:</b> resultado promedio por posición.<br>
     <b>R:</b> el resultado medido en unidades del riesgo que anotaste (entrada menos stop). −1 R es perder exactamente lo previsto; si es menor, la salida pasó el stop.<br>
+    Con el plan del motor, el riesgo, el stop y el objetivo se miden en dólares (la acción en EE. UU. o el precio al CCL): una suba del dólar con la acción quieta no cuenta como ganancia ni aleja el stop.<br>
     <b>Contra el S&amp;P 500:</b> tu resultado menos el que habría dado la misma plata en SPY (en EE. UU., en dólares) en las mismas fechas.</p></details></div></div></div>`;
   return h;
 }
@@ -3217,7 +3246,11 @@ function guardarRegla(borrar) {
   const ok = { precio: v > 0, pct: v > 0 && v < 100, rsi: v > 0 && v < 100, adx: v > 0 && v < 100, estoc: v > 0 && v < 100, cci: v >= -1000 && v <= 1000, wr: v >= -100 && v <= 0, nada: true, media: [20, 50, 200].includes(v), tir: v > -100 && v < 1000, cierre: v > 0 }[t[2]];
   if (!ok) { toast(t[2] === 'media' ? 'La media tiene que ser de 20, 50 o 200 ruedas' : 'Revisá el valor'); return; }
   if (t[2] === 'tir' && !condBono(id)) { toast(id + ' no tiene condiciones de bono: cargalas en Análisis'); return; }
-  L.push({ id: f.id || 'rg' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), activo: id, tipo: t[0], valor: t[2] === 'nada' ? '' : v, activa: f.estado !== 'no', nota: String(f.nota || '').trim().slice(0, 120), creada: f.creada || hoy() });
+  const x = { id: f.id || 'rg' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), activo: id, tipo: t[0], valor: t[2] === 'nada' ? '' : v, activa: f.estado !== 'no', nota: String(f.nota || '').trim().slice(0, 120), creada: f.creada || hoy() };
+  // Una alerta del motor sigue siendo del motor, y de su plazo, mientras no se le cambie la condición: así "Avisarme" la reemplaza cuando el nivel se mueve.
+  const r0 = (cfg().reglasInv || []).find(r => r.id === f.id);
+  if (r0 && r0.motor && r0.tipo === t[0]) { x.motor = true; if (r0.hz) x.hz = r0.hz; }
+  L.push(x);
   encolar('saveConfig', ['reglasInv', L], { msg: 'Alerta guardada' }); cerrarSheet();
 }
 /** Referencia de volatilidad para el diario: el ATR diario en % del precio (no depende de la moneda). */
@@ -3267,7 +3300,7 @@ function diarioFormHtml(f) {
     <div class="row"><div><label class="f" for="di-pe">Precio de entrada${cada}</label><input id="di-pe" type="text" inputmode="decimal" value="${esc(f.pEntrada)}"></div>
     <div><label class="f" for="di-q">Cantidad</label><input id="di-q" type="text" inputmode="decimal" value="${esc(f.cantidad)}"></div></div>
     <label class="f" for="di-c">Gastos de la compra (opcional)</label><input id="di-c" type="text" inputmode="decimal" value="${esc(f.comisiones)}" placeholder="Comisión, derechos e IVA">
-    <div class="row"><div><label class="f" for="di-h">Horizonte</label><select id="di-h"><option value="">Sin definir</option>${optsDe(HORIZONTES, f.horizonte)}</select></div>
+    <div class="row"><div><label class="f" for="di-h">Horizonte</label><select id="di-h" data-on="di-hz"><option value="">Sin definir</option>${optsDe(HORIZONTES, f.horizonte)}</select></div>
     <div><label class="f" for="di-es">Estrategia (opcional)</label><input id="di-es" type="text" list="di-ests" value="${esc(f.estrategia)}" placeholder="Ej.: tendencia, rebote, dividendos"><datalist id="di-ests">${ests.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div></div>
     <label class="f" for="di-t">Tesis: por qué entrás</label><textarea id="di-t" style="min-height:64px" placeholder="Qué esperás que pase y por qué">${esc(f.tesis)}</textarea>
     ${atrRef(idAct(f.activo))}
@@ -3280,10 +3313,14 @@ function diarioFormHtml(f) {
     <div class="small mut" style="margin-top:4px">Para reabrirla, borrá la fecha de salida. Los gastos de arriba suman la compra y la venta.</div>
     <label class="f" for="di-cu">¿Se cumplió la tesis?</label><select id="di-cu"><option value="">Sin evaluar</option>${optsDe([['si', 'Sí'], ['parcial', 'En parte'], ['no', 'No']], f.cumplida)}</select>
     <label class="f" for="di-ns">Por qué salió y qué aprendiste</label><textarea id="di-ns" style="min-height:64px">${esc(f.notaSalida)}</textarea>`;
-  return h + `<div class="row" style="margin-top:18px"><button class="btn" data-act="di-guardar">Guardar</button>${f.modo === 'ed' ? '<button class="btn sec" data-act="di-borrar">Borrar</button>' : ''}</div>`;
+  // El corto plazo es solo información: antes de guardar un plan de corto, se dice.
+  const cortoInfo = f.modo === 'nuevo' && !!f.motor && f.horizonte === 'corto';
+  if (cortoInfo) h += `<div class="alert" style="margin:14px 0 0"><div><b>El corto plazo es solo información:</b> en el backtest no dejó ganancia después de costos. El motor no lo elige como plazo principal ni avisa sus compras. Si la anotás igual, sigue la posición con este plan.</div></div>`;
+  return h + `<div class="row" style="margin-top:18px"><button class="btn${cortoInfo ? ' sec' : ''}" data-act="di-guardar">${cortoInfo ? 'Anotar igual a corto plazo' : 'Guardar'}</button>${f.modo === 'ed' ? '<button class="btn sec" data-act="di-borrar">Borrar</button>' : ''}</div>`;
 }
 function guardarDiario(borrar) {
   leerFi(); const f = S.fi; if (!f || f.k !== 'diario') return;
+  planAlPlazo(f);
   if (borrar) { encolar('saveDiario', [[{ id: f.id, borrado: true }]], { msg: 'Posición borrada del diario' }); cerrarSheet(); return; }
   const num = x => String(x ?? '').trim() === '' ? '' : parseMonto(x), fOk = x => /^\d{4}-\d{2}-\d{2}$/.test(x || ''), red2 = x => Math.round(x * 100) / 100;
   if (f.modo === 'cerrar') {
@@ -3340,7 +3377,7 @@ function verHz(o, h) {
 }
 /** Plazo que se ve en la tarjeta: el que eligió la persona en esta sesión o el principal del motor. */
 const verPlazo = (id, o) => S.verHz?.[id] && o?.horizontes?.[S.verHz[id]] ? S.verHz[id] : o?.horizonte;
-/** Los tres plazos se muestran salvo donde son iguales por diseño: el ETF de índice (se acumula siempre, sin stop), las stablecoins y lo que no tiene modelo. */
+/** Los tres plazos se muestran salvo donde son iguales por diseño: el ETF de índice (un veredicto para los tres: se acumula sin stop si es amplio o su tendencia de fondo es positiva), las stablecoins y lo que no tiene modelo. */
 const tresPlazos = o => !!o?.horizontes && o.estado !== 'sin' && !['indice', 'stable', 'sinModelo', 'efectivo'].includes(o.modelo);
 /** El veredicto de los tres plazos para la ficha con Claude: lo que dice el motor, sin la memoria ni los factores. */
 function verParaClaude(id) {
@@ -3350,6 +3387,7 @@ function verParaClaude(id) {
   if (!tresPlazos(o)) return Object.assign(out, de(o));
   out.resumen = o.resumen?.txt; out.plazos = {}; if (o.porPosicion) out.plazoDeLaPosicion = o.horizonte;
   for (const h of MOTOR.HORIZONTES) out.plazos[h] = de(verHz(o, h));
+  out.plazos.corto.nota = 'solo información: en el backtest no dejó ganancia después de costos; no es el plazo principal ni avisa compras';
   return out;
 }
 const ptsTxt = x => x == null ? '—' : (x > 0 ? '+' : '') + numS(x, 0);
@@ -3367,6 +3405,9 @@ function nivelLocal(o, a) {
   return v => v == null || !isFinite(v) ? null : a?.clase === 'cedear' ? (a.moneda === 'USD' ? (r > 0 ? v / r : null) : ep?.ccl && r > 0 ? v * ep.ccl / r : null)
     : a?.clase === 'accion' ? (ep?.ccl ? v * ep.ccl : null) : v;
 }
+/** Sin Config.motorCtx (no se pudo medir el fondo de emergencia) el motor frena toda compra: se dice arriba, con el camino. */
+const cartelFondo = est => cfg().motorCtx || !INV().activos.some(a => CON_MOTOR.includes(a.clase) && a.clase !== 'stable') ? ''
+  : `<div class="alert info"${est ? ` style="${est}"` : ''}><div>El motor no puede dar COMPRAR hasta que cargues los saldos y la meta de emergencia.</div><button class="btn sec" data-act="ir" data-v="patrimonio">Ir a Patrimonio</button></div>`;
 /** Resumen de la cartera para Inversiones: "2 para reducir · 1 para acumular". */
 function resumenVer(ids) {
   const n = {}; let con = 0;
@@ -3390,7 +3431,8 @@ function veredictoCard(id, a) {
   let h = '<div class="card ver-card">';
   // Los tres plazos: el resumen y uno por plazo para elegir cuál se ve abajo
   if (tres) h += `<p class="ver-res">${esc(o0.resumen?.txt || '')}</p><div class="ver-hz" role="tablist" aria-label="Plazo">${MOTOR.HORIZONTES.map(k => { const x = Object.assign({ fecha: o0.fecha, provisorio: o0.provisorio }, o0.horizontes[k]);
-    return `<button role="tab" aria-selected="${k === hz}" class="${k === hz ? 'on' : ''}" data-act="ver-hz" data-id="${esc(id)}" data-hz="${k}"${o0.porPosicion && k === o0.horizonte ? ' title="El plazo de tu posición en el diario"' : ''}><span class="small mut">${mayus(k)}<span class="hz-p"> plazo</span></span>${verChip(x)}<span class="num small mut">${ptsTxt(x.puntaje)}${o0.porPosicion && k === o0.horizonte ? ' · posición' : ''}</span></button>`; }).join('')}</div>`;
+    return `<button role="tab" aria-selected="${k === hz}" class="${k === hz ? 'on' : ''}" data-act="ver-hz" data-id="${esc(id)}" data-hz="${k}"${o0.porPosicion && k === o0.horizonte ? ' title="El plazo de tu posición en el diario"' : ''}><span class="small mut">${mayus(k)}<span class="hz-p"> plazo</span></span>${verChip(x)}<span class="num small mut">${ptsTxt(x.puntaje)}${o0.porPosicion && k === o0.horizonte ? ' · posición' : ''}</span></button>`; }).join('')}</div>
+    <p class="small mut" style="margin:-8px 0 14px">El corto plazo es solo información: en el backtest no dejó ganancia después de costos.</p>`;
   h += `<div class="ver-hd">${verChip(o, true)}<div class="ver-q small mut">${verViejo(o) ? '<b>al ' + fechaNum(o.fecha) + ' (no se pudo evaluar después)</b> · ' : ''}${tres ? 'a ' + esc(hz) + ' plazo' : esc(o.horizonte) + ' plazo'}${o.desde ? ' · desde el ' + fechaNum(o.desde) : ''} · ${esc(MODELO_NOM[o.modelo] || o.modelo)}${o.provisorio ? ' · <b>provisorio</b>' : ''}</div>
     ${o.puntaje != null ? `<div class="ver-p num" title="Puntaje suavizado (10 ruedas), de −100 a +100">${ptsTxt(o.puntaje)}<small> / 100</small></div>` : ''}</div>
     <p class="ver-acc">${esc(o.accion || '')}</p>`;
@@ -3406,7 +3448,7 @@ function veredictoCard(id, a) {
     <div><b class="small">En contra</b><ul>${(tz.enContra || []).map(x => `<li>${esc(mayus(x))}</li>`).join('') || '<li class="mut">—</li>'}</ul></div></div>`;
   if ((o.riesgos || []).length) h += `<div class="ver-ri"><b class="small">Qué lo cambiaría</b><ul>${o.riesgos.map(r => `<li>${esc(r.si)}</li>`).join('')}</ul></div>`;
   if ((o.faltan || []).length) h += `<p class="small mut" style="margin:8px 0 0"><b>Falta:</b> ${esc(o.faltan.join('; '))}.</p>`;
-  const puedeDiario = o.modelo === 'indice' || (pl.zona && !pl.sinPlan && pl.stop > 0), compra = ['comprar', 'acumular'].includes(o.estado);
+  const puedeDiario = o.motivo !== 'producto' && (o.modelo === 'indice' || (pl.zona && !pl.sinPlan && pl.stop > 0)), compra = ['comprar', 'acumular'].includes(o.estado);
   if (puedeDiario || o.regla) h += `<div class="row" style="margin-top:12px">${puedeDiario ? `<button class="btn${compra ? '' : ' sec'}" data-act="ver-diario" data-id="${esc(id)}" data-hz="${esc(hz || '')}">Anotar en el diario con este plan${tres ? ' (' + esc(hz) + ' plazo)' : ''}</button>` : ''}
     ${o.regla ? `<button class="btn sec" data-act="ver-avisar" data-id="${esc(id)}" data-hz="${esc(hz || '')}" title="${esc(mayus(txtRegla({ activo: id, tipo: o.regla.tipo, valor: o.regla.valor })))}">Avisarme</button>` : ''}</div>`;
   // Lo avanzado, plegado: puntaje por bloque y factor, compuertas, niveles y memoria
@@ -3427,18 +3469,38 @@ function veredictoCard(id, a) {
     <p class="small mut" style="margin:10px 0 0">${m ? `Estado por puntaje: ${esc(MOTOR.ETIQUETA[m.base] || '—')}${m.pend ? `, con ${esc(MOTOR.ETIQUETA[m.pend])} en confirmación (${m.nPend} de ${m.confirmar} cierres)` : ''}. ` : ''}Lo calcula el servidor a las 19 h con los cierres del día${o.fecha ? ' (último cierre: ' + fechaNum(o.fecha) + ')' : ''}. Motor ${esc(o.v || '')}.</p></details></div>`;
   return h;
 }
+/** El plan del motor en un plazo, como va al diario: stop y objetivo en la moneda del activo, cantidad del tamaño, tesis y los niveles del motor (US$) para seguir la posición. */
+function planMotorDe(id, hz) {
+  const o0 = verDe(id), a = activoDe(id); if (!o0 || !a) return null;
+  const o = verHz(o0, hz || verPlazo(id, o0));
+  const pl = o.plan || {}, loc = nivelLocal(o, a), idx = o.modelo === 'indice', r4 = x => x == null ? '' : nc(red4(x)), tz = o.tesis || {};
+  return { horizonte: o.horizonte, stop: idx ? '' : r4(loc(pl.stop)), objetivo: idx ? '' : r4(loc(pl.tp1)), cantidad: o.tamano?.cantidad > 0 ? nc(o.tamano.cantidad) : '',
+    tesis: `Motor ${o.v}, ${fechaNum(o.fecha)}: ${o.etiqueta}${o.horizontes ? ' a ' + o.horizonte + ' plazo' : ''} (${ptsTxt(o.puntaje)}).` + (tz.aFavor?.length ? ' A favor: ' + tz.aFavor.join('; ') + '.' : '') + (tz.enContra?.length ? ' En contra: ' + tz.enContra.join('; ') + '.' : ''),
+    motor: { veredicto: o.etiqueta, puntaje: o.puntaje, motorV: o.v, plan: 'motor', nivelesMotor: idx ? '' : JSON.stringify({ entrada: pl.entrada, stop: pl.stop, tp1: pl.tp1, tp2: pl.tp2 || null, calidad: o.calidadHoy ?? null, moneda: 'US$', fecha: o.fecha, cierre: o.precio }) } };
+}
 /** Abre el diario con el plan del motor en un plazo: horizonte, stop, objetivo y cantidad en la moneda del activo, y los niveles del motor para seguir la posición. */
 function anotarConPlan(id, hz) {
-  const o0 = verDe(id), a = activoDe(id); if (!o0 || !a) return;
-  const o = verHz(o0, hz || verPlazo(id, o0));
-  const pl = o.plan || {}, loc = nivelLocal(o, a), idx = o.modelo === 'indice', r4 = x => x == null ? '' : nc(red4(x));
+  const P = planMotorDe(id, hz); if (!P) return;
   abrirDiario('', id);
-  const f = S.fi, tz = o.tesis || {};
-  Object.assign(f, { horizonte: o.horizonte, estrategia: 'motor', stop: idx ? '' : r4(loc(pl.stop)), objetivo: idx ? '' : r4(loc(pl.tp1)), cantidad: o.tamano?.cantidad > 0 ? nc(o.tamano.cantidad) : f.cantidad,
-    tesis: `Motor ${o.v}, ${fechaNum(o.fecha)}: ${o.etiqueta}${o.horizontes ? ' a ' + o.horizonte + ' plazo' : ''} (${ptsTxt(o.puntaje)}).` + (tz.aFavor?.length ? ' A favor: ' + tz.aFavor.join('; ') + '.' : '') + (tz.enContra?.length ? ' En contra: ' + tz.enContra.join('; ') + '.' : ''),
-    motor: { veredicto: o.etiqueta, puntaje: o.puntaje, motorV: o.v, plan: 'motor', nivelesMotor: idx ? '' : JSON.stringify({ entrada: pl.entrada, stop: pl.stop, tp1: pl.tp1, tp2: pl.tp2 || null, calidad: o.calidadHoy ?? null, moneda: 'US$', fecha: o.fecha, cierre: o.precio }) } });
-  f.motorStop = f.stop;
+  const f = S.fi;
+  Object.assign(f, { horizonte: P.horizonte, estrategia: 'motor', stop: P.stop, objetivo: P.objetivo, cantidad: P.cantidad || f.cantidad, tesis: P.tesis, motor: P.motor });
+  f.motorStop = f.stop; f.motorDe = { horizonte: f.horizonte, stop: f.stop, objetivo: f.objetivo, cantidad: f.cantidad, tesis: f.tesis };
   fiRender();
+}
+/**
+ * Si en el formulario se cambió el plazo de un plan del motor, pasa al plan de ese plazo: sus niveles y, de lo que la persona no tocó,
+ * el stop, el objetivo, la cantidad y la tesis. Antes se guardaba el plazo nuevo con los niveles del plazo con que se abrió.
+ */
+function planAlPlazo(f) {
+  const D = f?.motorDe; if (!f || f.k !== 'diario' || f.modo !== 'nuevo' || !f.motor || !D || !f.horizonte || f.horizonte === D.horizonte) return false;
+  const id = idAct(f.activo); if (!verDe(id)?.horizontes?.[f.horizonte]) return false;
+  const P = planMotorDe(id, f.horizonte); if (!P) return false;
+  const igual = k => String(f[k] ?? '').trim() === String(D[k] ?? '').trim(), stopIgual = igual('stop');
+  for (const k of ['stop', 'objetivo', 'tesis']) if (igual(k)) f[k] = P[k];
+  if (igual('cantidad') && P.cantidad) f.cantidad = P.cantidad;
+  f.motor = P.motor; if (stopIgual) f.motorStop = P.stop; // con el stop cambiado a mano, se guarda sin los niveles del motor
+  f.motorDe = { horizonte: P.horizonte, stop: P.stop, objetivo: P.objetivo, cantidad: P.cantidad || D.cantidad, tesis: P.tesis };
+  return true;
 }
 /** Agrega la alerta del motor en un plazo (cierre diario sobre o debajo de un nivel de la serie del motor). */
 function avisarConMotor(id, hz) {
@@ -4197,6 +4259,7 @@ const ON = {
   'lote-meta': el => encolar('saveConfig', ['metas', Object.assign({}, metasCfg(), { lista: metasCfg().lista || metasLista(), lote: Object.assign({}, metasCfg().lote, { meta: el.value }) })], { msg: 'Guardado' }),
   'fi-activo': () => { leerFi(); fiRender(); setTimeout(() => $('#fi-q')?.focus(), 50); },
   'rg-tipo': () => { leerFi(); fiRender(); },
+  'di-hz': () => { leerFi(); const f = S.fi; if (f?.motor && f.modo === 'nuevo') { planAlPlazo(f); fiRender(); } },
   'an-panel': el => { S.an.panel = el.value; vAnalisis(); },
   'push-av': () => { S.pushSel = $$('[data-on="push-av"]').filter(x => x.checked).map(x => x.dataset.k); },
   'fi-clase': () => { leerFi(); const n = S.fi.k === 'activo' ? S.fi : S.fi.nuevo; if (n) Object.assign(n, activoSugerido(n.id, n.clase), { nombre: n.nombre }); fiRender(); },
@@ -4288,5 +4351,5 @@ if (irHash(location.hash)) try { history.replaceState(null, '', location.pathnam
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } cargar(true); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, TIPOS_REGLA, AVISOS_PUSH });
 }
