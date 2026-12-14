@@ -710,7 +710,12 @@ const POLITICA_DEF = {
   mapa: { IBIT: 'cripto', ETHA: 'cripto', GLD: 'oro', SLV: 'oro' },
   topes: { accion: 0.10, plataforma: { broker: 0.70, exchange: 0.10, presta: 0.05 }, exchanges: 0.20, stable: 0.10 },
   custodia: {},
-  sobre: 'diluir'
+  sobre: 'diluir',
+  // El aporte del mes (etapa 6). bajo: con menos de estos meses de fondo, toda la plata nueva va al fondo; hasta la meta, la parte
+  // "mitad"; minimoUSD: no se compra por menos (se junta); brechaMax: con el CCL más arriba del MEP que esto, los cedears esperan.
+  cascada: { bajo: 3, mitad: 0.5, minimoUSD: 300, brechaMax: 0.08 },
+  // La venta del lote: si completa primero el fondo y los previsibles, qué parte del resto entra al cobrar y en cuántas cuotas mensuales lo demás.
+  lote: { emergenciaPrimero: true, ahora: 1 / 3, cuotas: 6 }
 };
 const POL_EPS = 0.0005;
 const POL_SOBRE = ['diluir', 'nada', 'vender'], POL_CUSTODIA = ['broker', 'exchange', 'presta'];
@@ -718,6 +723,7 @@ const numOr = (v, def) => v === '' || v == null || !isFinite(Number(v)) ? def : 
 /** La política con lo guardado sobre lo recomendado (siempre las seis clases, en su orden). P: Config.politica o un borrador. */
 function politicaCon(P) {
   const D = POLITICA_DEF, g = P || {}, gc = Array.isArray(g.clases) ? g.clases : [], ge = g.emergencia || {}, gt = g.topes || {}, gp = gt.plataforma || {};
+  const gk = g.cascada || {}, gl = g.lote || {}, nCuotas = Math.max(0, Math.min(36, Math.round(numOr(gl.cuotas, D.lote.cuotas))));
   const ids = D.clases.map(c => c.id), mapa = {}, cust = {};
   const gm = g.mapa || D.mapa; for (const k in gm) if (ids.indexOf(gm[k]) >= 0) mapa[String(k).toUpperCase()] = gm[k];
   for (const k in (g.custodia || {})) if (POL_CUSTODIA.indexOf(g.custodia[k]) >= 0) cust[k] = g.custodia[k];
@@ -725,6 +731,8 @@ function politicaCon(P) {
     emergencia: { pesosMeses: numOr(ge.pesosMeses, D.emergencia.pesosMeses), pesosMin: numOr(ge.pesosMin, D.emergencia.pesosMin), pesosMax: numOr(ge.pesosMax, D.emergencia.pesosMax) },
     clases: D.clases.map(c => { const x = gc.filter(y => y && y.id === c.id)[0] || {}; return { id: c.id, n: c.n, obj: numOr(x.obj, c.obj), min: numOr(x.min, c.min), max: numOr(x.max, c.max) }; }),
     mapa, custodia: cust, sobre: POL_SOBRE.indexOf(g.sobre) >= 0 ? g.sobre : D.sobre,
+    cascada: { bajo: numOr(gk.bajo, D.cascada.bajo), mitad: numOr(gk.mitad, D.cascada.mitad), minimoUSD: numOr(gk.minimoUSD, D.cascada.minimoUSD), brechaMax: numOr(gk.brechaMax, D.cascada.brechaMax) },
+    lote: { emergenciaPrimero: gl.emergenciaPrimero == null ? D.lote.emergenciaPrimero : !!gl.emergenciaPrimero, ahora: nCuotas ? numOr(gl.ahora, D.lote.ahora) : 1, cuotas: nCuotas },
     topes: { accion: numOr(gt.accion, D.topes.accion), exchanges: numOr(gt.exchanges, D.topes.exchanges), stable: numOr(gt.stable, D.topes.stable),
       plataforma: { broker: numOr(gp.broker, D.topes.plataforma.broker), exchange: numOr(gp.exchange, D.topes.plataforma.exchange), presta: numOr(gp.presta, D.topes.plataforma.presta) } } };
 }
@@ -744,6 +752,9 @@ function politicaError(P) {
   if (L.some(x => !en01(x) || !(x > 0))) return 'Los topes van de 1 a 100%';
   const E = P.emergencia;
   if (!(E.pesosMeses >= 0) || !(E.pesosMin >= 0) || E.pesosMin > E.pesosMeses || E.pesosMeses > E.pesosMax) return 'Fondo de emergencia: los meses en pesos tienen que estar entre el mínimo y el máximo';
+  const K = P.cascada, Lt = P.lote;
+  if (K && (!(K.bajo >= 0) || !en01(K.mitad) || !(K.minimoUSD >= 0) || !(K.brechaMax >= 0))) return 'Aporte del mes: revisá los meses, la parte que va al fondo, el mínimo y la brecha';
+  if (Lt && (!en01(Lt.ahora) || !(Lt.cuotas >= 0))) return 'Lote: la parte que entra al cobrar va de 0 a 100% y las cuotas no pueden ser negativas';
   return '';
 }
 /** Índices amplios del motor (motor.js se carga después de este archivo; se lee al llamar). */
@@ -845,6 +856,235 @@ function custodiasDe(d, K, P, finUSD) {
     L.push(Object.assign({ id: c.id, nombre: c.nombre || c.id, tipo }, med(usd, T.plataforma[tipo])));
   }
   return { finUSD: fin, cuentas: L, exchanges: Object.assign({ n }, med(ex, T.exchanges)), stable: med(K.clases.stable || 0, T.stable) };
+}
+
+/* ───────── El aporte del mes (etapa 6): la cascada, el rebalanceo, el plan del lote y el aviso ───────── */
+const c2 = x => Math.round(x * 100) / 100;
+const finDeMes = ym => ym + '-' + pad(diasDelMes(ym));
+const COSTO_DEF = 0.007;
+/** Costo por lado de operar una clase de activo (Config.motor.costoClase sobre los del motor). */
+function costoClaseDe(d) {
+  const base = typeof MOTOR !== 'undefined' && MOTOR && MOTOR.PARAM && MOTOR.PARAM.config ? MOTOR.PARAM.config.costoClase : {};
+  return Object.assign({}, base, (d.cfg && d.cfg.motor && d.cfg.motor.costoClase) || {});
+}
+const ESTADOS_COMPRA = ['comprar', 'acumular'];
+/**
+ * Lo que se puede comprar hoy de una clase de la política, con los veredictos guardados (invDeD(d).veredictos): los activos de la
+ * clase con COMPRAR o ACUMULAR a mediano o a largo plazo (el corto es solo información). Un veredicto de más de 7 días no cuenta.
+ * Primero COMPRAR, después lo que ya está en la cartera. [{ id, estado, hz, cedear, enCartera }].
+ */
+function comprablesDe(d, K, P, clase, o) {
+  const V = invDeD(d).veredictos || {}, amplios = (o && o.amplios) || ampliosDe(), hoy = o && o.hoy, L = [];
+  for (const a of invDeD(d).activos) {
+    if (!a || EFECTIVO[a.id] || claseDe(a, P, amplios) !== clase) continue;
+    const v = V[a.id]; if (!v || (hoy && v.fecha && FECHA.test(String(v.fecha)) && diasEntre(String(v.fecha), hoy) > 7)) continue;
+    let est = '', hz = '';
+    ['largo', 'mediano'].forEach(h => {
+      const e = v.horizontes && v.horizontes[h] ? v.horizontes[h].estado : (!v.horizontes && (v.horizonte || 'mediano') === h ? v.estado : '');
+      if (ESTADOS_COMPRA.indexOf(e) >= 0 && (!est || (e === 'comprar' && est !== 'comprar'))) { est = e; hz = h; }
+    });
+    if (est) L.push({ id: a.id, estado: est, hz: hz, cedear: a.clase === 'cedear', enCartera: !!(K && K.activos && K.activos[a.id]) });
+  }
+  const usd = id => (K && K.activos && K.activos[id] ? K.activos[id].usd : 0);
+  return L.sort((x, y) => (y.estado === 'comprar') - (x.estado === 'comprar') || usd(y.id) - usd(x.id) || (x.id < y.id ? -1 : 1));
+}
+/** El índice amplio donde va lo de "índices": el que el motor marca para comprar, el que ya está en la cartera o, si no, el primero de la lista del motor (de los cargados; sin ninguno cargado, el primero de la lista). */
+function indiceSugeridoDe(d, K, P, o) {
+  const amplios = (o && o.amplios) || ampliosDe(), L = comprablesDe(d, K, P, 'indices', o);
+  if (L.length) return L.slice(0, 2);
+  const A = invDeD(d).activos.filter(a => a && claseDe(a, P, amplios) === 'indices').map(a => ({ id: a.id, estado: '', hz: '', cedear: a.clase === 'cedear', enCartera: !!(K && K.activos && K.activos[a.id]) }));
+  // Primero el que ya está en la cartera; después, en el orden de la lista del motor (el S&P 500 antes que el Nasdaq)
+  const pos = id => { const a = activoEn(d, id), i = amplios.indexOf((a && a.subyacente) || id); return i < 0 ? 999 : i; };
+  A.sort((x, y) => (y.enCartera - x.enCartera) || pos(x.id) - pos(y.id) || (x.id < y.id ? -1 : 1));
+  return A.length ? A.slice(0, 1) : [{ id: amplios[0] || 'SPY', estado: '', hz: '', cedear: true, enCartera: false, falta: true }];
+}
+const NOM_CLASE_POL = P => { const o = {}; P.clases.forEach(c => { o[c.id] = c.n; }); return o; };
+/** El nombre de una clase en medio de una frase: en minúscula, salvo Argentina. */
+const minClase = n => String(n).toLowerCase().replace(/^argentina/, 'Argentina');
+/**
+ * El aporte del mes en cascada (Config.politica.cascada). Reparte "monto" (en pesos; lo mide la app con el balance) en renglones
+ * { destino, grupo, monto, usd, motivo, de, espera, activos }: primero gastos previsibles, después fondo de emergencia (pesos hasta
+ * su objetivo y después dólares) y el resto al largo plazo, a las clases debajo de su objetivo en proporción a lo que les falta.
+ * Dentro de la clase: índices amplios, siempre; el resto, solo lo que tenga COMPRAR o ACUMULAR a mediano o largo plazo; si no hay,
+ * esa parte espera en dólares (dentro de la cuenta de inversión) y, con los dólares del largo plazo en su máximo, va al índice. No se
+ * compra por menos de minimoUSD (se junta) y con la brecha entre el CCL y el MEP arriba de brechaMax los cedears esperan.
+ * ctx: { mep, ccl, esen (esenciales por mes), nE (meses de la meta), fondo (el fondo antes de la plata nueva), fondoPesos (su parte
+ * en pesos; null si no se sabe), prevMes (lo apartado en el mes menos lo gastado de los fondos anuales; negativo si se gastó de
+ * más), hoy, amplios }. grupo: 'previsibles' | 'emergencia' | 'largo'. destino: 'previsibles', 'emergencia-pesos',
+ * 'emergencia-dolares', 'emergencia' (cuando el fondo baja) o la clase del largo plazo adonde va la plata; de: la clase a la que le
+ * tocaba cuando no va ahí; espera: 'sinCompra' | 'minimo' | 'brecha'. La suma de los renglones es el monto, al centavo.
+ * null sin Config.politica.
+ */
+function aporteDe(d, K, ctx, monto) {
+  const P = politicaCfgDe(d); if (!P) return null;
+  ctx = ctx || {};
+  const C = P.cascada, mep = Number(ctx.mep) > 0 ? Number(ctx.mep) : (K && K.mep > 0 ? K.mep : tcMepDe(d)), cc = x => Math.round(x * 100);
+  const M = cc(Number(monto) || 0), R = [], N = NOM_CLASE_POL(P), m1 = x => numS(x, 1).replace(/,0$/, ''), pcT = x => numS(x * 100, 1).replace(/,0$/, '') + '%';
+  const esen = Number(ctx.esen) > 0 ? Number(ctx.esen) : 0, nE = Number(ctx.nE) > 0 ? Number(ctx.nE) : 6, fondo = Number(ctx.fondo) || 0;
+  const meses = esen > 0 ? fondo / esen : null, falta = esen > 0 ? Math.max(0, cc(esen * nE - fondo)) : 0;
+  const brecha = Number(ctx.ccl) > 0 && mep > 0 ? Number(ctx.ccl) / mep - 1 : null, brechaAlta = brecha != null && brecha > C.brechaMax + 1e-9;
+  const fila = o => { if (o.c) R.push(Object.assign({ destino: '', grupo: '', monto: 0, usd: 0, motivo: '' }, o)); };
+  // 1. Previsibles: lo apartado en el mes menos lo gastado de los fondos. Si se gastó de más, sale de acá.
+  const prev = cc(Number(ctx.prevMes) || 0);
+  fila({ destino: 'previsibles', grupo: 'previsibles', c: prev, motivo: prev > 0 ? 'Lo apartado este mes para los fondos anuales del presupuesto, menos lo gastado de ellos. Queda en pesos con tasa.'
+    : 'De los fondos anuales se gastó más de lo apartado en el mes: sale de lo que ya estaba apartado.' });
+  const resto = M - prev;
+  // 2. Fondo de emergencia: con menos de "bajo" meses, todo; hasta la meta, la parte "mitad"; con la meta cumplida, nada.
+  let em = 0, emTxt = '';
+  if (resto <= 0) { em = resto; emTxt = 'No quedó plata nueva: la diferencia sale del fondo de emergencia.'; }
+  else if (meses == null) { em = resto; emTxt = 'No se pudo medir el fondo de emergencia (faltan meses cerrados para saber los gastos esenciales): queda todo en el fondo.'; }
+  else if (meses < C.bajo - 1e-9) { em = Math.min(resto, falta); emTxt = 'Antes de esta plata el fondo cubría ' + m1(meses) + ' meses, menos de ' + m1(C.bajo) + ': todo lo que queda va al fondo.'; }
+  else if (falta > 0) { em = Math.min(Math.round(resto * C.mitad), falta); emTxt = 'Antes de esta plata el fondo cubría ' + m1(meses) + ' meses, entre ' + m1(C.bajo) + ' y la meta de ' + m1(nE) + ': ' + (C.mitad === 0.5 ? 'la mitad' : 'el ' + pcT(C.mitad)) + ' va al fondo' + (em === falta ? ' (lo que falta para la meta)' : '') + '.'; }
+  if (em < 0) fila({ destino: 'emergencia', grupo: 'emergencia', c: em, motivo: emTxt });
+  else if (em > 0) {
+    const objP = Math.min(P.emergencia.pesosMeses, nE), fp = ctx.fondoPesos == null || ctx.fondoPesos === '' ? null : Number(ctx.fondoPesos);
+    const ep = fp == null ? em : Math.max(0, Math.min(em, cc(objP * esen - fp)));
+    fila({ destino: 'emergencia-pesos', grupo: 'emergencia', c: ep, motivo: emTxt + ' En pesos con tasa, hasta llegar a ' + m1(objP) + ' meses en pesos.' });
+    fila({ destino: 'emergencia-dolares', grupo: 'emergencia', c: em - ep, motivo: emTxt + (ep > 0 ? ' Lo que pasa de ' : ' Los pesos del fondo ya cubren ') + m1(objP) + ' meses' + (ep > 0 ? ' en pesos' : '') + ' va a dólares.' });
+  }
+  // 3. Largo plazo: a las clases debajo de su objetivo (con el aporte adentro), en proporción a lo que les falta.
+  const L = resto > 0 ? resto - em : 0;
+  if (L > 0) {
+    const o = { amplios: ctx.amplios, hoy: ctx.hoy }, Pol = politicaDe(d, K, o), Lusd = L / 100 / mep, T = (Pol && Pol.totalUSD > 0 ? Pol.totalUSD : 0) + Lusd;
+    const val = id => { const c = Pol ? Pol.clases.filter(x => x.id === id)[0] : null; return c ? c.valor : 0; };
+    const F = P.clases.map(c => ({ c, falta: Math.max(0, c.obj * T - val(c.id)) })).filter(x => x.falta > 1e-9), sf = F.reduce((t, x) => t + x.falta, 0);
+    // Reparto en centavos; la diferencia del redondeo va a la clase a la que más le falta
+    let dado = 0; F.forEach(x => { x.m = Math.round(L * x.falta / sf); dado += x.m; });
+    if (F.length) F.slice().sort((x, y) => y.falta - x.falta)[0].m += L - dado;
+    const usdDe = c => c / 100 / mep, aIndice = [];
+    let propioDol = 0, indice = 0, idxSug = null;
+    const esperas = [];
+    F.forEach(x => {
+      const id = x.c.id; if (!(x.m > 0)) return;
+      if (id === 'dolares') { propioDol = x.m; return; }
+      if (id === 'indices') { indice = x.m; return; }
+      const cand = comprablesDe(d, K, P, id, o), sinCedear = cand.filter(a => !a.cedear), usa = brechaAlta && sinCedear.length ? sinCedear : cand;
+      if (!cand.length) esperas.push({ de: id, c: x.m, espera: 'sinCompra', motivo: N[id] + ' no tiene nada con COMPRAR ni ACUMULAR a mediano o largo plazo: su parte espera en dólares.' });
+      else if (brechaAlta && !sinCedear.length) esperas.push({ de: id, c: x.m, espera: 'brecha', act: cand });
+      else if (usdDe(x.m) < C.minimoUSD - 1e-9) esperas.push({ de: id, c: x.m, espera: 'minimo', act: usa, motivo: 'A ' + minClase(N[id]) + ' le tocan menos de US$ ' + numAR(C.minimoUSD, 0) + ': se junta en dólares hasta llegar.' });
+      else fila({ destino: id, grupo: 'largo', clase: id, c: x.m, activos: usa.slice(0, 3), motivo: N[id] + ' está debajo de su objetivo (' + pcT(x.c.obj) + ') y el motor marca ' + (usa[0].estado === 'comprar' ? 'COMPRAR' : 'ACUMULAR') + ' en ' + usa[0].id + ' a ' + usa[0].hz + ' plazo.' });
+    });
+    const txtBrecha = 'La brecha entre el CCL y el MEP está en ' + pcT(brecha || 0) + ' (el máximo es ' + pcT(C.brechaMax) + '): comprar cedears con pesos es pagar el dólar más caro. Espera en dólares.';
+    // Lo que espera entra en "dólares" hasta su máximo; lo que no entra va al índice (con la brecha alta el índice tampoco se compra: espera igual)
+    const dMax = P.clases.filter(c => c.id === 'dolares')[0];
+    let lugar = brechaAlta ? Infinity : Math.max(0, Math.round(((dMax ? dMax.max : 0) * T - val('dolares')) * mep * 100) - propioDol);
+    esperas.forEach(e => {
+      if (e.espera === 'brecha') return;
+      const queda = Math.min(e.c, lugar); lugar -= queda;
+      if (e.c - queda > 0) aIndice.push({ de: e.de, c: e.c - queda });
+      e.c = queda;
+    });
+    idxSug = indiceSugeridoDe(d, K, P, o);
+    const totIdx = indice + aIndice.reduce((t, x) => t + x.c, 0), idxChico = totIdx > 0 && usdDe(totIdx) < C.minimoUSD - 1e-9;
+    const filaIdx = (c, de) => {
+      if (!(c > 0)) return;
+      if (brechaAlta) fila({ destino: 'dolares', grupo: 'largo', clase: 'dolares', de: de || 'indices', espera: 'brecha', c: c, activos: idxSug, motivo: txtBrecha });
+      else if (idxChico) fila({ destino: 'dolares', grupo: 'largo', clase: 'dolares', de: de || 'indices', espera: 'minimo', c: c, activos: idxSug, motivo: 'Al índice le tocan menos de US$ ' + numAR(C.minimoUSD, 0) + ': se junta en dólares hasta llegar.' });
+      else fila({ destino: 'indices', grupo: 'largo', clase: 'indices', de: de || '', c: c, activos: idxSug, motivo: de ? 'Los dólares del largo plazo ya están en su máximo (' + pcT(dMax ? dMax.max : 0) + '): lo de ' + minClase(N[de]) + ' que iba a esperar va al índice.' : 'Índices amplios: siempre, mientras estén debajo de su objetivo (' + pcT(P.clases.filter(c2_ => c2_.id === 'indices')[0].obj) + ').' });
+    };
+    filaIdx(indice, '');
+    // En el orden de las clases de la política: lo que se compra ya está; ahora las esperas y lo que pasó al índice
+    esperas.forEach(e => {
+      fila({ destino: 'dolares', grupo: 'largo', clase: 'dolares', de: e.de, espera: e.espera, c: e.c, activos: e.act ? e.act.slice(0, 3) : [], motivo: e.espera === 'brecha' ? txtBrecha : e.motivo });
+      const ai = aIndice.filter(x => x.de === e.de)[0]; if (ai) filaIdx(ai.c, e.de);
+    });
+    fila({ destino: 'dolares', grupo: 'largo', clase: 'dolares', c: propioDol, motivo: 'Dólares está debajo de su objetivo (' + pcT(dMax ? dMax.obj : 0) + '): queda en dólares dentro de la cuenta de inversión.' });
+  }
+  const orden = { previsibles: 0, emergencia: 1, largo: 2 }, ordC = {}; P.clases.forEach((c, i) => { ordC[c.id] = i; });
+  R.sort((x, y) => orden[x.grupo] - orden[y.grupo] || (x.grupo === 'largo' ? (x.destino === 'dolares') - (y.destino === 'dolares') || ordC[x.de || x.destino] - ordC[y.de || y.destino] : 0));
+  const sum = f => R.reduce((t, r) => t + (f(r) ? r.c : 0), 0) / 100;
+  const tot = { previsibles: sum(r => r.grupo === 'previsibles'), emergencia: sum(r => r.grupo === 'emergencia'), largo: sum(r => r.grupo === 'largo'), comprar: sum(r => r.grupo === 'largo' && !r.espera && r.destino !== 'dolares') };
+  R.forEach(r => { r.monto = r.c / 100; r.usd = c2(r.c / 100 / mep); delete r.c; });
+  return Object.assign({ monto: M / 100, mep, brecha, brechaAlta, fondoMeses: meses, metaMeses: nE, minimoUSD: C.minimoUSD, renglones: R }, tot);
+}
+/**
+ * Rebalanceo (Config.politica.sobre). Para cada clase arriba de su máximo (menos dólares, que se resuelve con el aporte): cuánto
+ * vender y adónde va, con el costo estimado de vender y de comprar (Config.motor.costoClase). 'vender': el exceso sobre el objetivo;
+ * 'diluir': nada mientras lleve menos de seis cierres de mes arriba (los aportes la diluyen) y después un tercio del exceso por mes;
+ * 'nada': no se vende. Lo vendido va a las clases debajo de su objetivo: al índice siempre y a las demás solo si tienen COMPRAR o
+ * ACUMULAR. Debajo del mínimo no se vende otra clase para llegar: se completa con aportes.
+ * { totalUSD, ventas: [{ clase, n, peso, max, excesoUSD, venderUSD, accion, meses, a: [{ clase, n, usd }], costoUSD }], bajos:
+ * [{ clase, n, peso, min, faltaUSD, conCompra }], costoUSD }. null sin política o sin largo plazo.
+ */
+function rebalanceoDe(d, K, o) {
+  const Pol = politicaDe(d, K, o); if (!Pol || !(Pol.totalUSD > 0)) return null;
+  const P = Pol.P, CC = costoClaseDe(d), out = { totalUSD: Pol.totalUSD, ventas: [], bajos: [], costoUSD: 0 };
+  const tasa = c => { let v = 0, t = 0; c.activos.forEach(x => { const a = activoEn(d, x.id), k = a && CC[a.clase] != null ? CC[a.clase] : COSTO_DEF; if (x.usd > 0) { v += x.usd; t += x.usd * k; } }); return v > 0 ? t / v : (c.id === 'cripto' ? (CC.cripto != null ? CC.cripto : COSTO_DEF) : (CC.cedear != null ? CC.cedear : COSTO_DEF)); };
+  const conCompra = id => id === 'indices' || id === 'dolares' || comprablesDe(d, K, P, id, o).length > 0;
+  // Cierres de mes seguidos (hacia atrás) con la clase arriba de su máximo, hasta 6
+  const mesesArriba = id => {
+    let n = 0, ym = String(K.fecha || '').slice(0, 7); if (!/^\d{4}-\d{2}$/.test(ym)) return 0;
+    for (let i = 0; i < 6; i++) {
+      ym = ymMas(ym, -1); const f = finDeMes(ym), Ki = carteraLiteDe(d, f, mepEnDe(d, f), { exacto: true }); if (!(Ki.totalUSD > 0)) break;
+      const Pi = politicaDe(d, Ki, o), c = Pi ? Pi.clases.filter(x => x.id === id)[0] : null; if (!c || c.estado !== 'sobreMax') break;
+      n++;
+    }
+    return n;
+  };
+  const destinos = Pol.clases.filter(c => c.estado !== 'fuera' && c.lugarObj > 1e-9 && conCompra(c.id));
+  for (const c of Pol.clases) {
+    if (c.estado === 'bajoMin') out.bajos.push({ clase: c.id, n: c.n, peso: c.peso, min: c.min, faltaUSD: c.lugarObj, conCompra: conCompra(c.id) });
+    if (c.estado !== 'sobreMax' || c.id === 'dolares') continue;
+    const meses = P.sobre === 'diluir' ? mesesArriba(c.id) : 0;
+    const vender = P.sobre === 'vender' ? c.desvio : P.sobre === 'diluir' && meses >= 6 ? c.desvio / 3 : 0, v = { clase: c.id, n: c.n, peso: c.peso, max: c.max, excesoUSD: c.desvio, venderUSD: vender, accion: P.sobre, meses: meses, a: [], costoUSD: 0 };
+    if (vender > 0) {
+      const sf = destinos.reduce((t, x) => t + x.lugarObj, 0);
+      if (sf > 0) destinos.forEach(x => v.a.push({ clase: x.id, n: x.n, usd: vender * x.lugarObj / sf }));
+      else { const ix = Pol.clases.filter(x => x.id === 'indices')[0]; v.a.push({ clase: 'indices', n: ix ? ix.n : 'Índices amplios', usd: vender }); }
+      v.costoUSD = vender * tasa(c) + v.a.reduce((t, x) => t + (x.clase === 'dolares' ? 0 : x.usd * tasa(Pol.clases.filter(y => y.id === x.clase)[0])), 0);
+      out.costoUSD += v.costoUSD;
+    }
+    out.ventas.push(v);
+  }
+  return out;
+}
+/**
+ * El plan de la venta del lote (Config.politica.lote), en US$. Con emergenciaPrimero, el neto completa primero los gastos
+ * previsibles y el fondo de emergencia; del resto entra "ahora" al cobrar y lo demás en cuotas mensuales iguales (la última lleva el
+ * redondeo). Mientras esperan, las cuotas quedan en dólares y no cuentan para el máximo de dólares del largo plazo.
+ * ctx: { faltaPrevUSD, faltaEmergUSD, fecha (la del cobro) }. La suma de todo es el neto.
+ */
+function planLoteDe(P, netoUSD, ctx) {
+  ctx = ctx || {};
+  const Lt = (P && P.lote) || POLITICA_DEF.lote, cc = x => Math.round(x * 100), neto = Math.max(0, cc(Number(netoUSD) || 0));
+  const prev = Lt.emergenciaPrimero ? Math.min(neto, Math.max(0, cc(Number(ctx.faltaPrevUSD) || 0))) : 0;
+  const emer = Lt.emergenciaPrimero ? Math.min(neto - prev, Math.max(0, cc(Number(ctx.faltaEmergUSD) || 0))) : 0;
+  const resto = neto - prev - emer, n = Math.max(0, Math.round(Number(Lt.cuotas) || 0)), ahora = n ? Math.round(resto * Math.max(0, Math.min(1, Number(Lt.ahora) || 0))) : resto;
+  const cuota = n ? Math.round((resto - ahora) / n) : 0, fecha = FECHA.test(String(ctx.fecha || '')) ? ctx.fecha : '', cuotas = [];
+  for (let i = 1; i <= n; i++) cuotas.push({ n: i, fecha: fecha ? fechaMasMeses(fecha, i) : '', usd: (i < n ? cuota : resto - ahora - cuota * (n - 1)) / 100 });
+  return { netoUSD: neto / 100, emergenciaPrimero: !!Lt.emergenciaPrimero, previsiblesUSD: prev / 100, emergenciaUSD: emer / 100, largoUSD: resto / 100, ahoraUSD: ahora / 100, fecha: fecha, cuotas: cuotas, esperaUSD: (resto - ahora) / 100 };
+}
+/**
+ * Aportes netos anotados en las cuentas de inversión después de "desde" y hasta "hasta" (operaciones de tipo aporte, menos los
+ * retiros): { usd (los pesos, al MEP de su día), ars (los dólares, al MEP que se pasa), n }. La parte de una cuenta asignada al fondo
+ * de emergencia o a los previsibles no cuenta: esa plata no salió de las reservas.
+ */
+function aportesAnotadosDe(d, desde, hasta, mep) {
+  const R = reservadoDe(d), out = { usd: 0, ars: 0, n: 0 }, parte = {};
+  invDeD(d).cuentas.forEach(c => { let r = 0; String(c.pn || '').split(',').forEach(id => { const x = R[id.trim()] || 0; if (x > r) r = x; }); parte[c.id] = 1 - r; });
+  for (const o of invDeD(d).ops) {
+    if ((o.tipo !== 'aporte' && o.tipo !== 'retiro') || !(o.fecha > desde) || !(o.fecha <= hasta) || parte[o.cuenta] == null) continue;
+    const n = (Number(o.neto) || 0) * (o.tipo === 'retiro' ? -1 : 1) * parte[o.cuenta]; if (!n) continue;
+    const m = mepEnDe(d, o.fecha);
+    if (o.moneda === 'USD') { out.usd += n; out.ars += n * (mep > 0 ? mep : m); } else { out.ars += n; out.usd += m > 0 ? n / m : 0; }
+    out.n++;
+  }
+  return out;
+}
+/** Lo anotado cubre el aporte si llega al 95% (los pesos pasan a dólares con el MEP de cada día). */
+const APORTE_CUBRE = 0.95;
+const aporteCubierto = (anotadoUSD, largoUSD) => !(largoUSD > 0.5) || anotadoUSD >= largoUSD * APORTE_CUBRE - 0.5;
+/**
+ * ¿Hay que avisar "ya se puede repartir el aporte"? La app deja en Config.motorCtx.aporte lo que midió con el último balance:
+ * { balance: 'aaaa-mm', montoUSD, largoUSD }. Avisa si ese balance es de un mes terminado, lo que va al largo plazo llega al mínimo
+ * de una compra y los aportes anotados desde ese cierre no lo cubren. { k, balance } (k: la marca para avisar una sola vez) o null.
+ */
+function avisoAporteDe(d, hoy) {
+  const P = politicaCfgDe(d), a = d && d.cfg && d.cfg.motorCtx ? d.cfg.motorCtx.aporte : null;
+  if (!P || !a || !/^\d{4}-\d{2}$/.test(String(a.balance || '')) || !(Number(a.largoUSD) >= P.cascada.minimoUSD)) return null;
+  const desde = finDeMes(a.balance); if (!(hoy > desde) || diasEntre(desde, hoy) > 45) return null;
+  if (aporteCubierto(aportesAnotadosDe(d, desde, hoy, tcMepDe(d)).usd, Number(a.largoUSD))) return null;
+  return { k: 'aporte:' + a.balance, balance: a.balance };
 }
 
 /* ───────── Alertas con reglas (Config.reglasInv) ───────── */
@@ -1296,6 +1536,7 @@ return {
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, corregirSerie, splitTxt, ADR_AR, distEdicion, basesBYMA, accionesBase, accionesParecidas,
   cagr, multiplos, umbralesDe, carteraLiteDe, invDeD,
   POLITICA_DEF, politicaCon, politicaCfgDe, politicaError, claseDe, metasListaDe, reservadoDe, politicaDe, custodiasDe,
+  aporteDe, rebalanceoDe, planLoteDe, aportesAnotadosDe, aporteCubierto, avisoAporteDe, comprablesDe, indiceSugeridoDe, costoClaseDe, finDeMes,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, factorOp, ordenOps, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
   splitsDe, factorEntreDe, posConSplits, diarioConSplits, cclEnDe, revisionPrecioDe, escalonesCedear, ratiosPendientesDe, SALTO_RATIO,
   cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
