@@ -4,12 +4,13 @@
  * activo con el mismo código que la app y el servidor (skill evaluar-activo).
  *
  * Uso:  node tools/motor-cli.js TICKER [--clase cedear|accion|cripto] [--plazo corto|mediano|largo] [--json] [--salida archivo.json]
+ *   --entrada archivo.json guarda lo que recibe MOTOR.evaluar (series, referencias, balances), para volver a evaluar con una cartera.
  *   Evalúa los tres plazos (corto, mediano y largo) y muestra el detalle del principal (el mejor para entrar) o del de --plazo.
  *   cedear (por defecto): TICKER es la acción en EE. UU. (AAPL, BRK-B, SPY); los balances salen de docs/fund/TICKER.json.
  *   accion: TICKER es la acción argentina (GGAL, YPFD); se analiza en US$ al CCL de cada día, con el riesgo país.
  *   cripto: TICKER es el símbolo (BTC, ETH, SOL), en US$, sin la vela del día (cierra a las 21 h de Argentina).
  *
- * Sin cartera: no hay tamaño ni compuertas de concentración, fondo de emergencia o riesgo abierto (eso lo calcula el servidor
+ * Sin cartera: no hay tamaño ni compuertas de concentración, de política (la clase en su tope), fondo de emergencia o riesgo abierto (eso lo calcula el servidor
  * con los datos de la familia). Sin historia: arranca recorriendo las últimas 30 ruedas, como el servidor la primera vez.
  * Fuentes: Yahoo Finance (velas, ^TNX), data912 (BYMA), ArgentinaDatos (CCL y riesgo país), Coinbase, CoinMetrics (MVRV),
  * alternative.me (miedo y codicia) y Nasdaq (fecha de resultados).
@@ -29,7 +30,7 @@ const hoy = new Date().toISOString().slice(0, 10), desde = new Date(Date.now() -
 const red = x => { const n = Number(x); return n ? Number(n.toPrecision(6)) : 0; };
 /** En qué difiere de lo que ve la familia (el veredicto guardado lo calcula el servidor a las 19 h); va al final de la salida y en --json. */
 const DIFIERE = ['En qué difiere del veredicto del servidor (el que ve la familia):',
-  'sin cartera ni Config.motor: no hay tamaño ni compuertas de concentración, fondo de emergencia o riesgo abierto;',
+  'sin cartera, Config.motor ni Config.politica: no hay tamaño ni compuertas de concentración, de política (la clase en su tope), fondo de emergencia o riesgo abierto;',
   'sin memoria: arranca recorriendo las últimas 30 ruedas, y el servidor sigue con el estado guardado (un cambio pide confirmación);',
   'la fecha es la de hoy en UTC (después de las 21 h de Argentina ya es mañana);',
   'el cedear no usa su serie de BYMA ni el ratio: no hay brecha ni niveles en pesos, ni orden con límite;',
@@ -99,7 +100,9 @@ const intento = async (nombre, fn) => { try { return await fn(); } catch (e) { c
       return {};
     }) || { estado: 'falla' };
   }
-  const o0 = MOTOR.evaluar({ hoy, activo, horizonte: null, serie, ref, fund, resultados, cartera: null, posicion: null, precioLocal: null, mep: 0, previo: null, config: null });
+  const entrada = { hoy, activo, horizonte: null, serie, ref, fund, resultados, cartera: null, posicion: null, precioLocal: null, mep: 0, previo: null, config: null };
+  if (arg('entrada')) fs.writeFileSync(arg('entrada'), JSON.stringify(entrada));
+  const o0 = MOTOR.evaluar(entrada);
   if (arg('salida')) fs.writeFileSync(arg('salida'), JSON.stringify(o0, null, 1));
   if (process.argv.includes('--json')) { console.log(JSON.stringify(Object.assign({ difiereDelServidor: DIFIERE.slice(1) }, o0), null, 1)); return; }
   const p = x => x == null ? '—' : (x > 0 ? '+' : '') + Math.round(x);

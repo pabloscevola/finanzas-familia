@@ -715,7 +715,8 @@ const POLITICA_DEF = {
   // "mitad"; minimoUSD: no se compra por menos (se junta); brechaMax: con el CCL más arriba del MEP que esto, los cedears esperan.
   cascada: { bajo: 3, mitad: 0.5, minimoUSD: 300, brechaMax: 0.08 },
   // La venta del lote: si completa primero el fondo y los previsibles, qué parte del resto entra al cobrar y en cuántas cuotas mensuales lo demás.
-  lote: { emergenciaPrimero: true, ahora: 1 / 3, cuotas: 6 }
+  // cobro (opcional, se carga cuando se vende): la fecha en que se cobró; con ella el servidor avisa el día de cada cuota.
+  lote: { emergenciaPrimero: true, ahora: 1 / 3, cuotas: 6, cobro: '' }
 };
 const POL_EPS = 0.0005;
 const POL_SOBRE = ['diluir', 'nada', 'vender'], POL_CUSTODIA = ['broker', 'exchange', 'presta'];
@@ -732,7 +733,7 @@ function politicaCon(P) {
     clases: D.clases.map(c => { const x = gc.filter(y => y && y.id === c.id)[0] || {}; return { id: c.id, n: c.n, obj: numOr(x.obj, c.obj), min: numOr(x.min, c.min), max: numOr(x.max, c.max) }; }),
     mapa, custodia: cust, sobre: POL_SOBRE.indexOf(g.sobre) >= 0 ? g.sobre : D.sobre,
     cascada: { bajo: numOr(gk.bajo, D.cascada.bajo), mitad: numOr(gk.mitad, D.cascada.mitad), minimoUSD: numOr(gk.minimoUSD, D.cascada.minimoUSD), brechaMax: numOr(gk.brechaMax, D.cascada.brechaMax) },
-    lote: { emergenciaPrimero: gl.emergenciaPrimero == null ? D.lote.emergenciaPrimero : !!gl.emergenciaPrimero, ahora: nCuotas ? numOr(gl.ahora, D.lote.ahora) : 1, cuotas: nCuotas },
+    lote: { emergenciaPrimero: gl.emergenciaPrimero == null ? D.lote.emergenciaPrimero : !!gl.emergenciaPrimero, ahora: nCuotas ? numOr(gl.ahora, D.lote.ahora) : 1, cuotas: nCuotas, cobro: FECHA.test(String(gl.cobro || '')) ? String(gl.cobro) : '' },
     topes: { accion: numOr(gt.accion, D.topes.accion), exchanges: numOr(gt.exchanges, D.topes.exchanges), stable: numOr(gt.stable, D.topes.stable),
       plataforma: { broker: numOr(gp.broker, D.topes.plataforma.broker), exchange: numOr(gp.exchange, D.topes.plataforma.exchange), presta: numOr(gp.presta, D.topes.plataforma.presta) } } };
 }
@@ -1085,6 +1086,44 @@ function avisoAporteDe(d, hoy) {
   const desde = finDeMes(a.balance); if (!(hoy > desde) || diasEntre(desde, hoy) > 45) return null;
   if (aporteCubierto(aportesAnotadosDe(d, desde, hoy, tcMepDe(d)).usd, Number(a.largoUSD))) return null;
   return { k: 'aporte:' + a.balance, balance: a.balance };
+}
+/**
+ * Aviso "X se salió de su banda" (motor 2.2.0): las clases de la política que cerraron el día arriba de su máximo o debajo de su
+ * mínimo. E es el estado de los avisos y se modifica: la marca "banda:<clase>:<lado>" queda (con la fecha del día) mientras la clase
+ * siga afuera, se conserva si volvió a la banda por menos de un punto (para que no avise un día sí y otro no) y se borra cuando vuelve
+ * bien adentro. Devuelve null si no hay nada nuevo o falta un dato (sin política, sin largo plazo o con un activo sin precio: las
+ * marcas no se tocan); si no, { clases: [{ id, n, lado }], titulo, cuerpo }, sin montos ni porcentajes.
+ */
+function avisoBandasDe(d, hoy, mep, E) {
+  if (!politicaCfgDe(d) || !(mep > 0) || !E) return null;
+  const Pol = politicaDe(d, carteraLiteDe(d, hoy, mep));
+  if (!Pol || !(Pol.totalUSD > 0) || Pol.sinPrecio.length) return null;
+  const CERCA = 0.01, nuevas = [], sigue = {};
+  for (const c of Pol.clases) {
+    if (c.estado === 'fuera' || c.peso == null) continue;
+    const lado = c.estado === 'sobreMax' ? 'sobre' : c.estado === 'bajoMin' ? 'bajo' : '', kS = 'banda:' + c.id + ':sobre', kB = 'banda:' + c.id + ':bajo';
+    if (lado) { const k = lado === 'sobre' ? kS : kB; if (!E[k]) nuevas.push({ id: c.id, n: c.n, lado }); E[k] = hoy; sigue[k] = 1; }
+    if (E[kS] && c.peso > c.max - CERCA) sigue[kS] = 1;
+    if (E[kB] && c.peso < c.min + CERCA) sigue[kB] = 1;
+  }
+  Object.keys(E).forEach(k => { if (k.indexOf('banda:') === 0 && !sigue[k]) delete E[k]; });
+  if (!nuevas.length) return null;
+  const plural = x => /s$/.test(x.n.split(' ')[0]), donde = x => x.lado === 'sobre' ? 'arriba de su máximo' : 'debajo de su mínimo';
+  const lista = L => L.length < 2 ? L.join('') : L.slice(0, -1).join(', ') + ' y ' + L[L.length - 1];
+  const uno = nuevas.length === 1 ? nuevas[0] : null;
+  return { clases: nuevas, titulo: lista(nuevas.map(x => x.n)) + (uno && !plural(uno) ? ' se salió' : ' se salieron') + ' de su banda',
+    cuerpo: (uno ? (plural(uno) ? 'Cerraron' : 'Cerró') + ' el día ' + donde(uno) : nuevas.map(x => x.n + ', ' + donde(x)).join('; ')) + '. En Inversiones está qué hacer.' };
+}
+/**
+ * ¿Hoy entra una cuota del plan del lote? Hace falta la fecha de cobro (Config.politica.lote.cobro) y un plan en cuotas: la cuota i
+ * vence i meses después del cobro (el 31 pasa al último día del mes). Avisa ese día, o hasta 3 días después si el servidor no corrió.
+ * { k: 'lote:<fecha>', n, de, fecha } o null.
+ */
+function avisoLoteDe(d, hoy) {
+  const P = politicaCfgDe(d), Lt = P && P.lote;
+  if (!Lt || !(Lt.cuotas > 0) || !FECHA.test(String(Lt.cobro || '')) || !FECHA.test(String(hoy || ''))) return null;
+  for (let i = 1; i <= Lt.cuotas; i++) { const f = fechaMasMeses(Lt.cobro, i); if (hoy >= f && diasEntre(f, hoy) <= 3) return { k: 'lote:' + f, n: i, de: Lt.cuotas, fecha: f }; }
+  return null;
 }
 
 /* ───────── Alertas con reglas (Config.reglasInv) ───────── */
@@ -1536,7 +1575,7 @@ return {
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, corregirSerie, splitTxt, ADR_AR, distEdicion, basesBYMA, accionesBase, accionesParecidas,
   cagr, multiplos, umbralesDe, carteraLiteDe, invDeD,
   POLITICA_DEF, politicaCon, politicaCfgDe, politicaError, claseDe, metasListaDe, reservadoDe, politicaDe, custodiasDe,
-  aporteDe, rebalanceoDe, planLoteDe, aportesAnotadosDe, aporteCubierto, avisoAporteDe, comprablesDe, indiceSugeridoDe, costoClaseDe, finDeMes,
+  aporteDe, rebalanceoDe, planLoteDe, aportesAnotadosDe, aporteCubierto, avisoAporteDe, avisoBandasDe, avisoLoteDe, comprablesDe, indiceSugeridoDe, costoClaseDe, finDeMes,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, factorOp, ordenOps, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
   splitsDe, factorEntreDe, posConSplits, diarioConSplits, cclEnDe, revisionPrecioDe, escalonesCedear, ratiosPendientesDe, SALTO_RATIO,
   cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,

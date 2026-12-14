@@ -7,7 +7,7 @@
    Sin pantalla, sin red y sin datos. Usa NUCLEO (nucleo.js), que se carga antes. Sin encadenamiento opcional ni fusión de nulos. */
 var MOTOR = (function () {
 'use strict';
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 
 /* ───────── Parámetros (los cortes de cada factor no se calibran; ver la sección 5.5 del diseño) ───────── */
 const PARAM = {
@@ -58,6 +58,8 @@ const r2 = x => x == null || !isFinite(x) ? null : Math.round(x * 100) / 100;
 const num = (x, d) => NUCLEO.numS(x, d);
 const pctT = (x, d) => x == null || !isFinite(x) ? '—' : (x < 0 ? '−' : '') + Math.abs(x * 100).toFixed(d == null ? 0 : d).replace('.', ',') + '%';
 const ppT = x => (x >= 0 ? '+' : '−') + Math.abs(x * 100).toFixed(1).replace('.', ',') + ' pp';
+/** Porcentaje de una banda de la política: con un decimal solo si hace falta (15%; 7,5%). */
+const pctB = x => pctT(x, x != null && isFinite(x) && Math.abs(x * 100 - Math.round(x * 100)) > 0.05 ? 1 : 0);
 const vecesT = x => num(x, 1) + ' veces';
 const pT = (x, mon) => (mon || 'US$') + ' ' + NUCLEO.fmtP(x);
 const ddmm = f => f ? f.slice(8, 10) + '/' + f.slice(5, 7) : '';
@@ -463,29 +465,49 @@ function paso(E, f, puntaje, enCartera, horizonte, idxDe) {
 }
 
 /* ───────── Tamaño por riesgo ───────── */
+/**
+ * Con la política (o.politica, motor 2.2.0) el total es el largo plazo y los topes salen de ella: lo que le falta a la clase para su
+ * máximo (`politica`, que reemplaza al tope de cripto de los umbrales), una acción contra su tope, y la plataforma contra el tope de su
+ * tipo de custodia y todos los exchanges juntos, sobre el patrimonio financiero. Sin política, los umbrales de siempre.
+ */
 function tamano(o) {
-  const C = o.cfg, K = o.cartera;
-  if (!K || !(K.totalUSD > 0)) return { sin: 'sin cartera de inversiones medida' };
+  const C = o.cfg, K = o.cartera, Pk = o.politica || null, de = Pk ? ' del largo plazo' : ' de la cartera';
+  if (!K || !(K.totalUSD > 0)) return { sin: Pk ? 'sin largo plazo medido' : 'sin cartera de inversiones medida' };
   const T = K.totalUSD, notas = [];
   let r = C.riesgo;
   const fondoMitad = o.fondo === 'mitad', bajista = o.regimen < 0;
   if (fondoMitad || bajista) { r = r / 2; notas.push(fondoMitad ? 'mitad de tamaño: el fondo de emergencia está entre 3 meses y la meta' : 'mitad de tamaño: régimen general bajista (' + o.refNom + ' debajo de su media de 200)'); }
   const dNom = o.indice ? PARAM.indiceCaida : (o.entrada - o.stop) / o.entrada, dist = o.indice ? dNom + 2 * o.costo : dNom * C.desliz + 2 * o.costo;
   if (!(dist > 0)) return { sin: 'sin distancia al stop' };
-  const topes = [{ k: 'riesgo', usd: r * T / dist, txt: 'riesgo de ' + pctT(r, 1) + ' de la cartera' }];
-  topes.push({ k: 'concentracion', usd: o.umbral * T - o.valorActual, txt: 'tope de ' + pctT(o.umbral) + ' por activo' });
-  if (o.clase === 'cripto') topes.push({ k: 'clase', usd: o.umbralCripto * T - (K.clases.cripto || 0), txt: 'tope de ' + pctT(o.umbralCripto) + ' en cripto' });
-  if (o.plataforma && K.plataformas[o.plataforma] != null) topes.push({ k: 'plataforma', usd: o.umbralPlat * T - K.plataformas[o.plataforma], txt: 'tope de ' + pctT(o.umbralPlat) + ' por plataforma' });
+  const topes = [{ k: 'riesgo', usd: r * T / dist, txt: 'riesgo de ' + pctT(r, 1) + de }];
+  // Con política, lo que no es una acción (índices amplios, cripto, oro) no tiene tope propio: lo limita el máximo de su clase.
+  if (!(Pk && o.clasePol && !o.esAccion)) topes.push({ k: 'concentracion', usd: o.umbral * T - o.valorActual, txt: !Pk ? 'tope de ' + pctT(o.umbral) + ' por activo' : o.esAccion ? 'tope de ' + pctB(o.umbral) + ' del largo plazo por acción' : 'tope de ' + pctB(o.umbral) + ' del largo plazo' });
+  if (Pk) {
+    const CP = o.clasePol;
+    if (CP) topes.push({ k: 'politica', usd: CP.max * T - CP.valor, txt: 'lo que le falta a ' + CP.n + ' para su máximo de ' + pctB(CP.max) + ' del largo plazo' });
+    const fin = Pk.finUSD > 0 ? Pk.finUSD : 0, cu = Pk.custodia || {}, TP = (Pk.topes && Pk.topes.plataforma) || {};
+    const enCuenta = !!(o.plataforma && K.plataformas[o.plataforma] != null), tipo = enCuenta ? cu[o.plataforma] || 'broker' : o.clase === 'cripto' ? 'exchange' : null;
+    if (fin > 0 && enCuenta && TP[tipo] != null) topes.push({ k: 'plataforma', usd: TP[tipo] * fin - K.plataformas[o.plataforma], txt: 'tope de ' + pctB(TP[tipo]) + ' del patrimonio financiero en ' + (tipo === 'broker' ? 'un broker' : tipo === 'presta' ? 'una plataforma que presta los fondos' : 'un exchange') });
+    if (fin > 0 && tipo && tipo !== 'broker' && Pk.topes.exchanges != null) {
+      let ex = 0; for (const c in K.plataformas) if ((cu[c] || 'broker') !== 'broker') ex += K.plataformas[c];
+      topes.push({ k: 'exchanges', usd: Pk.topes.exchanges * fin - ex, txt: 'tope de ' + pctB(Pk.topes.exchanges) + ' del patrimonio financiero entre todos los exchanges' });
+    }
+  } else {
+    if (o.clase === 'cripto') topes.push({ k: 'clase', usd: o.umbralCripto * T - (K.clases.cripto || 0), txt: 'tope de ' + pctT(o.umbralCripto) + ' en cripto' });
+    if (o.plataforma && K.plataformas[o.plataforma] != null) topes.push({ k: 'plataforma', usd: o.umbralPlat * T - K.plataformas[o.plataforma], txt: 'tope de ' + pctT(o.umbralPlat) + ' por plataforma' });
+  }
   if (o.liquidezUSD != null) topes.push({ k: 'liquidez', usd: o.liquidezUSD, txt: o.fondo === 'bajo' ? 'solo el efectivo de las cuentas de inversión (fondo de emergencia bajo)' : 'liquidez invertible' });
   if (o.volumenUSD != null) topes.push({ k: 'volumen', usd: PARAM.volumenTope * o.volumenUSD, txt: '10% del volumen diario en BYMA' });
-  if (!o.indice && C.calor > 0) topes.push({ k: 'calor', usd: (C.calor * T - (K.calorUSD || 0)) / (dNom * C.desliz), txt: 'riesgo abierto total de ' + pctT(C.calor) });
+  if (!o.indice && C.calor > 0) topes.push({ k: 'calor', usd: (C.calor * T - (K.calorUSD || 0)) / (dNom * C.desliz), txt: 'riesgo abierto total de ' + pctT(C.calor) + (Pk ? de : '') });
   topes.forEach(t => { t.usd = Math.max(0, t.usd); });
   const lim = topes.reduce((a, b) => b.usd < a.usd ? b : a);
   const pos = lim.usd;
   let cantidad = null;
   if (o.precioLocal > 0) cantidad = o.local === 'ARS' ? Math.floor(pos * o.mep / o.precioLocal) : Math.floor(pos / o.precioLocal * 1e6) / 1e6;
-  return { riesgoPct: r, riesgoUSD: red(r * T), distancia: red(dist), posUSD: Math.round(pos), pctCartera: r2(pos / T), cantidad, limitante: lim.k, limitanteTxt: lim.txt,
+  const out = { riesgoPct: r, riesgoUSD: red(r * T), distancia: red(dist), posUSD: Math.round(pos), pctCartera: r2(pos / T), cantidad, limitante: lim.k, limitanteTxt: lim.txt,
     topes: topes.map(t => ({ k: t.k, usd: Math.round(t.usd), txt: t.txt })), notas, porRiesgo: Math.round(topes[0].usd) };
+  if (Pk) out.sobre = 'largo'; // el porcentaje es del largo plazo, no de todas las cuentas de inversión
+  return out;
 }
 
 /* ───────── Evaluar ───────── */
@@ -522,10 +544,11 @@ function evaluarHz(ctx) {
   /* Stablecoins: solo compuertas (paridad y plataforma). */
   if (modelo === 'stable') {
     const fuera = B.C.slice(-3).filter(c => c < 0.995 || c > 1.005).length === 3, U = Object.assign({}, N.UMBRALES_DEF, (K && K.umbrales) || {});
-    const platAlta = Object.keys(x.cuentas).filter(c => K.plataformas[c] / K.totalUSD >= U.plataforma);
+    const PkS = K.politica || null, finS = PkS && PkS.finUSD > 0 ? PkS.finUSD : 0, topeS = c => ((PkS.topes && PkS.topes.plataforma) || {})[(PkS.custodia || {})[c] || 'broker'];
+    const platAlta = Object.keys(x.cuentas).filter(c => PkS ? finS > 0 && topeS(c) != null && K.plataformas[c] / finS > topeS(c) : K.plataformas[c] / K.totalUSD >= U.plataforma);
     const est = fuera ? 'reducir' : 'mantener';
     return Object.assign(out, { estado: est, veredicto: GRUPO[est], etiqueta: ETIQUETA[est], puntaje: null, cobertura: 1, bloques: {},
-      accion: fuera ? 'Perdió la paridad tres cierres seguidos (' + num(B.C[u], 4) + '): pasar a otra stablecoin o a dólares.' : 'Mantener: conserva la paridad (' + num(B.C[u], 4) + ').' + (platAlta.length ? ' Ojo: la plataforma pasa el ' + pctT(U.plataforma) + ' de la cartera.' : ''),
+      accion: fuera ? 'Perdió la paridad tres cierres seguidos (' + num(B.C[u], 4) + '): pasar a otra stablecoin o a dólares.' : 'Mantener: conserva la paridad (' + num(B.C[u], 4) + ').' + (platAlta.length ? (PkS ? ' Ojo: la plataforma pasa el ' + pctB(topeS(platAlta[0])) + ' del patrimonio financiero.' : ' Ojo: la plataforma pasa el ' + pctT(U.plataforma) + ' de la cartera.') : ''),
       compuertas: [{ k: 'paridad', dura: true, pasa: !fuera, txt: fuera ? 'fuera de 0,995–1,005 tres cierres seguidos' : 'dentro de 0,995–1,005' }], memoria: null, tesis: { aFavor: [], enContra: [], resumen: '' }, riesgos: [] });
   }
 
@@ -607,7 +630,14 @@ function evaluarHz(ctx) {
 
   /* Compuertas. */
   const U = Object.assign({}, N.UMBRALES_DEF, (K && K.umbrales) || {}), amplio = modelo === 'indice' && PARAM.indicesAmplios.indexOf(subDe(a, D)) >= 0;
-  const umbral = amplio ? Math.max(U.activo, PARAM.umbralIndiceAmplio) : U.activo, peso = enCartera ? x.usd / K.totalUSD : 0;
+  // La política (motor 2.2.0; K.politica lo arma contextoDe con Config.politica): el total es el largo plazo, una acción (cedear de empresa,
+  // ETF que no es índice amplio o acción argentina) tiene su tope propio y lo demás (índices amplios, cripto, oro) se limita por el máximo
+  // de su clase. Los topes de la política solo frenan compras: lo que una clase tiene de más lo decide la política (Config.politica.sobre),
+  // no un REDUCIR del motor. Sin política, los umbrales de siempre.
+  const Pk = K && K.politica ? K.politica : null, clPol = Pk ? N.claseDe(a, { mapa: Pk.mapa || {} }, PARAM.indicesAmplios) : null, CP = Pk && Pk.clases && Pk.clases[clPol] ? Pk.clases[clPol] : null;
+  const esAccion = !!CP && (clPol === 'acciones' || clPol === 'argentina') && (a.clase === 'cedear' || a.clase === 'accion'), porClase = !!CP && !esAccion;
+  const xUsd = x ? (Pk && Pk.activos && Pk.activos[id] ? Pk.activos[id].usd : x.usd) : 0, deK = Pk ? ' del largo plazo' : ' de la cartera';
+  const umbral = CP ? (esAccion ? Pk.topes.accion : CP.max) : amplio ? Math.max(U.activo, PARAM.umbralIndiceAmplio) : U.activo, peso = enCartera && K.totalUSD > 0 ? xUsd / K.totalUSD : 0;
   const G = [], gate = (k, dura, pasa, txt, extra) => { const o = Object.assign({ k, dura, pasa, txt }, extra || {}); G.push(o); return o; };
   const calidad = bl.calidad ? bl.calidad.p : null;
   const corta = B.n < PARAM.ruedasMin;
@@ -624,17 +654,25 @@ function evaluarHz(ctx) {
   const gQuiebre = gate('quiebre', true, !quiebre, quiebre ? (calidad != null && calidad <= PARAM.quiebreCalidad ? 'calidad de ' + num(calidad, 0) : 'pérdida, flujo libre negativo y deuda neta') : 'sin quiebre de calidad');
   const caidaCal = posPlan && posPlan.calidad != null && calidad != null && posPlan.calidad - calidad >= PARAM.calidadCaida;
   const gInv = gate('invalidacion', true, !inv && !caidaCal, inv ? inv.txt + ' (' + pT(g.stop) + ')' : caidaCal ? 'la calidad cayó de ' + num(posPlan.calidad, 0) + ' a ' + num(calidad, 0) + ' desde la entrada' : g ? 'stop vigente ' + pT(g.stop) + (g.tocoTp1 ? ' (subió después del objetivo 1)' : '') : 'sin plan anotado en el diario', { stop: g ? g.stop : null });
-  const gConc = gate('concentracion', true, peso < umbral, 'pesa ' + pctT(peso, 1) + ' de la cartera; tope ' + pctT(umbral), { peso: r2(peso), umbral });
+  // Con política, lo que no es una acción (índices amplios, cripto, oro) no tiene tope propio: lo frena el máximo de su clase (compuerta "politica").
+  const gConc = gate('concentracion', true, porClase || peso < umbral, porClase ? 'pesa ' + pctT(peso, 1) + ' del largo plazo; sin tope propio (lo limita el máximo de su clase)' : Pk ? 'pesa ' + pctT(peso, 1) + ' del largo plazo; tope ' + pctB(umbral) + (esAccion ? ' por acción' : '') : 'pesa ' + pctT(peso, 1) + ' de la cartera; tope ' + pctT(umbral), { peso: r2(peso), umbral });
+  if (Pk) {
+    // La clase en su máximo o arriba: no se compra más de esa clase (COMPRAR pasa a ESPERAR y ACUMULAR a MANTENER).
+    const pc = CP && K.totalUSD > 0 ? CP.valor / K.totalUSD : null, enTope = pc != null && pc >= CP.max - 0.0005;
+    gate('politica', true, !enTope, !CP ? 'no entra en ninguna clase de la política' : pc == null ? 'sin largo plazo medido' : enTope ? 'la clase está en su tope (' + CP.n + ': ' + pctB(pc) + ' de ' + pctB(CP.max) + ')' : CP.n + ': ' + pctB(pc) + ' del largo plazo; máximo ' + pctB(CP.max),
+      { clase: clPol, peso: pc == null ? null : Math.round(pc * 1e4) / 1e4, max: CP ? CP.max : null });
+  }
   const fondoM = K && K.fondoMeses != null ? Number(K.fondoMeses) : null, fondoMeta = K && K.fondoMeta ? Number(K.fondoMeta) : 6;
   const fondo = fondoM == null ? null : fondoM < 3 ? 'bajo' : fondoM < fondoMeta ? 'mitad' : 'ok', fondoFalta = !!K && fondoM == null;
   if (fondoFalta) faltan.push('la medición del fondo de emergencia (se actualiza al abrir Inversiones en la app)');
   else if (K && K.fondoViejo) faltan.push('una medición reciente del fondo de emergencia (la última es del ' + ddmm(K.fondoFecha) + ')');
-  const pesoCripto = K && K.totalUSD > 0 ? (K.clases.cripto || 0) / K.totalUSD : 0;
-  const gClase = gate('clase', true, !(modelo === 'cripto' && pesoCripto >= U.cripto), 'cripto es ' + pctT(pesoCripto) + ' de la cartera; tope ' + pctT(U.cripto));
+  // Sin política, el tope de cripto de los umbrales (solo las monedas). Con política lo reemplaza la compuerta de arriba, con el máximo de la
+  // clase cripto, que también cuenta los cedears de ETF de bitcoin y de ether (IBIT, ETHA).
+  if (!Pk) { const pesoCripto = K && K.totalUSD > 0 ? (K.clases.cripto || 0) / K.totalUSD : 0; gate('clase', true, !(modelo === 'cripto' && pesoCripto >= U.cripto), 'cripto es ' + pctT(pesoCripto) + ' de la cartera; tope ' + pctT(U.cripto)); }
   const cuchillo = t1 && t1.puntos === -2 && tend.p != null && tend.p <= PARAM.cuchilloTendencia && modelo !== 'indice';
   gate('cuchillo', true, !cuchillo, cuchillo ? 'tendencia de ' + num(tend.p, 0) + ' con la media de 200 bajando' : 'sin caída fuerte');
   const calor = K && K.totalUSD > 0 ? (K.calorUSD || 0) / K.totalUSD : 0;
-  gate('calor', true, calor < cfg.calor, 'riesgo abierto de ' + pctT(calor, 1) + ' de la cartera; tope ' + pctT(cfg.calor));
+  gate('calor', true, calor < cfg.calor, 'riesgo abierto de ' + pctT(calor, 1) + deK + '; tope ' + pctT(cfg.calor));
   gate('calidad', true, !(calidadF && calidad != null && calidad < PARAM.calidadMinComprar), calidad == null ? 'sin calidad' : 'calidad de ' + num(calidad, 0));
   // Blandas
   const rbOk = modelo === 'indice' || ((pl.modo === 'retroceso' || pl.modo === 'ruptura') && !pl.sinPlan && pl.rb >= PARAM.plan.rbMin && pl.enZona);
@@ -659,10 +697,13 @@ function evaluarHz(ctx) {
   let volumenUSD = null;
   if ((a.clase === 'cedear' || a.clase === 'accion') && D.serie && D.serie.length > 20 && ctx.mep > 0) { const L = D.serie.slice(-20); volumenUSD = L.reduce((s, z) => s + (Number(z[5]) || 0) * z[4], 0) / 20 / ctx.mep; }
   const entradaT = modelo === 'indice' ? B.C[u] : pl.entrada, stopT = modelo === 'indice' ? null : pl.stop;
-  const liq = K ? (fondo === 'bajo' ? K.efectivoUSD || 0 : (K.liquidezInvertibleUSD == null ? null : Math.max(0, K.liquidezInvertibleUSD) + (K.efectivoUSD || 0))) : null;
+  // Con política, el efectivo de las cuentas de inversión cuenta sin la parte asignada a emergencia o a previsibles: esa plata no es para comprar.
+  const efectivo = K ? (Pk && Pk.efectivoUSD != null ? Math.max(0, Pk.efectivoUSD) : K.efectivoUSD || 0) : 0;
+  const liq = K ? (fondo === 'bajo' ? efectivo : (K.liquidezInvertibleUSD == null ? null : Math.max(0, K.liquidezInvertibleUSD) + efectivo)) : null;
   const plat = x ? Object.keys(x.cuentas).sort((p, q) => x.cuentas[q] - x.cuentas[p])[0] : null;
+  if (Pk && !(Pk.finUSD > 0) && (plat || modelo === 'cripto')) faltan.push('el patrimonio financiero, para medir el tope por plataforma (se mide al abrir Inversiones en la app, con los saldos del balance)');
   const TAM = (modelo === 'indice' || (entradaT > 0 && stopT > 0 && entradaT > stopT)) ? tamano({ cfg, cartera: K, fondo, regimen: regimenGral, refNom: modelo === 'cripto' ? 'BTC' : 'SPY', indice: modelo === 'indice', entrada: entradaT, stop: stopT, costo,
-    umbral, valorActual: x ? x.usd : 0, clase: modelo === 'cripto' ? 'cripto' : a.clase, umbralCripto: U.cripto, plataforma: plat, umbralPlat: U.plataforma, liquidezUSD: liq, volumenUSD,
+    umbral, valorActual: xUsd, clase: modelo === 'cripto' ? 'cripto' : a.clase, umbralCripto: U.cripto, plataforma: plat, umbralPlat: U.plataforma, liquidezUSD: liq, volumenUSD, politica: Pk, clasePol: CP, esAccion,
     precioLocal: modelo === 'indice' || a.clase === 'cedear' || a.clase === 'accion' ? pLoc : B.C[u], local: a.clase === 'cedear' || a.clase === 'accion' ? local : 'USD', mep: ctx.mep }) : null;
   if (TAM && !TAM.sin && TAM.porRiesgo > 0 && volumenUSD != null) gate('liquidez', false, PARAM.volumenTope * volumenUSD >= PARAM.liquidezMin * TAM.porRiesgo, 'volumen medio en BYMA de US$ ' + num(volumenUSD / 1000, 0) + ' mil por día');
   const gFondo = gate('fondo', true, !fondoFalta && !(fondo === 'bajo' && TAM && !TAM.sin && TAM.posUSD < 1), fondoFalta ? 'falta medir el fondo de emergencia: cargá los saldos y la meta de emergencia (se mide al abrir Inversiones en la app)' : fondoM == null ? 'sin medir (sin cartera)' : 'el fondo de emergencia cubre ' + num(fondoM, 1) + ' meses (meta ' + num(fondoMeta, 0) + ')' + (fondo === 'bajo' ? ': solo se compra rotando lo invertido' : ''));
@@ -680,16 +721,17 @@ function evaluarHz(ctx) {
   if (!gQuiebre.pasa) { est = enCartera ? bajar(est === 'esperar' && motivo === 'datos' ? 'esperar' : est) : 'evitar'; motivo = 'quiebre'; }
   if (noIndice) { est = enCartera ? 'reducir' : 'evitar'; motivo = 'producto'; }
   if (!gInv.pasa) { est = 'vender'; motivo = 'invalidacion'; }
-  if (enCartera && peso >= umbral * PARAM.concentracionReducir && ORDEN_CARTERA.indexOf(est) > ORDEN_CARTERA.indexOf('reducir')) { est = 'reducir'; motivo = 'concentracion'; }
+  if (enCartera && !porClase && umbral > 0 && peso >= umbral * PARAM.concentracionReducir && ORDEN_CARTERA.indexOf(est) > ORDEN_CARTERA.indexOf('reducir')) { est = 'reducir'; motivo = 'concentracion'; }
   if (compra()) {
     // El fondo de emergencia va al final: si además falla otra cosa (la relación riesgo/beneficio, el evento…), ese es el motivo que se
     // muestra. Medir el fondo no alcanzaría para comprar.
-    for (const k of ['concentracion', 'clase', 'cuchillo', 'calor', 'calidad', 'rb', 'tamano', 'evento', 'brecha', 'liquidez', 'fondo']) {
+    for (const k of ['concentracion', 'politica', 'clase', 'cuchillo', 'calor', 'calidad', 'rb', 'tamano', 'evento', 'brecha', 'liquidez', 'fondo']) {
       const o = G.find(z => z.k === k); if (!o || o.pasa) continue;
       if (k === 'concentracion' && est === 'comprar') continue;
       frenar(k); break;
     }
-    if (est === 'acumular' && peso >= PARAM.pesoMaxAcumular * umbral) frenar('peso');
+    // "Ya pesa cerca del tope": para un activo con tope propio. Lo que se limita por su clase suma hasta el máximo de la clase, con el tramo recortado.
+    if (est === 'acumular' && !porClase && peso >= PARAM.pesoMaxAcumular * umbral) frenar('peso');
   }
   out.estado = est; out.veredicto = GRUPO[est]; out.etiqueta = ETIQUETA[est]; out.motivo = motivo;
   out.compuertas = G.map(z => Object.assign({}, z));
@@ -714,8 +756,14 @@ function evaluarHz(ctx) {
     if (noIndice) out.tesis.enContra.unshift('producto inverso o apalancado: pierde valor con el tiempo'); else if (amplio) out.tesis.aFavor.unshift('índice amplio: se acumula con cualquier tendencia');
     out.tesis.resumen = noIndice ? 'Producto inverso o apalancado: no es un índice para acumular.' : amplio ? 'Índice amplio: se acumula siempre.' : idxOk ? 'Tendencia de fondo positiva: se acumula.' : 'Tendencia de fondo negativa: espera.';
   }
-  out.riesgos = modelo === 'indice' ? riesgosIndice(t1, { noIndice, amplio, idxOk, enCartera, regimenGral, peso, umbral }) : sensibilidad(bloquesOut, pesos, E, enCartera, est, { B, u, g, peso, umbral, ruedasRes, fRes, pl });
-  out.accion = accionTxt(out, pl, g, inv, { enPesos, aPesos, peso, umbral, x, K, est, fRes, amplio });
+  out.riesgos = modelo === 'indice' ? riesgosIndice(t1, { noIndice, amplio, idxOk, enCartera, regimenGral, peso, umbral, deK, porClase }) : sensibilidad(bloquesOut, pesos, E, enCartera, est, { B, u, g, peso, umbral, ruedasRes, fRes, pl, deK, porClase });
+  // Qué lo cambiaría, por la política: la clase en su tope (lo que frena la compra) o a menos de dos puntos de su máximo.
+  { const gp = G.filter(z => z.k === 'politica')[0];
+    if (gp && gp.peso != null && gp.max != null && CP) {
+      if (!gp.pasa && motivo === 'politica') out.riesgos.unshift({ k: 'politica', si: 'Si ' + CP.n + ' baja de ' + pctB(gp.max) + ' del largo plazo (hoy ' + pctB(gp.peso) + '), vuelve a ' + (enCartera ? 'ACUMULAR' : 'COMPRAR'), pasaA: enCartera ? 'acumular' : 'comprar' });
+      else if (gp.pasa && gp.peso >= gp.max - 0.02 && (est === 'comprar' || est === 'acumular')) out.riesgos.push({ k: 'politica', si: 'Con ' + CP.n + ' en ' + pctB(gp.max) + ' del largo plazo deja de sumar (hoy ' + pctB(gp.peso) + ')', pasaA: enCartera ? 'mantener' : 'esperar' });
+    } }
+  out.accion = accionTxt(out, pl, g, inv, { enPesos, aPesos, peso, umbral, x, xUsd, K, est, fRes, amplio, deK });
   out.regla = reglaDe(out, pl, g, est);
   if (calidadF && calidad != null) out.calidadHoy = calidad;
 
@@ -854,7 +902,7 @@ function sensibilidad(bloques, pesos, E, enCartera, est, o) {
   if (o.g && o.g.stop > 0 && o.B.C[o.u] - o.g.stop <= (o.B.atr[o.u] || 0)) out.unshift({ k: 'stop', si: 'Si cierra dos ruedas debajo de ' + pT(o.g.stop) + ' (el stop), pasa a VENDER', pasaA: 'vender' });
   else if (o.pl && o.pl.modo === 'retroceso' && !o.pl.sinPlan && !o.pl.enZona && (est === 'esperar' || est === 'comprar' || est === 'mantener')) out.push({ k: 'zona', si: 'Si retrocede a la zona ' + pT(o.pl.zona[0]) + '–' + NUCLEO.fmtP(o.pl.zona[1]) + ' con el puntaje de compra, la entrada queda habilitada', pasaA: 'comprar' });
   else if (o.pl && o.pl.modo === 'giro' && o.pl.disparo) out.push({ k: 'giro', si: 'Si da ' + o.pl.disparoTxt.replace(/^cierre/, 'un cierre') + ', la tendencia deja de ser bajista para el plan', pasaA: null });
-  if (o.peso > 0 && o.peso >= o.umbral - 0.02 && o.peso < o.umbral) out.push({ k: 'concentracion', si: 'Con ' + pctT(o.umbral) + ' de la cartera deja de sumar (hoy ' + pctT(o.peso, 1) + ')', pasaA: 'mantener' });
+  if (!o.porClase && o.peso > 0 && o.peso >= o.umbral - 0.02 && o.peso < o.umbral) out.push({ k: 'concentracion', si: 'Con ' + pctT(o.umbral) + (o.deK || ' de la cartera') + ' deja de sumar (hoy ' + pctT(o.peso, 1) + ')', pasaA: 'mantener' });
   if (o.fRes && o.ruedasRes != null && o.ruedasRes > PARAM.eventoRuedas && o.ruedasRes <= 8) out.push({ k: 'evento', si: 'Desde 5 ruedas antes de los resultados del ' + ddmm(o.fRes) + ', las compras nuevas esperan', pasaA: 'esperar' });
   return out.map(z => Object.assign(z, { si: z.si.charAt(0).toUpperCase() + z.si.slice(1) }));
 }
@@ -868,7 +916,7 @@ function riesgosIndice(t1, X) {
   else if (X.amplio) out.push({ k: 'regimen', si: 'Es un índice amplio: se acumula con cualquier tendencia. ' + (X.regimenGral < 0 ? 'Cuando el S&P 500 (SPY) vuelva a régimen alcista, las compras dejan de ir a la mitad' : 'Si el S&P 500 (SPY) pasa a régimen bajista, las compras van a la mitad'), pasaA: null });
   else if (m && X.idxOk) out.push({ k: 't1', si: 'Si cierra ' + n + ' ruedas seguidas debajo de ' + pT(m * (1 - b)) + ' (2% bajo la media de 200), la tendencia de fondo pasa a negativa y el veredicto, a ' + ETIQUETA[X.enCartera ? 'mantener' : 'esperar'], pasaA: X.enCartera ? 'mantener' : 'esperar' });
   else if (m) out.push({ k: 't1', si: 'Si cierra ' + n + ' ruedas seguidas sobre ' + pT(m * (1 + b)) + ' (2% sobre la media de 200), la tendencia de fondo pasa a positiva y el veredicto, a ' + ETIQUETA[X.enCartera ? 'acumular' : 'comprar'], pasaA: X.enCartera ? 'acumular' : 'comprar' });
-  if (!X.noIndice && X.peso > 0 && X.peso >= X.umbral - 0.02 && X.peso < X.umbral) out.push({ k: 'concentracion', si: 'Con ' + pctT(X.umbral) + ' de la cartera deja de sumar (hoy ' + pctT(X.peso, 1) + ')', pasaA: 'mantener' });
+  if (!X.noIndice && !X.porClase && X.peso > 0 && X.peso >= X.umbral - 0.02 && X.peso < X.umbral) out.push({ k: 'concentracion', si: 'Con ' + pctT(X.umbral) + (X.deK || ' de la cartera') + ' deja de sumar (hoy ' + pctT(X.peso, 1) + ')', pasaA: 'mantener' });
   return out;
 }
 function accionTxt(o, pl, g, inv, X) {
@@ -878,7 +926,7 @@ function accionTxt(o, pl, g, inv, X) {
   if (o.modelo === 'indice') {
     if (est === 'comprar' || est === 'acumular') return (est === 'comprar' ? 'Comprar' : 'Sumar') + ' por tramos: ' + (X.amplio ? 'el índice amplio se acumula siempre' : 'tendencia de fondo positiva') + (o.regimen.alcista === false ? ', más chico con el S&P 500 en régimen bajista' : '') + '.' + t;
     if (o.motivo === 'producto') return (est === 'reducir' ? 'Vender la mitad: ' : 'No entrar: ') + motivoTxt(o) + '.';
-    if (est === 'reducir') return 'Vender hasta bajar al ' + pctT(X.umbral) + ' de la cartera (hoy ' + pctT(X.peso, 1) + '): unos US$ ' + NUCLEO.numAR(Math.max(0, X.x.usd - X.umbral * X.K.totalUSD), 0) + '.';
+    if (est === 'reducir') return 'Vender hasta bajar al ' + pctT(X.umbral) + X.deK + ' (hoy ' + pctT(X.peso, 1) + '): unos US$ ' + NUCLEO.numAR(Math.max(0, X.xUsd - X.umbral * X.K.totalUSD), 0) + '.';
     return (o.enCartera ? 'Mantener sin sumar: ' : 'Esperar: ') + motivoTxt(o) + '.';
   }
   switch (est) {
@@ -889,7 +937,7 @@ function accionTxt(o, pl, g, inv, X) {
     }
     case 'evitar': return 'No entrar: ' + motivoTxt(o) + '.';
     case 'vender': return o.motivo === 'invalidacion' ? 'Vender todo: ' + (inv ? inv.txt + ' (' + pT(g.stop) + ')' : 'se rompió la tesis') + '.' : 'Vender todo: ' + motivoTxt(o) + '.';
-    case 'reducir': return o.motivo === 'concentracion' ? 'Vender hasta bajar al ' + pctT(X.umbral) + ' de la cartera (hoy ' + pctT(X.peso, 1) + '): unos US$ ' + NUCLEO.numAR(Math.max(0, X.x.usd - X.umbral * X.K.totalUSD), 0) + '.' : 'Vender la mitad: ' + motivoTxt(o) + '.';
+    case 'reducir': return o.motivo === 'concentracion' ? 'Vender hasta bajar al ' + pctT(X.umbral) + X.deK + ' (hoy ' + pctT(X.peso, 1) + '): unos US$ ' + NUCLEO.numAR(Math.max(0, X.xUsd - X.umbral * X.K.totalUSD), 0) + '.' : 'Vender la mitad: ' + motivoTxt(o) + '.';
     case 'mantener': return 'Mantener' + (o.motivo !== 'puntaje' ? ' sin sumar: ' + motivoTxt(o) : '') + '.' + (g ? ' Invalidación ' + pT(g.stop) + ps(g.stop) + ' (dos cierres debajo).' : pl && pl.stop && !pl.sinPlan ? ' Stop sugerido ' + pT(pl.stop) + ps(pl.stop) + '.' : '');
     default: return (o.enCartera ? 'Mantener sin sumar: ' : 'Esperar: ') + motivoTxt(o) + '.' + (o.enCartera && g ? ' Invalidación ' + pT(g.stop) + ps(g.stop) + '.' : '');
   }
@@ -900,8 +948,9 @@ function motivoTxt(o) {
     case 'datos': return 'faltan datos (' + (o.faltan.slice(0, 3).join(', ') || G('datos').txt) + ')';
     case 'quiebre': return 'se rompió la calidad (' + G('quiebre').txt + ')';
     case 'concentracion': return G('concentracion').txt;
-    case 'peso': return 'ya pesa ' + pctT(G('concentracion').peso, 1) + ' de la cartera, cerca del tope';
+    case 'peso': return 'ya pesa ' + pctT(G('concentracion').peso, 1) + (G('politica').k ? ' del largo plazo' : ' de la cartera') + ', cerca del tope';
     case 'clase': return G('clase').txt;
+    case 'politica': return G('politica').txt;
     case 'cuchillo': return 'caída fuerte; disparo: ' + (pl.disparoTxt || 'cierre sobre la media de 50 con la media subiendo');
     case 'calor': return G('calor').txt;
     case 'calidad': return 'la calidad no alcanza (' + G('calidad').txt + ')';
@@ -994,8 +1043,31 @@ function calorDe(d, K, hoy, cfg, mep, o) {
   return t;
 }
 /**
+ * La política para el motor (2.2.0): lo que evaluarHz y tamano necesitan de Config.politica, medido sobre la cartera K (carteraLiteDe) con
+ * NUCLEO.politicaDe, la misma cuenta de la tarjeta "Política" de la app. null sin Config.politica: el motor da lo de antes.
+ * { totalUSD (el largo plazo: las cuentas de inversión menos lo asignado a emergencia y a previsibles), carteraUSD, reservadoUSD,
+ *   clases: { id: { n, valor, obj, min, max } }, activos: { id: { clase, usd } } (sin lo reservado), efectivoUSD (el efectivo de las cuentas
+ *   que no está reservado), mapa, topes, custodia: { cuenta: tipo }, finUSD (el patrimonio financiero que midió la app, o null) }.
+ * Quien arma la cartera a mano (el backtest, las pruebas) puede pasar ese mismo objeto en cartera.politica.
+ */
+function politicaK(d, K, mc) {
+  const N = NUCLEO, Pol = K ? N.politicaDe(d, K, { amplios: PARAM.indicesAmplios }) : null; if (!Pol) return null;
+  const P = Pol.P, clases = {}, custodia = {};
+  let ef = 0;
+  for (const c of Pol.clases) {
+    if (c.estado === 'fuera') continue;
+    clases[c.id] = { n: c.n, valor: c.valor, obj: c.obj, min: c.min, max: c.max };
+    if (c.id === 'dolares') for (const z of c.activos) if (N.EFECTIVO[z.id]) ef += z.usd;
+  }
+  for (const c of N.invDeD(d).cuentas) custodia[c.id] = P.custodia[c.id] || (c.modo === 'saldos' ? 'exchange' : 'broker');
+  return { totalUSD: Pol.totalUSD, carteraUSD: Pol.carteraUSD, reservadoUSD: Pol.reservadoUSD, clases, activos: Pol.activos, efectivoUSD: ef, mapa: P.mapa, topes: P.topes, custodia,
+    finUSD: mc && Number(mc.finUSD) > 0 ? Number(mc.finUSD) : null };
+}
+/**
  * Entrada de evaluar() a partir de los datos de la app (getData). o: { hoy, mep, serie, fund, ref, resultados, previo }.
- * Config.motorCtx (lo escribe la app): fondo de emergencia en meses y su meta, y la liquidez invertible en US$; con más de 45 días no se usa.
+ * Config.motorCtx (lo escribe la app): fondo de emergencia en meses y su meta, la liquidez invertible en US$ y, para los topes por
+ * plataforma de la política, el patrimonio financiero en US$ del último balance (finUSD).
+ * Con Config.politica, el total de la cartera (K.totalUSD) pasa a ser el largo plazo (K.carteraUSD guarda el de todas las cuentas).
  */
 function contextoDe(d, id, o) {
   const N = NUCLEO, cfg = (d.cfg && d.cfg.motor) || null, hoy = o.hoy, mep = Number(o.mep) || 0, a = N.activoEn(d, id) || { id, clase: 'otro', moneda: 'USD', base: 1 };
@@ -1005,6 +1077,8 @@ function contextoDe(d, id, o) {
     K.fondoMeses = mcOk && mc.fondoMeses != null ? Number(mc.fondoMeses) : null; K.fondoMeta = mcOk && mc.fondoMeta ? Number(mc.fondoMeta) : null;
     K.liquidezInvertibleUSD = mcOk && mc.liquidezInvertibleUSD != null ? Number(mc.liquidezInvertibleUSD) : null;
     K.fondoFecha = mcOk ? String(mc.actualizado).slice(0, 10) : null; K.fondoViejo = mcOk && N.diasEntre(K.fondoFecha, hoy) > 45; // la última medición sirve, marcada vieja
+    const Pk = politicaK(d, K, mcOk ? mc : null);
+    if (Pk) { K.politica = Pk; K.carteraUSD = K.totalUSD; K.totalUSD = Pk.totalUSD; }
   }
   const D = conTipo(o.serie, o.previo), e = diarioAbierto(d, id), modelo = modeloDe(a, D, o.fund), SB = serieBase(a, D, modelo), pl = N.precioEnDe(d, id, hoy);
   const cierreBase = SB && SB.velas.length ? Number(SB.velas[SB.velas.length - 1][4]) : null, cierreLocal = pl ? pl[1] / (Number(a.base) || 1) : null;
@@ -1034,7 +1108,8 @@ function filas(o, ctx) {
 /** Si un cambio de veredicto merece aviso: todos, salvo las salidas blandas de COMPRAR o ACUMULAR (la zona, el evento, la brecha). */
 function cambioAvisable(o) {
   if (!o || !o.cambio) return false;
-  const c = o.cambio, blandas = ['rb', 'evento', 'brecha', 'liquidez', 'peso', 'tamano'], de = c.deBueno || c.de;
+  // 'politica' (la clase llegó a su tope) es como 'peso' y 'tamano': no queda lugar. Que una compra se frene por eso no avisa; cuando vuelve a COMPRAR, sí.
+  const c = o.cambio, blandas = ['rb', 'evento', 'brecha', 'liquidez', 'peso', 'tamano', 'politica'], de = c.deBueno || c.de;
   if (c.motivo === 'datos' || de === c.a) return false; // una falla de datos de un día no avisa, ni al irse ni al volver
   if (c.version && c.a !== 'vender' && c.a !== 'reducir') return false; // el día que cambia la versión del motor, lo que cambia por la regla nueva no avisa (una venta, sí)
   return !((de === 'comprar' && c.a === 'esperar') || (de === 'acumular' && c.a === 'mantener')) || blandas.indexOf(c.motivo) < 0;
@@ -1042,5 +1117,5 @@ function cambioAvisable(o) {
 
 return { VERSION, PARAM, ETIQUETA, CORTO, GRUPO, NOM_BLOQUE, HORIZONTES, escalon, prep, regimenes, modeloDe, serieBase, factoresCalidad, factoresValuacion, factoresTendencia, factoresPais, factoresCiclo,
   bloque, total, niveles, plan, gestion, invalidada, riesgoAbierto, nivelesDe, planDiario, factorMoneda, porPuntaje, pasarA, paso, tamano, evaluar, evaluarHz, tesis, sensibilidad, cfgDe,
-  tickersSec, diarioAbierto, horizonteDe, precioUSDDe, calorDe, contextoDe, filas, cambioAvisable, avisoDe, resumenTxt };
+  tickersSec, diarioAbierto, horizonteDe, precioUSDDe, calorDe, politicaK, contextoDe, filas, cambioAvisable, avisoDe, resumenTxt };
 })();
