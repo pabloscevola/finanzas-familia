@@ -8,8 +8,9 @@ const { restarDias, diasEntre, addMeses, idxHasta, tir, fmtP, pct1, numS, nc, sm
   usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, splitTxt, ADR_AR, accionesParecidas,
   normTxt, claveComercio, usdDeNota, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, cargosDe, CARGO_MARGEN,
-  factorOp, ordenOps, splitsDe, posConSplits, revisionPrecioDe, ratiosPendientesDe, ipcEntre, umbralesDe, distEdicion } = NUCLEO;
-const VERSION = '1.45.0';
+  factorOp, ordenOps, splitsDe, posConSplits, revisionPrecioDe, ratiosPendientesDe, ipcEntre, umbralesDe, distEdicion,
+  carteraLiteDe, politicaCon, politicaCfgDe, politicaError, claseDe, metasListaDe, politicaDe, custodiasDe } = NUCLEO;
+const VERSION = '1.46.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1687,6 +1688,27 @@ function tjSugerido(t, ym) {
   }
   return s;
 }
+/**
+ * El fondo de emergencia en meses de esenciales, separado en pesos y en dólares, contra la composición de la política
+ * (Config.politica.emergencia: meses en pesos con su banda; el resto de la meta, en dólares). Las tarjetas a pagar se restan de
+ * los pesos (se pagan con pesos); si no alcanzan, de los dólares. em: la meta de emergencia de evalMetas. null sin política.
+ */
+function fondoPartes(em, b) {
+  const P = politicaCfgDe(S.d); if (!P || !em || !(em.esen > 0) || !b || !b.hay) return null;
+  let pesos = 0, dol = 0;
+  for (const f of em.fuentes) { if (S.d.pn.find(x => x.id === f.id)?.moneda === 'USD') dol += f.valor; else pesos += f.valor; }
+  pesos -= b.tj; if (pesos < 0) { dol += pesos; pesos = 0; }
+  const E = P.emergencia, obj = Math.min(E.pesosMeses, em.nE);
+  return { pesos: pesos / em.esen, dolares: Math.max(0, dol) / em.esen, objPesos: obj, minPesos: Math.min(E.pesosMin, obj), maxPesos: Math.max(E.pesosMax, obj), objDolares: em.nE - obj, nE: em.nE };
+}
+function fondoPartesH(F) {
+  if (!F) return '';
+  const m = x => numS(x, 1).replace(/,0$/, ''), w = x => Math.max(0, Math.min(100, x / F.nE * 100));
+  const fila = (n, v, obj, fuera, banda) => `<div class="brow fijo"><span class="n">${n}</span><span class="v num">${m(v)} meses <span class="mut">/ ${m(obj)}</span></span><span class="track"><i class="${fuera ? 'w' : ''}" style="width:${w(v)}%"></i>${banda || ''}<b style="left:${w(obj)}%"></b></span></div>`;
+  const bajo = F.pesos < F.minPesos - 0.05, alto = F.pesos > F.maxPesos + 0.05;
+  return `<h3 style="margin:14px 0 2px">En qué está</h3>${fila('En pesos', F.pesos, F.objPesos, bajo || alto, `<u style="left:${w(F.minPesos)}%;width:${w(F.maxPesos) - w(F.minPesos)}%"></u>`)}${fila('En dólares', F.dolares, F.objDolares, false)}
+    <p class="small mut">Lo elegido: ${m(F.objPesos)} meses en pesos con tasa (entre ${m(F.minPesos)} y ${m(F.maxPesos)}) y ${m(F.objDolares)} en dólares. ${bajo ? `En pesos hay menos de ${m(F.minPesos)}: lo próximo que entre al fondo va en pesos con tasa.` : alto ? `En pesos hay más de ${m(F.maxPesos)}: lo que pase de ${m(F.objPesos)} meses va a dólares.` : 'Los pesos están dentro de lo elegido.'}</p>`;
+}
 /** Balance de un mes con los saldos cargados. "fin" es el patrimonio financiero (sin bienes); "usdNeto", la posición neta en dólares. */
 function balance(ym) {
   const ip = invPN(ym), V = Object.assign({}, S.d.pnv[ym] || {}, ip.V), mep = mepDe(ym);
@@ -1774,7 +1796,7 @@ function vPatrimonio() {
   const ctlH = h; h = '';
   if (esen) h += `<div class="card" style="margin-top:16px"><h2>Fondo de emergencia</h2><p class="mut" style="margin-top:0">Meta: ${nMeta} meses de gastos esenciales (${ars(esen)} por mes, promedio de los últimos meses cerrados).</p>
     <div class="brow" style="cursor:default"><span class="n">Asignado al fondo</span><span class="v num">${u(liqN)} <span class="mut">/ ${u(meta)}</span></span><span class="track"><i class="${liqN < esen * 3 ? 'w' : ''}" style="width:${Math.max(0, Math.min(100, liqN / (meta || 1) * 100))}%"></i><b style="left:${3 / nMeta * 100}%"></b></span></div>
-    <p class="small mut">Lo asignado al fondo (en Inversiones → Metas; si no se eligió, todas las disponibilidades) menos lo que hay que pagar de tarjetas. ${!b.hay ? '' : liqN >= meta ? 'Meta cumplida: lo que exceda puede ir a metas de más largo plazo.' : liqN >= esen * 3 ? 'Cubre más de 3 meses; falta ' + u(meta - liqN) + ' para la meta.' : 'Por debajo de 3 meses: conviene priorizar completarlo.'}</p></div>`;
+    <p class="small mut">Lo asignado al fondo (en Inversiones → Metas; si no se eligió, todas las disponibilidades) menos lo que hay que pagar de tarjetas. ${!b.hay ? '' : liqN >= meta ? 'Meta cumplida: lo que exceda puede ir a metas de más largo plazo.' : liqN >= esen * 3 ? 'Cubre más de 3 meses; falta ' + u(meta - liqN) + ' para la meta.' : 'Por debajo de 3 meses: conviene priorizar completarlo.'}</p>${fondoPartesH(fondoPartes(emM, b))}</div>`;
   const fondoH = h; h = '';
   const ant = (id, mon) => Vp[id] != null ? ' · mes anterior ' + (mon === 'USD' ? usd(Vp[id]) : ars(Vp[id])) : '';
   const inp = (id, mon) => `<input type="text" inputmode="decimal" data-pn="${esc(id)}" data-tenia="${V[id] != null ? 1 : ''}" placeholder="${mon === 'USD' ? 'US$' : '$'}" aria-label="${mon === 'USD' ? 'En dólares' : 'En pesos'}" value="${V[id] != null ? esc(V[id] ? montoTxt(V[id]) : '0') : ''}">`;
@@ -2129,14 +2151,15 @@ function vInversiones() {
     <div><span>Resultado del mes</span><b class="${K.hayR ? (K.res >= 0 ? 'c-pos' : 'c-neg') : ''}">${K.hayR ? usd(K.res) + (K.base > 0 ? ' · ' + pct1(K.res / K.base) : '') : '—'}</b></div>
     <div><span>Precios</span><b>${masViejo ? 'al ' + ddmm(masViejo) : '—'}</b></div></div></div>`;
   if (VR) h += VR.replace('class="card verres"', 'class="card verres" style="margin-top:16px"');
+  const bR = balanceReciente(ym), M = evalMetas(ym, bR), R = hay ? alertasInv(ym, K, M, bR) : null;
+  if (R) h += politicaCard(R.Pol, 'margin-top:16px');
   h += cartelFondo('margin-top:16px');
   if (!hay) h += `<div class="alert info" style="margin-top:16px"><div><b>Para empezar:</b> cargá las tenencias al ${fechaNum(finMes(d))}. En las cuentas por operaciones, un "Saldo inicial" por cada activo y otro por el efectivo en pesos (ARS) y en dólares (USD). En las cuentas por saldos, la cantidad de cada activo al cierre del mes.</div></div>`;
   if (sinPrecio.length) h += `<div class="alert" style="margin-top:16px"><div><b>Sin precio:</b> ${esc(sinPrecio.join(', '))}. No suman en la valuación: cargá el precio en Precios o revisá la fuente del activo.</div></div>`;
   if (viejos.length) h += `<div class="alert" style="margin-top:16px"><div><b>Precios de hace más de 4 días:</b> ${esc(viejos.join(', '))}. Probá "Actualizar ahora" o revisá la fuente.</div></div>`;
   if (faltan.length && (!K.esHoy || Number(hoy().slice(8)) >= 25)) h += `<div class="alert" style="margin-top:16px"><div><b>Faltan los saldos de ${esc(ymNom(ym))}:</b> ${esc(faltan.join(', '))}. Si una cuenta está vacía, guardala en cero.</div></div>`;
   h += `<p class="small mut" style="margin:12px 2px 0">${K.hayR ? 'Resultado = valor al cierre − valor al cierre anterior − aportes netos, en US$ (cada aporte al MEP de su día). Incluye precios, rentas, dividendos, comisiones y el efecto del dólar en lo que está en pesos.' : 'El resultado del mes se calcula desde el segundo cierre: hace falta el valor al cierre anterior.'}</p>`;
-  const bR = balanceReciente(ym), M = evalMetas(ym, bR);
-  h += (hay ? alertasCard(alertasInv(ym, K, M, bR)) : '') + metasCard(ym, M, bR, K) + rendCard(ym) + (hay ? diagCard(ym) : '') + precioCard(K) + cuentasInvCard() + `</div><div>`;
+  h += (R ? alertasCard(R) : '') + metasCard(ym, M, bR, K) + rendCard(ym) + (hay ? diagCard(ym) : '') + precioCard(K) + cuentasInvCard() + `</div><div>`;
   for (const x of K.filas) h += cuentaInvCard(x, K);
   el.innerHTML = h + '</div></div>';
 }
@@ -2192,16 +2215,12 @@ function rendCard(ym) {
 /* ───────── Metas, alertas y diagnóstico (Etapa 2, F5) ───────── */
 const umbrales = () => umbralesDe(S.d); // nucleo.js: los mismos umbrales que usa el servidor
 const NOM_CLASE = Object.fromEntries(CLASES.concat([['efectivo', 'Efectivo']]));
+const POL_ESTADO = { bajoMin: 'debajo del mínimo', bajoObj: 'debajo del objetivo', enBanda: 'en banda', sobreMax: 'arriba del máximo', fuera: 'fuera de la política' };
 const metasCfg = () => cfg().metas || {};
 /** Renglones del balance que pueden respaldar una meta: disponibilidades e inversiones. */
 const pnAsignables = () => S.d.pn.filter(p => p.tipo === 'liquidez' || p.tipo === 'inversion').sort((a, b) => (a.orden || 0) - (b.orden || 0));
-/** Metas guardadas; si todavía no hay, el fondo de emergencia (con todas las disponibilidades) y los gastos previsibles. */
-function metasLista() {
-  const L = (metasCfg().lista || []).slice();
-  if (!L.some(m => m.tipo === 'emergencia')) L.unshift({ id: 'emergencia', tipo: 'emergencia', nombre: 'Fondo de emergencia' });
-  if (!L.some(m => m.tipo === 'previsibles')) L.splice(1, 0, { id: 'previsibles', tipo: 'previsibles', nombre: 'Gastos previsibles', asig: {} });
-  return L.map(m => m.tipo === 'emergencia' && !m.asig ? Object.assign({}, m, { asig: Object.fromEntries(S.d.pn.filter(p => p.tipo === 'liquidez').map(p => [p.id, 100])) }) : m);
-}
+/** Metas guardadas; si todavía no hay, el fondo de emergencia (con todas las disponibilidades) y los gastos previsibles (nucleo.js). */
+const metasLista = () => metasListaDe(S.d);
 /** Último balance con saldos hasta ym (mira hasta 3 meses atrás). */
 function balanceReciente(ym) { for (let y = ym, i = 0; i < 4; i++, y = ymAdd(y, -1)) { const b = balance(y); if (b.hay) return b; } return null; }
 const mesesHasta = (ym, f) => (Number(f.slice(0, 4)) * 12 + Number(f.slice(5, 7))) - (Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)));
@@ -2264,25 +2283,62 @@ function metasCard(ym, M, b, K) {
   }
   return h + `<p class="small mut" style="margin:10px 0 0">El aporte necesario no supone rendimiento (criterio conservador); el de la tasa elegida es solo un escenario. Tocá una meta para editarla.</p></div>`;
 }
-/** Composición de la cartera de inversiones y alertas de concentración y liquidez: dato y umbral, nunca qué hacer. */
-function alertasInv(ym, K, M, b) {
-  const U = umbrales(), A = [], T = K.tot, porAct = {}, porClase = {}, porMon = { ARS: 0, USD: 0 }, porSub = {};
-  for (const x of K.filas) if (x.v) for (const i of x.v.items) if (i.usd != null) {
-    const cl = EFECTIVO[i.id] ? 'efectivo' : i.a.clase || 'otro';
-    porClase[cl] = (porClase[cl] || 0) + i.usd; porMon[i.a.moneda === 'USD' ? 'USD' : 'ARS'] += i.usd;
-    if (!EFECTIVO[i.id]) {
-      porAct[i.id] = (porAct[i.id] || 0) + i.usd;
-      // La concentración se mide por la empresa de fondo: el cedear en pesos y su especie en dólares (X y XD) son la misma acción
-      const k = i.a.clase === 'cedear' && i.a.subyacente ? 'sub:' + String(i.a.subyacente).toUpperCase() : i.id, g = porSub[k] || (porSub[k] = { v: 0, ids: [] });
-      g.v += i.usd; if (!g.ids.includes(i.id)) g.ids.push(i.id);
+/** La cartera resumida de nucleo.js, a la fecha y con el MEP de la pantalla: la misma valuación que usa el motor. */
+const carteraLite = K => carteraLiteDe(S.d, K.fecha, K.mep, { exacto: !K.esHoy, series: S.series || {} });
+/** Porcentaje con un decimal si hace falta (2,5%): las bandas de la política. */
+const pcP = x => x == null || !isFinite(x) ? '—' : String(Math.round(x * 1000) / 10).replace('.', ',') + '%';
+const CUSTODIA_NOM = { broker: 'un broker con custodia en Caja de Valores', exchange: 'un exchange', presta: 'una plataforma que presta los fondos' };
+/**
+ * Alertas de la política (Config.politica), cada una con qué hacer: clases fuera de su banda y una acción sobre su tope (sobre el
+ * largo plazo), y plataformas y stablecoins sobre su tope (sobre el patrimonio financiero del balance b, por tipo de custodia).
+ */
+function alertasPolitica(Pol, L, porSub, b) {
+  const P = Pol.P, A = [], T = Pol.totalUSD, w = txt => A.push({ nivel: 'w', txt });
+  if (T > 0) {
+    const atras = Pol.clases.filter(c => c.estado === 'bajoMin' || c.estado === 'bajoObj').sort((x, y) => x.desvio - y.desvio)[0];
+    for (const c of Pol.clases) {
+      const base = `${esc(c.n)} pesa ${pcP(c.peso)} del largo plazo`;
+      if (c.estado === 'sobreMax' && c.id === 'dolares') w(`${base}; el máximo es ${pcP(c.max)}: no sumar dólares. El aporte va a los índices amplios y lo que espera de más (${usd(c.desvio)}) entra en las clases debajo de su objetivo cuando el motor marque COMPRAR.`);
+      else if (c.estado === 'sobreMax') w(`${base}; el máximo es ${pcP(c.max)}: ` + (P.sobre === 'vender' ? `vender ${usd(c.desvio)}${atras ? ' y pasarlos a ' + esc(atras.n.toLowerCase()) : ''}.`
+        : 'no comprar más; el aporte va al resto.' + (P.sobre === 'diluir' ? ` Si en seis meses sigue arriba, vender el exceso (${usd(c.desvio)}).` : '')));
+      else if (c.estado === 'bajoMin') w(`${base}; el mínimo es ${pcP(c.min)}: faltan ${usd(c.lugarObj)} para el objetivo. Se completa con el aporte${c.id === 'indices' || c.id === 'dolares' ? '' : ' y con lo que el motor marque COMPRAR'}; no se vende otra clase para llegar.`);
+      else if (c.estado === 'fuera') A.push({ nivel: 'i', txt: `${esc(yLista(c.activos.map(x => x.id)))} (${usd(c.valor)}) no entra${c.activos.length > 1 ? 'n' : ''} en ninguna clase de la política.` });
+    }
+    // Una acción (cedear de empresa, ETF que no es índice amplio o acción argentina): el cedear en pesos y su especie en dólares son la misma
+    for (const g of Object.values(porSub)) {
+      const ids = g.ids.slice().sort(), lp = ids.reduce((t, id) => t + (Pol.activos[id] ? Pol.activos[id].usd : 0), 0), a = activoDe(ids[0]) || {}, cl = Pol.activos[ids[0]]?.clase;
+      if ((a.clase === 'cedear' || a.clase === 'accion') && (cl === 'acciones' || cl === 'argentina') && lp / T > P.topes.accion + 0.0005)
+        w(`${esc(yLista(ids))}${ids.length > 1 ? ' (la misma acción, en pesos y en dólares) son' : ' es'} el ${pcP(lp / T)} del largo plazo; el tope para una acción es ${pcP(P.topes.accion)}: no comprar más (${usd(lp - P.topes.accion * T)} arriba del tope).`);
     }
   }
+  const fin = b && b.fin > 0 ? b.fin / b.mep : 0;
+  if (!(fin > 0)) { if (L.totalUSD > 0) A.push({ nivel: 'i', txt: 'Los topes por plataforma se miden sobre el patrimonio financiero: hacen falta los saldos del balance (Patrimonio).' }); return A; }
+  const Cu = custodiasDe(S.d, L, P, fin), de = ' del patrimonio financiero' + (b.ym !== String(L.fecha).slice(0, 7) ? ` (balance de ${esc(ymNom(b.ym).toLowerCase())})` : '');
+  for (const c of Cu.cuentas) if (c.pasa) w(`${esc(c.nombre)} tiene el ${pcP(c.peso)}${de}; el tope para ${CUSTODIA_NOM[c.tipo]} es ${pcP(c.tope)}: no sumar ahí y pasar ${usd(c.excesoUSD)} a otra custodia.`);
+  if (Cu.exchanges.pasa) w(`Los exchanges suman el ${pcP(Cu.exchanges.peso)}${de}; el tope entre todos es ${pcP(Cu.exchanges.tope)}: sobran ${usd(Cu.exchanges.excesoUSD)}. La cripto nueva va al broker, en cedears de ETF de bitcoin o de ether.`);
+  if (Cu.stable.pasa) w(`Las stablecoins son el ${pcP(Cu.stable.peso)}${de}; el tope es ${pcP(Cu.stable.tope)}: pasar ${usd(Cu.stable.excesoUSD)} a dólares en el banco o en el broker.`);
+  return A;
+}
+/**
+ * Composición de la cartera de inversiones y alertas de concentración y liquidez. La valuación es la de nucleo.js (carteraLiteDe),
+ * la misma del motor. Sin Config.politica: dato y umbral (Config.inversiones.umbrales). Con política: cada alerta dice qué hacer.
+ */
+function alertasInv(ym, K, M, b) {
+  const U = umbrales(), A = [], L = carteraLite(K), T = L.totalUSD, porAct = {}, porClase = L.clases, porMon = L.monedas, porSub = {};
+  for (const id of Object.keys(L.activos)) {
+    const x = L.activos[id], a = activoDe(id) || {}; porAct[id] = x.usd;
+    // La concentración se mide por la empresa de fondo: el cedear en pesos y su especie en dólares (X y XD) son la misma acción
+    const k = a.clase === 'cedear' && a.subyacente ? 'sub:' + String(a.subyacente).toUpperCase() : id, g = porSub[k] || (porSub[k] = { v: 0, ids: [] });
+    g.v += x.usd; g.ids.push(id);
+  }
+  const Pol = politicaDe(S.d, L);
   const pc = x => pct(x), sup = (n, x, u, que, son) => A.push({ nivel: 'w', txt: `${n} ${son ? 'son' : 'es'} el ${pc(x)} de la cartera de inversiones; el umbral configurado${que ? ' para ' + que : ''} es ${pc(u)}.` });
-  if (T > 0) {
+  if (Pol) A.push(...alertasPolitica(Pol, L, porSub, b));
+  else if (T > 0) {
     for (const g of Object.values(porSub)) if (g.v / T > U.activo) sup(yLista(g.ids.sort()) + (g.ids.length > 1 ? ' (la misma acción, en pesos y en dólares)' : ''), g.v / T, U.activo, 'un activo', g.ids.length > 1);
-    for (const x of K.filas) if (x.v && x.v.totUSD / T > U.plataforma) sup(x.c.nombre, x.v.totUSD / T, U.plataforma, 'una plataforma');
+    for (const c of INV().cuentas.slice().sort((x, y) => (x.orden || 0) - (y.orden || 0))) if ((L.plataformas[c.id] || 0) / T > U.plataforma) sup(c.nombre, L.plataformas[c.id] / T, U.plataforma, 'una plataforma');
     if ((porClase.cripto || 0) / T > U.cripto) sup('Cripto (sin stablecoins)', porClase.cripto / T, U.cripto);
-    const dAR = ['bono', 'on', 'letra'].reduce((s, k) => s + (porClase[k] || 0), 0);
+    const dAR = ['bono', 'on', 'letra'].reduce((t, k) => t + (porClase[k] || 0), 0);
     if (dAR / T > U.deudaAR) sup('La deuda argentina (bonos, ON y letras)', dAR / T, U.deudaAR);
   }
   for (const x of pagosProximos(15)) A.push({ nivel: 'i', txt: `${x.id} paga el ${fechaNum(x.f)} (o el día hábil siguiente): ${x.moneda === 'USD' ? usd2(x.monto) : ars(x.monto)} por ${cant(x.vn)} nominales (renta ${x.moneda === 'USD' ? usd2(x.renta) : ars(x.renta)}${x.amort > 0.005 ? ', amortización ' + (x.moneda === 'USD' ? usd2(x.amort) : ars(x.amort)) : ''}).` });
@@ -2291,18 +2347,56 @@ function alertasInv(ym, K, M, b) {
   const em = (M || []).find(m => m.tipo === 'emergencia'), pv = (M || []).find(m => m.tipo === 'previsibles');
   if (em && em.esen > 0) { const mc = em.actual / em.esen; if (mc < 3) A.unshift({ nivel: 'x', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses de gastos esenciales: menos de 3.` }); else if (mc < em.nE) A.unshift({ nivel: 'w', txt: `El fondo de emergencia cubre ${mc.toFixed(1).replace('.', ',')} meses; la meta es ${em.nE}.` }); }
   if (b && pv && b.liq < b.tj + pv.objetivo) A.unshift({ nivel: 'w', txt: `Las disponibilidades (${ars(b.liq)}) no cubren las tarjetas a pagar (${ars(b.tj)}) más lo apartado y no gastado de los fondos anuales (${ars(pv.objetivo)}).` });
-  return { A, T, porClase, porMon, porAct, U };
+  return { A, T, porClase, porMon, porAct, U, Pol };
+}
+/**
+ * Tarjeta "Política": una fila por clase del largo plazo, con el peso de hoy (la barra), la banda (la franja), el objetivo (la marca)
+ * y lo que falta o sobra en US$. Sin Config.politica no aparece. Con los importes ocultos quedan los porcentajes.
+ */
+function politicaCard(Pol, est) {
+  if (!Pol) return '';
+  const T = Pol.totalUSD, ctas = Pol.clases.filter(c => c.estado !== 'fuera');
+  let h = `<div class="card pol"${est ? ` style="${est}"` : ''}><h2>Política<small>largo plazo: ${usd(T)}</small></h2>`;
+  if (!(T > 0)) return h + `<p class="small mut" style="margin:0">Todavía no hay largo plazo para medir: ${Pol.carteraUSD > 0 ? 'todo lo invertido está asignado a emergencia o a gastos previsibles (Metas).' : 'faltan las tenencias.'}</p></div>`;
+  const tope = Math.min(1, Math.ceil(Math.max(...ctas.map(c => Math.max(c.max, c.peso || 0))) * 10 - 1e-9) / 10) || 1, w = x => Math.max(0, Math.min(100, x / tope * 100));
+  h += `<p class="small mut" style="margin-top:0">${Pol.reservadoUSD > 0.5 ? `Lo invertido (${usd(Pol.carteraUSD)}) menos lo asignado a emergencia y a gastos previsibles (${usd(Pol.reservadoUSD)}).` : 'Todo lo invertido: ninguna cuenta de inversión está asignada a emergencia ni a gastos previsibles.'}</p>`;
+  for (const c of ctas) {
+    const fuera = c.estado === 'sobreMax' || c.estado === 'bajoMin';
+    const dif = c.estado === 'sobreMax' ? `<b>sobran ${usd(c.desvio)}</b>` : c.estado === 'bajoMin' ? `<b>faltan ${usd(-c.desvio)}</b>` : c.estado === 'bajoObj' ? `faltan ${usd(-c.desvio)}` : c.desvio > 0.5 ? `${usd(c.desvio)} sobre el objetivo` : 'en el objetivo';
+    h += `<div class="brow fijo"><span class="n">${esc(c.n)}</span><span class="v num">${pcP(c.peso)} <span class="mut">/ ${pcP(c.obj)}</span> · ${dif}</span>
+      <span class="track" title="Banda de ${pcP(c.min)} a ${pcP(c.max)}; objetivo ${pcP(c.obj)}"><i class="${fuera ? 'w' : ''}" style="width:${w(c.peso)}%"></i><u style="left:${w(c.min)}%;width:${w(c.max) - w(c.min)}%"></u><b style="left:${w(c.obj)}%"></b></span></div>
+      <p class="small mut" style="margin:-4px 0 10px">Banda de ${pcP(c.min)} a ${pcP(c.max)}${c.activos.length ? ' · ' + c.activos.slice(0, 4).map(x => esc(EFECTIVO[x.id] ? EFECTIVO[x.id].nombre.toLowerCase() : x.id) + ' ' + usd(x.usd)).join(', ') + (c.activos.length > 4 ? ' y ' + (c.activos.length - 4) + ' más' : '') : ''}</p>`;
+  }
+  const otros = Pol.clases.find(c => c.estado === 'fuera');
+  return h + `<p class="small mut" style="margin:6px 0 0">La barra es el peso de hoy; la franja, la banda; la marca, el objetivo.${otros ? ` Fuera de la política: ${esc(yLista(otros.activos.map(x => x.id)))} (${usd(otros.valor)}).` : ''} Las bandas se cambian en Ajustes, "Política de inversión".</p></div>`;
+}
+/** La política con la cartera de hoy (para Análisis): null sin Config.politica o sin el MEP. */
+function politicaHoy() {
+  if (!politicaCfgDe(S.d) || !S.d.inv) return null;
+  const mep = tcMep(); if (!(mep > 0)) return null;
+  return politicaDe(S.d, carteraLiteDe(S.d, hoy(), mep, { series: S.series || {} }));
+}
+/** Línea de la tarjeta del veredicto: la clase del activo en la política, su peso contra el objetivo y el lugar que queda. */
+const claseLinea = a => claseLineaEn(a, politicaHoy());
+function claseLineaEn(a, Pol) {
+  if (!Pol || !a) return '';
+  const cl = claseDe(a, Pol.P), c = Pol.clases.find(x => x.id === cl); if (!c || c.estado === 'fuera') return '';
+  const t = c.peso == null ? `objetivo ${pcP(c.obj)}; todavía no hay largo plazo cargado`
+    : c.estado === 'sobreMax' ? `${pcP(c.peso)} de ${pcP(c.obj)}: arriba del máximo (${pcP(c.max)}), no comprar más`
+    : c.peso < c.obj ? `${pcP(c.peso)} de ${pcP(c.obj)} (lugar para ${usd(c.lugarObj)})`
+    : `${pcP(c.peso)} de ${pcP(c.obj)}: sobre el objetivo; hasta el máximo (${pcP(c.max)}) entran ${usd(c.lugarMax)}`;
+  return `<p class="small mut" style="margin:6px 0 0"><b>Clase:</b> ${esc(c.n.toLowerCase().replace(/^argentina/, 'Argentina'))}, ${t}.</p>`;
 }
 function alertasCard(R, sinLista) {
   const { A, T, porClase, porMon, U } = R;
   let h = `<div class="card" style="margin-top:16px"><h2>${sinLista ? 'Composición' : 'Composición y alertas'}</h2>`;
-  if (!sinLista) h += A.length ? A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : a.nivel === 'i' ? ' info' : ''}" style="margin-bottom:8px"><div>${a.txt}</div></div>`).join('') : '<p class="small c-pos" style="margin-top:0">Sin alertas con los umbrales configurados.</p>';
+  if (!sinLista) h += A.length ? A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : a.nivel === 'i' ? ' info' : ''}" style="margin-bottom:8px"><div>${a.txt}</div></div>`).join('') : `<p class="small c-pos" style="margin-top:0">Sin alertas con ${R.Pol ? 'la política' : 'los umbrales configurados'}.</p>`;
   if (T > 0) h += `<table class="tbl inv" style="margin-top:8px"><tr><th>Clase</th><th class="r">US$</th><th class="r">%</th></tr>
     ${Object.entries(porClase).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(NOM_CLASE[k] || k)}</td><td class="r num">${usd(v)}</td><td class="r num">${pct(v / T)}</td></tr>`).join('')}</table>
     <p class="small mut" style="margin:6px 0 0">Por moneda de cotización: dólares ${pct(porMon.USD / T)} · pesos ${pct(porMon.ARS / T)}.</p>`;
-  h += `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">Umbrales</summary><div class="row" style="margin-top:8px">
+  h += `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">${R.Pol ? 'Umbrales del motor' : 'Umbrales'}</summary><div class="row" style="margin-top:8px">
     ${[['activo', 'Un activo'], ['plataforma', 'Una plataforma'], ['cripto', 'Cripto'], ['deudaAR', 'Deuda argentina']].map(([k, n]) => `<div><label class="f" for="um-${k}">${n} (%)</label><input id="um-${k}" data-um="${k}" type="text" inputmode="decimal" value="${Math.round(U[k] * 100)}"></div>`).join('')}</div>
-    <p class="small mut">Valores estándar: 20, 30, 25 y 40. Son señales para mirar, no reglas.</p><button class="btn sec full" data-act="umbrales-guardar">Guardar umbrales</button></details>`;
+    <p class="small mut">${R.Pol ? 'Las alertas de arriba usan la política (Ajustes, "Política de inversión"). Estos umbrales los sigue usando el motor para el tamaño de una compra.' : 'Valores estándar: 20, 30, 25 y 40. Son señales para mirar, no reglas.'}</p><button class="btn sec full" data-act="umbrales-guardar">Guardar umbrales</button></details>`;
   return h + '</div>';
 }
 /** Una tarjeta que empieza con <div class="card"…><h2>…</h2>, plegada (Notion: lo de consulta a un clic). Recuerda si quedó abierta. */
@@ -2337,15 +2431,15 @@ function inversionesPC(ym, K, X) {
     const ab = S.plg && 'inv-al' in S.plg ? S.plg['inv-al'] : false;
     h += `<details class="card alin ${nv.x ? 'x' : nv.w ? 'w' : 'i'}" data-plg="inv-al"${ab ? ' open' : ''}><summary><i></i><b>${A.length} alerta${A.length > 1 ? 's' : ''}</b><span class="mut">${cuenta}</span><span class="alin-t">${esc(sinTags(A[0].txt))}</span><span class="alin-v">${ab ? 'Ocultar' : 'Ver'}</span></summary>
       <div class="alin-l">${A.map(a => `<div class="alert${a.nivel === 'x' ? ' dan' : a.nivel === 'i' ? ' info' : ''}"><div>${a.txt}</div></div>`).join('')}
-      <p class="small mut" style="margin:4px 0 0">Los umbrales se cambian en Composición.</p></div></details>`;
-  } else if (hay) h += `<div class="card alin ok"><i></i><b>Sin alertas</b><span class="mut">con los umbrales configurados</span></div>`;
+      <p class="small mut" style="margin:4px 0 0">${R?.Pol ? 'Las bandas y los topes se cambian en Ajustes, "Política de inversión".' : 'Los umbrales se cambian en Composición.'}</p></div></details>`;
+  } else if (hay) h += `<div class="card alin ok"><i></i><b>Sin alertas</b><span class="mut">con ${R?.Pol ? 'la política' : 'los umbrales configurados'}</span></div>`;
   h += VR || '';
   // Las cuentas sin datos, juntas en una tarjeta corta
   const vacias = K.filas.filter(x => !x.v), mesN = esc(ymNom(K.ym).split(' ')[0]);
   const vac = vacias.length ? `<div class="card"><h2>Sin datos en ${esc(ymNom(ym).toLowerCase())}<small>${vacias.length} cuenta${vacias.length > 1 ? 's' : ''}</small></h2>${vacias.map(({ c }) => `<div class="pn vac"><div><b>${esc(c.nombre)}</b><div class="d mut">${c.modo === 'saldos' ? 'Por saldos: todavía no hay saldos cargados' : 'Por operaciones: empezá con el saldo inicial al ' + fechaNum(finMes(d))}</div></div>
     <div class="row">${c.modo === 'saldos' ? `<button class="btn sec" data-act="inv-saldos" data-c="${esc(c.id)}">Saldos de ${mesN}</button><button class="btn sec" data-act="inv-op" data-c="${esc(c.id)}" data-t="aporte">Aporte o retiro</button>` : `<button class="btn sec" data-act="inv-op" data-c="${esc(c.id)}">Cargar operación</button>`}</div></div>`).join('')}</div>` : '';
   h += `<div class="grid-pc inv-pc"><div>${K.filas.filter(x => x.v).map(x => cuentaInvCard(x, K)).join('')}${vac}${rendCard(ym)}</div><div>
-    ${R ? alertasCard(R, true) : ''}${metasCard(ym, M, bR, K)}${hay ? plegarCard(diagCard(ym), 'inv-diag', !!cfg().diagnosticoInv?.texto && cfg().diagnosticoInv.ym === ym) : ''}
+    ${R ? politicaCard(R.Pol) + alertasCard(R, true) : ''}${metasCard(ym, M, bR, K)}${hay ? plegarCard(diagCard(ym), 'inv-diag', !!cfg().diagnosticoInv?.texto && cfg().diagnosticoInv.ym === ym) : ''}
     ${plegarCard(precioCard(K), 'inv-precios', !!(sinPrecio.length || viejos.length))}${plegarCard(cuentasInvCard(), 'inv-cuentas', false)}</div></div>`;
   return h;
 }
@@ -2360,6 +2454,8 @@ function resumenInv(ym) {
     clases: Object.entries(R.porClase).map(([k, v]) => ({ clase: NOM_CLASE[k] || k, pct: pct(v / T) })), monedas: { dolares: pct(R.porMon.USD / T), pesos: pct(R.porMon.ARS / T) },
     activosPrincipales: Object.entries(R.porAct).sort((a, c) => c[1] - a[1]).slice(0, 8).map(([id, v]) => ({ activo: id, clase: activoDe(id)?.clase, pct: pct(v / T) })),
     alertas: R.A.map(a => a.txt), umbrales: Object.fromEntries(Object.entries(R.U).map(([k, v]) => [k, pct(v)])),
+    politica: R.Pol && R.Pol.totalUSD > 0 ? { largoPlazoUSD: Math.round(R.Pol.totalUSD), sinEmergenciaNiPrevisiblesUSD: Math.round(R.Pol.reservadoUSD),
+      clases: R.Pol.clases.map(c => ({ clase: c.n, peso: pcP(c.peso), objetivo: pcP(c.obj), banda: pcP(c.min) + ' a ' + pcP(c.max), estado: POL_ESTADO[c.estado] || c.estado, desvioUSD: Math.round(c.desvio) })) } : null,
     rendimiento: { mes: rp(ym, ym), anio: rp(anio > ini ? anio : ini, ym) },
     metas: (M || []).map(m => ({ meta: m.nombre, tipo: m.tipo, moneda: m.mon, objetivo: Math.round(m.objetivo), actual: Math.round(m.actual), avance: m.avance == null ? null : pct(m.avance), fecha: m.fecha || null, aporteMensualNecesario: m.mensual == null ? null : Math.round(m.mensual) })),
     ventaLote: E && !E.sinValor ? { valorUSD: Math.round(E.usd), destino: 'todo a inversión (decidido)', carteraConLoteUSD: Math.round(T + E.usd), metaQueRespalda: E.meta?.nombre || null } : null,
@@ -3843,7 +3939,7 @@ function veredictoCard(id, a) {
   if (o.gestion) h += `<p class="small" style="margin:8px 0 0"><b>Stop vigente de tu posición:</b> US$ ${fmtP(o.gestion.stop)}${o.gestion.stopPesos ? ' ($ ' + fmtP(o.gestion.stopPesos) + ')' : ''}${o.gestion.tocoTp1 ? ', subió después de tocar el objetivo 1' : ''}${o.gestion.de === 'propio' ? ' (el de tu diario, pasado a la serie del motor)' : ''}.</p>`;
   const T = o.tamano;
   if (T && !T.sin && T.posUSD > 0 && ['comprar', 'acumular'].includes(o.estado)) h += `<p class="small" style="margin:8px 0 0"><b>Tamaño:</b> hasta ${usd(T.posUSD)} (${pct(T.pctCartera)} de la cartera${T.cantidad > 0 ? ', ' + cant(T.cantidad) + (a.clase === 'cedear' ? ' cedears' : a.clase === 'accion' ? ' acciones' : '') : ''}). Lo limita: ${esc(T.limitanteTxt)}.${T.notas.length ? ' ' + esc(mayus(T.notas.join('. '))) + '.' : ''}</p>`;
-  h += ordenCedear(id, a, o);
+  h += claseLinea(a) + ordenCedear(id, a, o);
   const tz = o.tesis || {};
   if ((tz.aFavor || []).length || (tz.enContra || []).length) h += `<div class="ver-tz"><div><b class="small">A favor</b><ul>${(tz.aFavor || []).map(x => `<li>${esc(mayus(x))}</li>`).join('') || '<li class="mut">—</li>'}</ul></div>
     <div><b class="small">En contra</b><ul>${(tz.enContra || []).map(x => `<li>${esc(mayus(x))}</li>`).join('') || '<li class="mut">—</li>'}</ul></div></div>`;
@@ -4100,6 +4196,7 @@ function vAjustes() {
     <div class="row" style="margin-top:12px"><button class="btn" data-act="fijos-guardar">Guardar fijos</button><button class="btn sec" data-act="fijo-nuevo">Agregar desde un formulario</button></div></div>
 `]);
   A.push(['venc', vencCard()]);
+  if (S.d.inv) A.push(['politica', esPC() ? politicaAjCard() : plegarCard(politicaAjCard(), 'aj-pol', !!S.polEd)]);
   A.push(['medios', mediosCard()]); A.push(['finmes', finDeMesCard()]); A.push(['claude', iaCard()]);
   A.push(['etiquetas', `<div class="card"><h2>Etiquetas “para”</h2>
     <label class="f" for="aj-et">Separadas por coma</label><input type="text" id="aj-et" value="${esc(c.etiquetas.join(', '))}">
@@ -4112,12 +4209,57 @@ function vAjustes() {
   const H = Object.fromEntries(A);
   if (esPC()) { $('#v-ajustes').innerHTML = ajustesPC(H); return; }
   const col = ks => ks.map(k => H[k]).join(' ');
-  const h = `<div class="grid2"><div>${col(['celular', 'avisos', 'dolar', 'presu'])}</div><div>${col(['fijos', 'venc', 'medios', 'finmes', 'claude', 'etiquetas', 'cats', 'reglas', 'respaldo'])}</div></div>`;
+  const h = `<div class="grid2"><div>${col(['celular', 'avisos', 'dolar', 'presu'])}</div><div>${col(['fijos', 'venc', 'politica', 'medios', 'finmes', 'claude', 'etiquetas', 'cats', 'reglas', 'respaldo'].filter(k => H[k]))}</div></div>`;
   $('#v-ajustes').innerHTML = h;
+}
+/* ───────── Ajustes: política de inversión (Config.politica) ───────── */
+const pcIn = x => x == null || !isFinite(x) ? '' : String(Math.round(x * 1000) / 10).replace('.', ',');
+const POL_SOBRE_NOM = [['diluir', 'No comprar más; si en seis meses sigue arriba, vender el exceso'], ['nada', 'No comprar más y no vender'], ['vender', 'Vender el exceso hasta el objetivo']];
+const POL_CUSTODIA_NOM = [['broker', 'Broker'], ['exchange', 'Exchange'], ['presta', 'Presta los fondos']];
+const POL_TOPES = [['accion', 'Una acción'], ['broker', 'Broker'], ['exchange', 'Cada exchange'], ['exchanges', 'Todos los exchanges'], ['presta', 'Plataforma que presta'], ['stable', 'Stablecoins']];
+const custodiaDe = (P, c) => P.custodia[c.id] || (c.modo === 'saldos' ? 'exchange' : 'broker');
+/** La política que se edita: el borrador (después de "Volver a lo recomendado"), la guardada o la recomendada. */
+const politicaEd = () => S.polEd || politicaCfgDe(S.d) || politicaCon(null);
+function politicaAjCard() {
+  const guardada = politicaCfgDe(S.d), P = politicaEd(), nE = metasCfg().emergenciaMeses || 6, T = P.topes, tv = { accion: T.accion, broker: T.plataforma.broker, exchange: T.plataforma.exchange, exchanges: T.exchanges, presta: T.plataforma.presta, stable: T.stable };
+  const porClase = {}; for (const k in P.mapa) (porClase[P.mapa[k]] || (porClase[P.mapa[k]] = [])).push(k);
+  const mapaTxt = Object.keys(porClase).map(cl => yLista(porClase[cl].sort()) + ' como ' + (P.clases.find(c => c.id === cl)?.n || cl).toLowerCase()).join('; ');
+  const cuentas = INV().cuentas.slice().sort((x, y) => (x.orden || 0) - (y.orden || 0));
+  return `<div class="card"><h2>Política de inversión<small>${S.polEd ? 'lo recomendado, sin guardar' : guardada ? 'guardada' : 'todavía sin guardar'}</small></h2>
+    <p class="small mut" style="margin-top:0">Cuánto del largo plazo va a cada clase. El largo plazo son las cuentas de inversión menos lo asignado a emergencia y a gastos previsibles (Inversiones, Metas). ${guardada ? '' : 'Estos son los valores recomendados: al guardar, Inversiones muestra cada clase contra su banda y las alertas dicen qué hacer. '}El motor sigue diciendo qué comprar y cuándo.</p>
+    <table class="tbl inv pol-aj"><tr><th>Clase</th><th class="r">Objetivo %</th><th class="r">Mínimo %</th><th class="r">Máximo %</th></tr>
+    ${P.clases.map(c => `<tr><td>${esc(c.n)}</td>${[['obj', 'objetivo'], ['min', 'mínimo'], ['max', 'máximo']].map(([k, n]) => `<td class="r"><input type="text" inputmode="decimal" id="pol-${c.id}-${k}" value="${esc(pcIn(c[k]))}" aria-label="${esc(c.n + ', ' + n)}"></td>`).join('')}</tr>`).join('')}</table>
+    <p class="small mut">Los objetivos tienen que sumar 100.${mapaTxt ? ' Para medir el peso cuentan ' + esc(mapaTxt) + '.' : ''}</p>
+    <label class="f" for="pol-sobre">Si una clase pasa su máximo</label><select id="pol-sobre">${POL_SOBRE_NOM.map(([k, n]) => `<option value="${k}" ${P.sobre === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+    <h3 style="margin:16px 0 4px">Topes</h3><p class="small mut" style="margin:0">El de una acción es sobre el largo plazo; los demás, sobre el patrimonio financiero.</p><div class="pol-g">${POL_TOPES.map(([k, n]) => `<div><label class="f" for="pol-t-${k}">${n} (%)</label><input type="text" inputmode="decimal" id="pol-t-${k}" value="${esc(pcIn(tv[k]))}"></div>`).join('')}</div>
+    ${cuentas.length ? `<h3 style="margin:16px 0 4px">Custodia de cada cuenta</h3><p class="small mut" style="margin:0">En un broker con custodia en Caja de Valores los títulos están a tu nombre; en un exchange el saldo es una deuda del exchange, y más si presta los fondos.</p><div class="pol-g">${cuentas.map((c, i) => `<div><label class="f" for="pol-cu-${i}">${esc(c.nombre)}</label><select id="pol-cu-${i}" data-polc="${esc(c.id)}">${POL_CUSTODIA_NOM.map(([k, n]) => `<option value="${k}" ${custodiaDe(P, c) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
+    <h3 style="margin:16px 0 4px">Fondo de emergencia</h3><div class="row">${[['pesosMeses', 'Meses en pesos con tasa'], ['pesosMin', 'Mínimo'], ['pesosMax', 'Máximo']].map(([k, n]) => `<div><label class="f" for="pol-e-${k}">${n}</label><input type="text" inputmode="decimal" id="pol-e-${k}" value="${esc(String(P.emergencia[k]).replace('.', ','))}"></div>`).join('')}</div>
+    <p class="small mut">La meta es de ${nE} meses de gastos esenciales (se cambia en Inversiones, Metas): lo que no va en pesos va en dólares.</p>
+    <div class="row" style="margin-top:12px"><button class="btn" data-act="pol-guardar">Guardar política</button><button class="btn sec" data-act="pol-def">Volver a lo recomendado</button></div></div>`;
+}
+/** Lo que hay en el formulario de Ajustes, sin corregir (lo valida politicaError). */
+function politicaLeer() {
+  const P = JSON.parse(JSON.stringify(politicaEd())), n = id => { const el = $('#' + id), t = el ? String(el.value).trim() : ''; return t === '' ? NaN : parseMonto(t); };
+  P.clases.forEach(c => ['obj', 'min', 'max'].forEach(k => { c[k] = n(`pol-${c.id}-${k}`) / 100; }));
+  const t = k => n('pol-t-' + k) / 100;
+  P.topes = { accion: t('accion'), exchanges: t('exchanges'), stable: t('stable'), plataforma: { broker: t('broker'), exchange: t('exchange'), presta: t('presta') } };
+  ['pesosMeses', 'pesosMin', 'pesosMax'].forEach(k => { P.emergencia[k] = n('pol-e-' + k); });
+  P.sobre = $('#pol-sobre')?.value || P.sobre;
+  P.custodia = {}; for (const el of $$('[data-polc]')) P.custodia[el.dataset.polc] = el.value;
+  return P;
+}
+/** Guarda la política si está bien armada (objetivos que suman 100, bandas y topes); si no, dice por qué y no guarda. */
+function politicaGuardar(P) {
+  const e = politicaError(P); if (e) { toast(e); return false; }
+  const prev = cfg().politica;
+  S.polEd = null;
+  encolar('saveConfig', ['politica', Object.assign({}, P, { desde: (prev && prev.desde) || hoy().slice(0, 7) })], { msg: 'Política guardada' });
+  return true;
 }
 /* Ajustes en la computadora: un índice al costado y una sección a la vez (como los ajustes de Stripe o Linear). */
 const AJ_INDICE = [['General', [['celular', 'Este celular'], ['avisos', 'Notificaciones'], ['dolar', 'Dólar']]],
   ['Plata del mes', [['presu', 'Presupuesto'], ['fijos', 'Ingresos y gastos fijos'], ['venc', 'Vencimientos'], ['finmes', 'Fin de mes']]],
+  ['Inversiones', [['politica', 'Política de inversión']]],
   ['Cómo se carga', [['medios', 'Medios de pago y tarjetas'], ['cats', 'Categorías'], ['etiquetas', 'Etiquetas “para”'], ['reglas', 'Reglas aprendidas']]],
   ['Claude y datos', [['claude', 'Modelos de Claude'], ['respaldo', 'Respaldo y exportación']]]];
 function ajustesPC(H) {
@@ -4785,6 +4927,8 @@ const ACT = {
   'meta-ed': b => abrirMeta(b.dataset.id),
   'meta-guardar': () => guardarMeta(false),
   'meta-borrar': () => guardarMeta(true),
+  'pol-guardar': () => { politicaGuardar(politicaLeer()); },
+  'pol-def': () => { const P = politicaEd(); S.polEd = politicaCon({ custodia: P.custodia, desde: P.desde }); render(); toast('Valores recomendados: revisalos y guardá'); },
   'umbrales-guardar': () => {
     const u = {};
     for (const el of $$('[data-um]')) { const x = parseMonto(el.value); if (!(x > 0 && x <= 100)) { toast('Los umbrales van de 1 a 100%'); return; } u[el.dataset.um] = x / 100; }
@@ -5138,5 +5282,5 @@ if (irHash(location.hash) || compartido) try { history.replaceState(null, '', lo
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } const pc = cargar(true); if (compartido) (S.d ? Promise.resolve() : pc).then(() => recibirCompartidos()).catch(() => toast('No se pudo abrir el archivo compartido')); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, ratioCambio, COBRAR, porCobrarDe, cargosDe, percepComoGasto, efectoPasar, pasarPercepciones, usdProvisorios, revaluo, aplicarRevaluo, pcEstado, impComprasUsd, guardarReintegro, cobrarReintegro, cobrarCard, cargosCard, cargosAnioCard, gananciasDatos, gananciasTexto, gananciasCsv, gananciasCard, deducibles, catsCard, leerCats, pcRender, controlResumen, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, canjeMes, ordenCedear, ordenDe, motorSalida, usdEnCuentas, recibirCompartidos, cuotasContado, tasaCuotas, gastoRealDatos, gastoRealCard, serieVencida, ruedasEntre, TIPOS_REGLA, AVISOS_PUSH });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, carteraLite, alertasPolitica, politicaCard, politicaHoy, claseLinea, claseLineaEn, fondoPartes, fondoPartesH, politicaAjCard, politicaGuardar, politicaEd, ratioCambio, COBRAR, porCobrarDe, cargosDe, percepComoGasto, efectoPasar, pasarPercepciones, usdProvisorios, revaluo, aplicarRevaluo, pcEstado, impComprasUsd, guardarReintegro, cobrarReintegro, cobrarCard, cargosCard, cargosAnioCard, gananciasDatos, gananciasTexto, gananciasCsv, gananciasCard, deducibles, catsCard, leerCats, pcRender, controlResumen, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, canjeMes, ordenCedear, ordenDe, motorSalida, usdEnCuentas, recibirCompartidos, cuotasContado, tasaCuotas, gastoRealDatos, gastoRealCard, serieVencida, ruedasEntre, TIPOS_REGLA, AVISOS_PUSH });
 }

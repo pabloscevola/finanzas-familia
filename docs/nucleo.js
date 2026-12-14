@@ -664,23 +664,187 @@ const umbralesDe = d => Object.assign({}, UMBRALES_DEF, (d.cfg && d.cfg.inversio
  * La cartera de inversiones de hoy, resumida para el motor de veredictos (la usan el servidor y la app):
  * total en US$, y por activo, clase y plataforma (cuenta), con el efectivo de las cuentas aparte. Con el último saldo de las
  * cuentas por saldos (como la app en el mes en curso) y el MEP que se pasa (el del momento).
+ * o (opcional, lo usa la app para sus alertas y la política; el motor no lo pasa): { exacto: en las cuentas por saldos, solo el
+ * saldo del mes de la fecha (un mes pasado); series: { id: serieActivo } para valuar un cedear "en revisión" (revisionPrecioDe)
+ * en la unidad de la cantidad cargada }.
  */
-function carteraLiteDe(d, fecha, mep) {
-  const K = { fecha, mep, totalUSD: 0, activos: {}, clases: {}, plataformas: {}, efectivoUSD: 0, sinPrecio: [] };
+function carteraLiteDe(d, fecha, mep, o) {
+  const K = { fecha, mep, totalUSD: 0, activos: {}, clases: {}, plataformas: {}, efectivoUSD: 0, sinPrecio: [], monedas: { ARS: 0, USD: 0 }, efectivo: {} };
   for (const c of invDeD(d).cuentas) {
-    const t = tenenciasDe(d, c, fecha, false); if (!t) continue;
+    const t = tenenciasDe(d, c, fecha, !!(o && o.exacto)); if (!t) continue;
     for (const id of Object.keys(t.T).sort()) {
       const q = t.T[id]; if (Math.abs(q) < 1e-9) continue;
       const a = activoEn(d, id) || { id, clase: 'otro', moneda: 'USD', base: 1 }, pr = precioEnDe(d, id, fecha);
       if (!pr) { if (K.sinPrecio.indexOf(id) < 0) K.sinPrecio.push(id); continue; }
-      const val = q * pr[1] / (Number(a.base) || 1), usd = a.moneda === 'USD' ? val : val / mep, cl = EFECTIVO[id] ? 'efectivo' : a.clase || 'otro';
-      K.totalUSD += usd; K.clases[cl] = (K.clases[cl] || 0) + usd; K.plataformas[c.id] = (K.plataformas[c.id] || 0) + usd;
-      if (EFECTIVO[id]) { K.efectivoUSD += usd; continue; }
+      const rv = o && o.series && a.clase === 'cedear' ? revisionPrecioDe(d, id, fecha, o.series[id]) : null, kr = rv && rv.fecha ? rv.factor : 1;
+      const val = q * pr[1] * kr / (Number(a.base) || 1), usd = a.moneda === 'USD' ? val : val / mep, cl = EFECTIVO[id] ? 'efectivo' : a.clase || 'otro', mon = a.moneda === 'USD' ? 'USD' : 'ARS';
+      K.totalUSD += usd; K.clases[cl] = (K.clases[cl] || 0) + usd; K.plataformas[c.id] = (K.plataformas[c.id] || 0) + usd; K.monedas[mon] += usd;
+      if (EFECTIVO[id]) { K.efectivoUSD += usd; const e = K.efectivo[c.id] || (K.efectivo[c.id] = { ARS: 0, USD: 0 }); e[mon] += usd; continue; }
       const x = K.activos[id] || (K.activos[id] = { id, clase: cl, q: 0, usd: 0, cuentas: {} });
       x.q += q; x.usd += usd; x.cuentas[c.id] = (x.cuentas[c.id] || 0) + usd;
     }
   }
   return K;
+}
+
+/* ───────── Política de inversión (Config.politica; etapa 5: mide el desvío, no cambia el motor ni reparte plata) ───────── */
+/**
+ * Los valores recomendados (públicos). Lo que elige la familia queda en Config.politica y pisa esto; sin Config.politica no hay
+ * política y todo sigue con los umbrales de UMBRALES_DEF. Los pesos son del largo plazo: las cuentas de inversión menos lo
+ * asignado a emergencia y a gastos previsibles. Los topes de plataforma y de stablecoins son del patrimonio financiero.
+ * sobre: qué hacer con una clase arriba de su máximo: 'diluir' (no comprar más; si en seis meses sigue arriba, vender el exceso),
+ * 'nada' (no comprar más y no vender) o 'vender' (vender el exceso hasta el objetivo). custodia: { cuenta: 'broker' | 'exchange' |
+ * 'presta' }; sin dato, una cuenta por operaciones es un broker y una por saldos, un exchange.
+ */
+const POLITICA_DEF = {
+  v: 1,
+  emergencia: { pesosMeses: 2, pesosMin: 1, pesosMax: 3 },
+  clases: [
+    { id: 'indices', n: 'Índices amplios', obj: 0.55, min: 0.45, max: 0.65 },
+    { id: 'acciones', n: 'Acciones elegidas', obj: 0.15, min: 0, max: 0.20 },
+    { id: 'cripto', n: 'Cripto', obj: 0.10, min: 0.05, max: 0.15 },
+    { id: 'argentina', n: 'Argentina', obj: 0.10, min: 0, max: 0.15 },
+    { id: 'oro', n: 'Oro', obj: 0.05, min: 0.025, max: 0.075 },
+    { id: 'dolares', n: 'Dólares', obj: 0.05, min: 0, max: 0.15 }
+  ],
+  mapa: { IBIT: 'cripto', ETHA: 'cripto', GLD: 'oro', SLV: 'oro' },
+  topes: { accion: 0.10, plataforma: { broker: 0.70, exchange: 0.10, presta: 0.05 }, exchanges: 0.20, stable: 0.10 },
+  custodia: {},
+  sobre: 'diluir'
+};
+const POL_EPS = 0.0005;
+const POL_SOBRE = ['diluir', 'nada', 'vender'], POL_CUSTODIA = ['broker', 'exchange', 'presta'];
+const numOr = (v, def) => v === '' || v == null || !isFinite(Number(v)) ? def : Number(v);
+/** La política con lo guardado sobre lo recomendado (siempre las seis clases, en su orden). P: Config.politica o un borrador. */
+function politicaCon(P) {
+  const D = POLITICA_DEF, g = P || {}, gc = Array.isArray(g.clases) ? g.clases : [], ge = g.emergencia || {}, gt = g.topes || {}, gp = gt.plataforma || {};
+  const ids = D.clases.map(c => c.id), mapa = {}, cust = {};
+  const gm = g.mapa || D.mapa; for (const k in gm) if (ids.indexOf(gm[k]) >= 0) mapa[String(k).toUpperCase()] = gm[k];
+  for (const k in (g.custodia || {})) if (POL_CUSTODIA.indexOf(g.custodia[k]) >= 0) cust[k] = g.custodia[k];
+  return { v: D.v, desde: g.desde || '',
+    emergencia: { pesosMeses: numOr(ge.pesosMeses, D.emergencia.pesosMeses), pesosMin: numOr(ge.pesosMin, D.emergencia.pesosMin), pesosMax: numOr(ge.pesosMax, D.emergencia.pesosMax) },
+    clases: D.clases.map(c => { const x = gc.filter(y => y && y.id === c.id)[0] || {}; return { id: c.id, n: c.n, obj: numOr(x.obj, c.obj), min: numOr(x.min, c.min), max: numOr(x.max, c.max) }; }),
+    mapa, custodia: cust, sobre: POL_SOBRE.indexOf(g.sobre) >= 0 ? g.sobre : D.sobre,
+    topes: { accion: numOr(gt.accion, D.topes.accion), exchanges: numOr(gt.exchanges, D.topes.exchanges), stable: numOr(gt.stable, D.topes.stable),
+      plataforma: { broker: numOr(gp.broker, D.topes.plataforma.broker), exchange: numOr(gp.exchange, D.topes.plataforma.exchange), presta: numOr(gp.presta, D.topes.plataforma.presta) } } };
+}
+/** La política de la familia, o null si todavía no se guardó ninguna. */
+const politicaCfgDe = d => d && d.cfg && d.cfg.politica && typeof d.cfg.politica === 'object' ? politicaCon(d.cfg.politica) : null;
+/** Por qué no se puede guardar una política ('' si está bien): objetivos que suman 100, banda que contiene al objetivo y topes de 0 a 100%. */
+function politicaError(P) {
+  const en01 = x => typeof x === 'number' && isFinite(x) && x >= 0 && x <= 1;
+  let s = 0;
+  for (const c of P.clases) {
+    if (!en01(c.obj) || !en01(c.min) || !en01(c.max)) return c.n + ': los porcentajes van de 0 a 100';
+    if (c.min > c.obj + 1e-9 || c.obj > c.max + 1e-9) return c.n + ': el objetivo tiene que estar entre el mínimo y el máximo';
+    s += c.obj;
+  }
+  if (Math.abs(s - 1) > 0.0005) return 'Los objetivos tienen que sumar 100% (suman ' + numAR(s * 100, 1) + '%)';
+  const T = P.topes, L = [T.accion, T.exchanges, T.stable, T.plataforma.broker, T.plataforma.exchange, T.plataforma.presta];
+  if (L.some(x => !en01(x) || !(x > 0))) return 'Los topes van de 1 a 100%';
+  const E = P.emergencia;
+  if (!(E.pesosMeses >= 0) || !(E.pesosMin >= 0) || E.pesosMin > E.pesosMeses || E.pesosMeses > E.pesosMax) return 'Fondo de emergencia: los meses en pesos tienen que estar entre el mínimo y el máximo';
+  return '';
+}
+/** Índices amplios del motor (motor.js se carga después de este archivo; se lee al llamar). */
+const ampliosDe = () => typeof MOTOR !== 'undefined' && MOTOR && MOTOR.PARAM ? MOTOR.PARAM.indicesAmplios : [];
+/**
+ * Clase de la política de un activo: 'indices' | 'acciones' | 'cripto' | 'argentina' | 'oro' | 'dolares' | 'otros' (FCI y lo que no
+ * tiene clase: fuera de la política). El mapa (por id o por la acción en EE. UU.) pisa la regla: IBIT es cripto y GLD, oro, para
+ * medir el peso; qué se compra lo sigue diciendo el motor.
+ */
+function claseDe(a, P, amplios) {
+  if (!a) return 'otros';
+  const id = String(a.id || '').toUpperCase(), sub = String(a.subyacente || a.idFuente || a.id || '').toUpperCase(), M = (P && P.mapa) || {};
+  if (M[id]) return M[id];
+  if (M[sub]) return M[sub];
+  if (EFECTIVO[id] || a.clase === 'efectivo' || a.clase === 'stable') return 'dolares';
+  if (a.clase === 'cripto') return 'cripto';
+  if (['accion', 'bono', 'on', 'letra'].indexOf(a.clase) >= 0) return 'argentina';
+  if (a.clase === 'cedear') return (amplios || ampliosDe()).indexOf(sub) >= 0 ? 'indices' : 'acciones';
+  return 'otros';
+}
+/** Metas guardadas; si todavía no hay, el fondo de emergencia (con todas las disponibilidades) y los gastos previsibles. */
+function metasListaDe(d) {
+  const L = ((d.cfg && d.cfg.metas && d.cfg.metas.lista) || []).slice();
+  if (!L.some(m => m.tipo === 'emergencia')) L.unshift({ id: 'emergencia', tipo: 'emergencia', nombre: 'Fondo de emergencia' });
+  if (!L.some(m => m.tipo === 'previsibles')) L.splice(1, 0, { id: 'previsibles', tipo: 'previsibles', nombre: 'Gastos previsibles', asig: {} });
+  return L.map(m => { if (m.tipo !== 'emergencia' || m.asig) return m; const asig = {}; (d.pn || []).forEach(p => { if (p.tipo === 'liquidez') asig[p.id] = 100; }); return Object.assign({}, m, { asig }); });
+}
+/** Parte de cada renglón del balance asignada al fondo de emergencia o a los gastos previsibles: { renglón: de 0 a 1 }. */
+function reservadoDe(d) {
+  const R = {};
+  metasListaDe(d).forEach(m => {
+    if (m.tipo !== 'emergencia' && m.tipo !== 'previsibles') return;
+    for (const id in (m.asig || {})) { const p = Number(m.asig[id]); if (p > 0) R[id] = Math.min(1, (R[id] || 0) + p / 100); }
+  });
+  return R;
+}
+/**
+ * La cartera contra la política. K: carteraLiteDe. o: { amplios } (por defecto, los del motor). null sin Config.politica.
+ * El total es el largo plazo: las cuentas de inversión menos lo asignado a emergencia y a previsibles. Lo asignado de un renglón
+ * sale primero de sus dólares y stablecoins (el fondo no va en activos con riesgo de precio) y, si no alcanza, del resto en proporción.
+ * Devuelve { P, carteraUSD, reservadoUSD, totalUSD, clases: [{ id, n, obj, min, max, valor, peso, estado, desvio, lugarObj, lugarMax,
+ * activos: [{ id, usd }] }], activos: { id: { clase, usd } }, sinPrecio }.
+ * estado: 'bajoMin' | 'bajoObj' | 'enBanda' | 'sobreMax' ('fuera' en "otros"; 'sinDatos' sin largo plazo). desvio: valor − objetivo ×
+ * total, en US$ (negativo: falta; positivo: sobra). lugarObj y lugarMax: lo que entra hasta el objetivo y hasta el máximo.
+ */
+function politicaDe(d, K, o) {
+  const P = politicaCfgDe(d); if (!P || !K) return null;
+  const amplios = (o && o.amplios) || ampliosDe(), R = reservadoDe(d), pn = d.pn || [], items = [];
+  for (const c of invDeD(d).cuentas) {
+    const rows = String(c.pn || '').split(',').map(s => s.trim()).filter(Boolean).map(id => pn.filter(p => p.id === id)[0]).filter(Boolean);
+    const rA = rows.filter(p => p.moneda !== 'USD')[0], rU = rows.filter(p => p.moneda === 'USD')[0];
+    const fila = mon => rA && rU ? (mon === 'USD' ? rU.id : rA.id) : rows.length ? rows[0].id : '';
+    const e = K.efectivo && K.efectivo[c.id];
+    if (e) ['ARS', 'USD'].forEach(m => { if (Math.abs(e[m]) > 1e-9) items.push({ id: m, cl: 'dolares', usd: e[m], fila: fila(m), res: 0 }); });
+    for (const id of Object.keys(K.activos).sort()) {
+      const v = K.activos[id].cuentas[c.id]; if (!v) continue;
+      const a = activoEn(d, id) || { id, clase: 'otro', moneda: 'USD' };
+      items.push({ id, cl: claseDe(a, P, amplios), usd: v, fila: fila(a.moneda === 'USD' ? 'USD' : 'ARS'), res: 0 });
+    }
+  }
+  const porFila = {};
+  items.forEach(i => { if (i.fila && R[i.fila] > 0 && i.usd > 0) (porFila[i.fila] || (porFila[i.fila] = [])).push(i); });
+  for (const f in porFila) {
+    const L = porFila[f], tot = L.reduce((s, i) => s + i.usd, 0), liq = L.reduce((s, i) => s + (i.cl === 'dolares' ? i.usd : 0), 0);
+    const res = R[f] * tot, deLiq = Math.min(res, liq), deResto = res - deLiq;
+    L.forEach(i => { i.res = i.cl === 'dolares' ? (liq > 0 ? i.usd * deLiq / liq : 0) : (tot - liq > 0 ? i.usd * deResto / (tot - liq) : 0); });
+  }
+  const C = {}, A = {};
+  let total = 0, reservado = 0;
+  items.forEach(i => {
+    const v = i.usd - i.res; total += v; reservado += i.res;
+    const c = C[i.cl] || (C[i.cl] = { valor: 0, act: {} }); c.valor += v; c.act[i.id] = (c.act[i.id] || 0) + v;
+    if (!EFECTIVO[i.id]) { const x = A[i.id] || (A[i.id] = { clase: i.cl, usd: 0 }); x.usd += v; }
+  });
+  const fila = (c, fuera) => {
+    const x = C[c.id] || { valor: 0, act: {} }, peso = total > 0 ? x.valor / total : null;
+    const estado = fuera ? 'fuera' : peso == null ? 'sinDatos' : peso > c.max + POL_EPS ? 'sobreMax' : peso < c.min - POL_EPS ? 'bajoMin' : peso < c.obj - POL_EPS ? 'bajoObj' : 'enBanda';
+    return { id: c.id, n: c.n, obj: c.obj, min: c.min, max: c.max, valor: x.valor, peso, estado, desvio: total > 0 ? x.valor - c.obj * total : null,
+      lugarObj: total > 0 ? Math.max(0, c.obj * total - x.valor) : null, lugarMax: total > 0 ? Math.max(0, c.max * total - x.valor) : null,
+      activos: Object.keys(x.act).map(id => ({ id, usd: x.act[id] })).sort((p, q) => q.usd - p.usd || (p.id < q.id ? -1 : 1)) };
+  };
+  const clases = P.clases.map(c => fila(c, false));
+  if (C.otros && Math.abs(C.otros.valor) > 1e-9) clases.push(fila({ id: 'otros', n: 'Fuera de la política', obj: 0, min: 0, max: 0 }, true));
+  return { P, carteraUSD: K.totalUSD, reservadoUSD: reservado, totalUSD: total, clases, activos: A, sinPrecio: K.sinPrecio.slice() };
+}
+/**
+ * Topes por plataforma según la custodia, sobre el patrimonio financiero en US$ (finUSD): cada cuenta contra el tope de su tipo
+ * (broker con custodia en Caja de Valores, exchange, plataforma que presta los fondos), todos los exchanges juntos (con las que
+ * prestan) y las stablecoins. { finUSD, cuentas: [{ id, nombre, tipo, usd, peso, tope, pasa, excesoUSD }], exchanges, stable }.
+ */
+function custodiasDe(d, K, P, finUSD) {
+  const T = P.topes, fin = finUSD > 0 ? finUSD : 0, L = [];
+  const med = (usd, tope) => { const peso = fin > 0 ? usd / fin : null, pasa = peso != null && peso > tope + POL_EPS; return { usd, peso, tope, pasa, excesoUSD: pasa ? usd - tope * fin : 0 }; };
+  let ex = 0, n = 0;
+  for (const c of invDeD(d).cuentas) {
+    const usd = K.plataformas[c.id] || 0; if (!(usd > 1e-9)) continue;
+    const tipo = P.custodia[c.id] || (c.modo === 'saldos' ? 'exchange' : 'broker');
+    if (tipo !== 'broker') { ex += usd; n++; }
+    L.push(Object.assign({ id: c.id, nombre: c.nombre || c.id, tipo }, med(usd, T.plataforma[tipo])));
+  }
+  return { finUSD: fin, cuentas: L, exchanges: Object.assign({ n }, med(ex, T.exchanges)), stable: med(K.clases.stable || 0, T.stable) };
 }
 
 /* ───────── Alertas con reglas (Config.reglasInv) ───────── */
@@ -1131,6 +1295,7 @@ return {
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, corregirSerie, splitTxt, ADR_AR, distEdicion, basesBYMA, accionesBase, accionesParecidas,
   cagr, multiplos, umbralesDe, carteraLiteDe, invDeD,
+  POLITICA_DEF, politicaCon, politicaCfgDe, politicaError, claseDe, metasListaDe, reservadoDe, politicaDe, custodiasDe,
   tcMepDe, mepEnDe, EFECTIVO, efectoOp, factorOp, ordenOps, activoEn, precioEnDe, ymSaldoDe, tenenciasDe,
   splitsDe, factorEntreDe, posConSplits, diarioConSplits, cclEnDe, revisionPrecioDe, escalonesCedear, ratiosPendientesDe, SALTO_RATIO,
   cuotasIguales, BONOS_SOB, familiaSob, condBonoDe, dias30, fechasPago, tasaEn, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
