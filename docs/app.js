@@ -11,7 +11,7 @@ const { restarDias, diasEntre, addMeses, idxHasta, tir, fmtP, pct1, numS, nc, sm
   factorOp, ordenOps, splitsDe, posConSplits, revisionPrecioDe, ratiosPendientesDe, ipcEntre, umbralesDe, distEdicion,
   carteraLiteDe, politicaCon, politicaCfgDe, politicaError, claseDe, metasListaDe, politicaDe, custodiasDe,
   aporteDe, rebalanceoDe, planLoteDe, aportesAnotadosDe, aporteCubierto } = NUCLEO;
-const VERSION = '1.49.0';
+const VERSION = '1.49.1';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -827,7 +827,7 @@ function abrirForm(m, extra) {
   S.f = m ? Object.assign({}, m, { cuotas: 1, devol: m.monto < 0, monto: Math.abs(m.monto) }) : Object.assign({ tipo: 'gasto', monto: 0, categoria: '', subcategoria: '', metodo: cfg().metodos.includes(rol('efectivo')) ? rol('efectivo') : cfg().metodos[0], quien: yo, para: '', fecha: S.ym === hoy().slice(0, 7) ? hoy() : S.ym + '-01', cuotas: 1, nota: '', origen: 'app' }, extra || {});
   S.f.multi = null; S.f.dicta = '';
   formRender(); abrirSheet();
-  if (!m) setTimeout(() => $('#f-monto')?.focus(), 250);
+  if (!m && !S.f.desg) setTimeout(() => $('#f-monto')?.focus(), 250);
 }
 function abrirSheet() { $('#veil').classList.add('on'); $('#sheet').classList.add('on'); }
 function cerrarSheet() { $('#veil').classList.remove('on'); $('#sheet').classList.remove('on'); S.f = null; S.fi = null; }
@@ -838,6 +838,7 @@ function usoCats(tipo) {
 }
 function formRender() {
   const f = S.f; if (!f) return;
+  if (f.desg) { desgRender(f); return; }
   const nuevo = !f.id;
   const lista = (f.tipo === 'ingreso' ? cfg().ingresos : cfg().gastos).filter(c => f.tipo === 'ingreso' || c.grupo !== 'otro' || c.n === f.categoria);
   const uso = usoCats(f.tipo);
@@ -869,12 +870,36 @@ function formRender() {
     ${nuevo && !f.devol && f.cuotas > 1 && f.monto ? `<p class="small mut">Total ${ars(f.monto)} en ${f.cuotas} cuotas de ${ars(f.monto / f.cuotas)}. La 1ª va en la fecha de compra y las demás el 1° de cada mes siguiente.</p>${cuotasContado(f.cuotas)}` : ''}
     <label class="f" for="f-nota">Detalle (opcional)</label><input id="f-nota" type="text" placeholder="Comercio o detalle" value="${esc(f.nota)}" data-on="f-nota">
     ${f.revisar ? `<div class="alert" style="margin-top:12px"><div>${esc(f.revisar)}</div>${f.id ? '<button class="btn sec" data-act="f-resuelto">Ya lo revisé</button>' : ''}</div>` : ''}
-    ${!nuevo && tarjetaDeAviso(f) && !f.cuota && !f.devol ? `<p class="small mut" style="margin:12px 0 0">Lo cargó el aviso de consumo del mail; lo confirma el resumen. Para repartirlo en dos categorías, poné en el monto la parte de esta y tocá Desglosar: el resto pasa a otro movimiento.</p><button class="btn sec" style="margin-top:8px" data-act="f-desglosar">Desglosar</button>` : ''}
+    ${!nuevo && tarjetaDeAviso(f) && !f.cuota && !f.devol ? `<p class="small mut" style="margin:12px 0 0">Lo cargó el aviso de consumo del mail; lo confirma el resumen. Para repartirlo en dos categorías, poné en el monto la parte de esta y tocá Desglosar: después elegís la del resto y se guardan juntas.</p><button class="btn sec" style="margin-top:8px" data-act="f-desglosar">Desglosar</button>` : ''}
     <div class="row" style="margin-top:18px">
       <button class="btn" data-act="guardar">${nuevo ? 'Guardar' : 'Guardar cambios'}</button>
       ${nuevo ? '<button class="btn sec" data-act="guardar-otro">Guardar y cargar otro</button>' : '<button class="btn sec" data-act="eliminar">Eliminar</button>'}
     </div><div id="f-borrar"></div>`;
   $('#sheet-body').innerHTML = h;
+}
+/** El resto de una compra que se está repartiendo (f.desg): solo monto, categoría, para y detalle; la fecha, el medio y la persona son los de la compra. */
+function desgRender(f) {
+  const D = f.desg, uso = usoCats(f.tipo), cats = cfg().gastos.filter(c => c.grupo !== 'otro' || c.n === f.categoria).map(c => c.n).sort((a, b) => (uso[b] || 0) - (uso[a] || 0));
+  const chips = (arr, sel, act) => arr.map(x => `<button class="chip ${x === sel ? 'on' : ''}" data-act="${act}" data-v="${esc(x)}">${esc(x)}</button>`).join('');
+  $('#sheet-body').innerHTML = `<div class="hd"><h2>Repartir la compra</h2><button class="ibtn" data-act="cerrar" aria-label="Cerrar">✕</button></div>
+    ${D.partes.map(p => `<div class="chk"><label>${esc(p.categoria)}<span class="hint">${esc(p.subcategoria || '')}</span></label><b class="num">${ars(p.monto)}</b></div>`).join('')}
+    <p class="small mut" style="margin:8px 0 0">De una compra de ${ars(D.total)} quedan ${ars(D.resto)}: elegí su categoría. No se guarda nada hasta que toques Guardar.</p>
+    <input id="f-monto" class="amount num" type="text" inputmode="decimal" placeholder="$ 0" value="${esc(montoTxt(f.monto))}" data-on="f-monto" aria-label="Monto">
+    <label class="f">Categoría</label><div class="chips">${chips(cats, f.categoria, 'f-cat')}</div>
+    ${f.categoria ? `<label class="f">Subcategoría</label><div class="chips">${chips(subsDe(f.tipo, f.categoria), f.subcategoria, 'f-sub')}</div>` : ''}
+    ${cfg().etiquetas.length ? `<label class="f">Para (opcional)</label><div class="chips">${chips(cfg().etiquetas, f.para, 'f-para')}</div>` : ''}
+    <label class="f" for="f-nota">Detalle (opcional)</label><input id="f-nota" type="text" placeholder="Comercio o detalle" value="${esc(f.nota)}" data-on="f-nota">
+    <div class="row" style="margin-top:18px"><button class="btn" data-act="guardar">Guardar las ${D.partes.length + 1} partes</button>${D.partes.length < 3 ? '<button class="btn sec" data-act="f-desglosar">Repartir en una más</button>' : ''}</div>`;
+}
+/** Guarda juntas todas las partes de una compra repartida (un solo envío): o quedan todas, o la compra sigue como estaba. */
+function guardarDesglose(f) {
+  const D = f.desg, m = S.d.movs.find(x => x.id === D.id);
+  if (!m || Math.abs(Math.abs(m.monto) - D.total) >= 0.01) { cerrarSheet(); toast('Esa compra cambió mientras la repartías: abrila de nuevo'); return; }
+  if (Math.abs(f.monto - D.resto) >= 0.01) { toast('Las partes tienen que sumar ' + ars(D.total) + ': a esta le tocan ' + ars(D.resto) + (D.partes.length < 3 && f.monto < D.resto ? '. Para usar otra categoría más, tocá Repartir en una más' : '')); return; }
+  // El origen es el de ahora (si mientras tanto la confirmó el resumen, las partes son del resumen). Repartirla ya es revisarla.
+  const lista = D.partes.concat([f]).map((p, i) => Object.assign(armarMovs(p)[0], { origen: m.origen, revisar: /^comercio nuevo/.test(p.revisar || '') ? '' : p.revisar || '' }, i ? { fechaReal: m.fechaReal || '' } : {}));
+  cerrarSheet();
+  guardarMovs(lista, 'Repartida en ' + lista.length + ' movimientos');
 }
 function validar(f) {
   if (!(f.monto > 0)) return 'Falta el monto';
@@ -5128,15 +5153,15 @@ const ACT = {
     if (m) guardarMovs([Object.assign({}, m, { revisar: '' })], 'Marcado como revisado');
   },
   'mov-borrar': b => borrarMovs([b.dataset.id]),
+  // Reparte un provisorio en 2 a 4 categorías (las que el resumen sabe confirmar juntas). Acá no se guarda nada: lo hace guardarDesglose con todas las partes.
+  // No aprende la regla del comercio: una compra repartida no dice de qué categoría es el comercio.
   'f-desglosar': () => {
-    leerForm(); const f = S.f, m = S.d.movs.find(x => x.id === f.id); if (!m) return;
+    leerForm(); const f = S.f, D = f.desg, m = S.d.movs.find(x => x.id === (D ? D.id : f.id)); if (!m) return;
     const err = validar(f); if (err) { toast(err); return; }
-    const resto = red2(Math.abs(m.monto) - f.monto);
-    if (!(f.monto > 0) || resto < 0.01) { toast('Poné en el monto la parte de esta categoría (menos que ' + ars(Math.abs(m.monto)) + '); el resto pasa a otro movimiento'); return; }
-    aprenderDeAviso(f);
-    const uno = armarMovs(f);
-    abrirForm(null, { tipo: f.tipo, metodo: f.metodo, quien: f.quien, fecha: f.fecha, nota: f.nota, origen: m.origen, monto: resto, categoria: '', subcategoria: '' });
-    guardarMovs(uno, 'Desglosado: elegí la categoría del resto (' + ars(resto) + ')');
+    const total = D ? D.total : Math.abs(m.monto), queda = D ? D.resto : total, resto = red2(queda - f.monto);
+    if (resto < 0.01) { toast('Poné en el monto la parte de esta categoría (menos que ' + ars(queda) + '): el resto va a otra'); return; }
+    const parte = Object.assign({}, f); delete parte.desg;
+    abrirForm(null, { tipo: f.tipo, metodo: f.metodo, quien: f.quien, fecha: f.fecha, nota: f.nota, origen: m.origen, monto: resto, categoria: '', subcategoria: '', desg: { id: m.id, total, resto, partes: (D ? D.partes : []).concat([parte]) } });
   },
   'avmail-leer': async b => {
     b.disabled = true; toast('Leyendo los avisos del mail…');
@@ -5482,6 +5507,7 @@ function aprenderDeAviso(f) {
 }
 function guardarForm(otro) {
   leerForm(); const f = S.f; const err = validar(f); if (err) { toast(err); return; }
+  if (f.desg) { guardarDesglose(f); return; }
   if (f.origen === 'nuevo-fijo') {
     const nf = { id: 'f' + Date.now().toString(36), tipo: f.tipo, desc: f.nota || f.subcategoria || f.categoria, categoria: f.categoria, subcategoria: f.subcategoria || subsDe(f.tipo, f.categoria)[0] || '', metodo: f.metodo, quien: f.quien, monto: f.monto, dia: Number(f.fecha.slice(8)) || 1 };
     S.d.fijos.push(nf); cerrarSheet(); api('saveFijos', S.d.fijos).then(() => toast('Fijo agregado'), e => toast(e.message)); render(); return;
