@@ -7,11 +7,11 @@ const { restarDias, diasEntre, addMeses, idxHasta, tir, fmtP, pct1, numS, nc, sm
   tcMepDe, mepEnDe, EFECTIVO, precioEnDe, ymSaldoDe, tenenciasDe, familiaSob, condBonoDe, dias30, fechasPago, flujosBono, metricasBono, precioBonoDe, pagosProximosDe,
   usaSerie, serieIndicDe, txtReglaDe, evalReglaDe, fijosPendientesDe, VENC_ANTES, vencimientosDe,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, cagr, multiplos, splitTxt, ADR_AR, accionesParecidas,
-  normTxt, claveComercio, usdDeNota, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, cargosDe, CARGO_MARGEN,
+  normTxt, claveComercio, reglaComercio, montosCuotas, tarjetaDeAviso, usdDeNota, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, cargosDe, CARGO_MARGEN,
   factorOp, ordenOps, splitsDe, posConSplits, revisionPrecioDe, ratiosPendientesDe, ipcEntre, umbralesDe, distEdicion,
   carteraLiteDe, politicaCon, politicaCfgDe, politicaError, claseDe, metasListaDe, politicaDe, custodiasDe,
   aporteDe, rebalanceoDe, planLoteDe, aportesAnotadosDe, aporteCubierto } = NUCLEO;
-const VERSION = '1.48.0';
+const VERSION = '1.49.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -338,13 +338,15 @@ const tjCubre = (t, ym) => !!(mes(ym).checklist || {})['tj:' + t] || (S.d.resume
 function ahorroEstimado(ym) {
   if (cerrado(ym) || ym > hoy().slice(0, 7)) return null;
   const tj = cfg().tarjetas.filter(t => !tjCubre(t, ym)); if (!tj.length) return null;
-  const comp = comparables(ym), t0 = tot(ym), deTj = (y, t) => sumaMonto(movs(y).filter(m => m.tipo === 'gasto' && m.origen === 'resumen:' + t && grupo(m.categoria) !== 'ahorro'));
-  const faltan = tj.map(t => { const prom = promedio(y => deTj(y, t), comp) || 0, cargado = deTj(ym, t); return { t, prom, cargado, falta: Math.max(0, prom - cargado) }; });
+  // Lo cargado de una tarjeta cuenta lo del resumen y los provisorios de los avisos de consumo (etapa 12): sin estos, se contarían dos veces.
+  const comp = comparables(ym), t0 = tot(ym), deT = (y, t) => movs(y).filter(m => m.tipo === 'gasto' && (m.origen === 'resumen:' + t || m.origen === 'aviso:' + t) && grupo(m.categoria) !== 'ahorro'), deTj = (y, t) => sumaMonto(deT(y, t));
+  const faltan = tj.map(t => { const prom = promedio(y => deTj(y, t), comp) || 0, cargado = deTj(ym, t), av = deT(ym, t).filter(m => tarjetaDeAviso(m)); return { t, prom, cargado, falta: Math.max(0, prom - cargado), avisos: av.length, enAvisos: sumaMonto(av) }; });
   const extra = faltan.reduce((a, x) => a + x.falta, 0), bal = t0.bal - extra;
-  return { faltan, extra, bal, tasa: t0.ing ? bal / t0.ing : null };
+  return { faltan, extra, bal, tasa: t0.ing ? bal / t0.ing : null, avisos: faltan.reduce((a, x) => a + x.avisos, 0), enAvisos: faltan.reduce((a, x) => a + x.enAvisos, 0) };
 }
-const estTxt = e => e.extra >= 1 ? `Estimado con ${e.faltan.length === 1 ? 'el resumen que falta' : 'los ' + e.faltan.length + ' resúmenes que faltan'} (${e.faltan.map(x => x.t).join(', ')}): ${ars(e.bal)}${e.tasa != null ? ' · ' + pct(e.tasa) : ''}`
-  : `${e.faltan.length === 1 ? 'Falta el resumen de ' : 'Faltan los resúmenes de '}${e.faltan.map(x => x.t).join(', ')}: sin meses cerrados con ${e.faltan.length === 1 ? 'esa tarjeta' : 'esas tarjetas'} para estimar lo que falta.`;
+const estAvisos = e => e.avisos ? ` · ${e.avisos === 1 ? '1 compra por aviso espera' : e.avisos + ' compras por aviso esperan'} el resumen (${ars(e.enAvisos)}, ya contadas)` : '';
+const estTxt = e => (e.extra >= 1 ? `Estimado con ${e.faltan.length === 1 ? 'el resumen que falta' : 'los ' + e.faltan.length + ' resúmenes que faltan'} (${e.faltan.map(x => x.t).join(', ')}): ${ars(e.bal)}${e.tasa != null ? ' · ' + pct(e.tasa) : ''}`
+  : `${e.faltan.length === 1 ? 'Falta el resumen de ' : 'Faltan los resúmenes de '}${e.faltan.map(x => x.t).join(', ')}: ${e.faltan.some(x => x.prom > 0) ? 'lo ya cargado supera lo que suele gastarse' : 'sin meses cerrados con ' + (e.faltan.length === 1 ? 'esa tarjeta' : 'esas tarjetas') + ' para estimar lo que falta'}.`) + estAvisos(e);
 /** Lo que hace pensar que un mes está incompleto: un medio de pago con menos de la mitad de sus movimientos de siempre, o fijos sin confirmar. */
 function avisosCierre(ym) {
   const comp = comparables(ym), L = [], ef = rol('efectivo');
@@ -449,6 +451,7 @@ function vMes() {
   ${cierreCard(ym)}
   ${fijosCard(ym)}
   ${revisarCard(ym)}
+  ${avisosMesCard(ym)}
   ${cargosCard(ym)}
   ${cobrarCard()}
   ${claudeMesCard(ym, aq, aqNuevo)}
@@ -473,7 +476,7 @@ function mesPC(ym, t, comp, promGas, ritmo, mep, aq, aqNuevo, apL) {
       <div class="leg"><span style="--c:var(--c-ess)">Esenciales ${corto(t.ess)}</span><span style="--c:var(--c-dis)">Discrecionales ${corto(t.dis)}</span>${t.otr ? `<span style="--c:var(--c-otr)">Otros ${corto(t.otr)}</span>` : ''}<span style="--c:var(--c-aho)">Ahorro ${corto(Math.max(0, t.bal))}</span></div></div>
       ${T.html}</div>
   </div><div>
-    ${cierreCard(ym)}${vencMesCard(ym)}${fijosCard(ym)}${revisarCard(ym)}${cargosCard(ym)}${cobrarCard()}${claudeMesCard(ym, aq, aqNuevo)}${personasCard(ym)}
+    ${cierreCard(ym)}${vencMesCard(ym)}${fijosCard(ym)}${revisarCard(ym)}${avisosMesCard(ym)}${cargosCard(ym)}${cobrarCard()}${claudeMesCard(ym, aq, aqNuevo)}${personasCard(ym)}
   </div></div>`;
 }
 /** Presupuesto del mes como tabla (computadora): gastado, tope, uso con el ritmo del mes, disponible y promedio. */
@@ -703,7 +706,16 @@ function revisarCard(ym) {
   if (!r.length) return '';
   return `<div class="card"><h2>Para revisar<small>${r.length}</small></h2>${r.map(m => `
     <div class="chk"><label data-act="editar" data-id="${esc(m.id)}" style="cursor:pointer"><b>${esc(m.nota || m.subcategoria)}</b> · ${ars(m.monto)}<span class="hint">${esc(m.revisar)}</span></label>
-    <button class="btn sec" style="flex:none" data-act="resuelto" data-id="${esc(m.id)}">Resuelto</button></div>`).join('')}</div>`;
+    ${NO_VINO2.test(m.revisar) ? `<button class="btn sec" style="flex:none" data-act="mov-borrar" data-id="${esc(m.id)}">Borrar</button>` : ''}<button class="btn sec" style="flex:none" data-act="resuelto" data-id="${esc(m.id)}">Resuelto</button></div>`).join('')}</div>`;
+}
+/** Etapa 12: las compras que cargó el aviso de consumo del mail y todavía esperan el resumen (plegado). */
+function avisosMesCard(ym) {
+  const L = movs(ym).filter(m => m.tipo === 'gasto' && tarjetaDeAviso(m)).sort((a, b) => (b.fechaReal || b.fecha).localeCompare(a.fechaReal || a.fecha));
+  if (!L.length) return '';
+  const rev = L.filter(m => m.revisar).length;
+  return `<details class="card plg"><summary><h2>Compras por aviso<small>${L.length} · ${ars(sumaMonto(L))}${rev ? ' · ' + rev + ' para revisar' : ''}</small></h2></summary>
+    <p class="small mut" style="margin:0 0 6px">Las cargó el aviso de consumo del mail y ya cuentan en el mes. Las confirma el resumen de la tarjeta${rev ? `; ${rev === 1 ? 'una espera' : rev + ' esperan'} que revisen la categoría o si vino` : ''}.</p>
+    ${L.map(m => `<div class="chk"><label data-act="editar" data-id="${esc(m.id)}" style="cursor:pointer"><b>${esc(m.nota || m.subcategoria)}</b> · ${ars(m.monto)}${m.cuota ? ' <span class="tag g">' + esc(m.cuota) + '</span>' : ''}${m.revisar ? ' <span class="tag w">revisar</span>' : ''}<span class="hint">${esc(ddmm(m.fechaReal || m.fecha))} · ${esc(tjCorta(tarjetaDeAviso(m)))} · ${esc(m.categoria)}${m.revisar ? ' · ' + esc(m.revisar) : ''}</span></label></div>`).join('')}</details>`;
 }
 function personasCard(ym) {
   const o = {};
@@ -761,7 +773,7 @@ function vMovs() {
 
 /* Movimientos en la computadora: pocas cifras arriba, tabla con filtros y orden (Stripe) y el detalle al lado (Linear). */
 const esPC = () => typeof matchMedia === 'function' && matchMedia('(min-width:980px)').matches;
-const tagsMov = m => `${m.cuota ? `<span class="tag g">${esc(m.cuota)}</span>` : ''}${m.fechaReal ? `<span class="tag" title="Fecha real">${m.tipo === 'ingreso' ? 'cobrado' : 'compra'} ${esc(ddmm(m.fechaReal))}</span>` : ''}${m.para ? `<span class="tag">${esc(m.para)}</span>` : ''}${m.revisar ? '<span class="tag w">revisar</span>' : ''}`;
+const tagsMov = m => `${tarjetaDeAviso(m) ? '<span class="tag" title="Provisorio: lo cargó el aviso de consumo del mail; lo confirma el resumen">aviso</span>' : ''}${m.cuota ? `<span class="tag g">${esc(m.cuota)}</span>` : ''}${m.fechaReal && m.fechaReal !== m.fecha ? `<span class="tag" title="Fecha real">${m.tipo === 'ingreso' ? 'cobrado' : 'compra'} ${esc(ddmm(m.fechaReal))}</span>` : ''}${m.para ? `<span class="tag">${esc(m.para)}</span>` : ''}${m.revisar ? '<span class="tag w">revisar</span>' : ''}`;
 const notaBase = m => normTxt(String(m.nota || m.subcategoria || '').replace(/\(US\$[^)]*\)|\((cobrado|debitado) el [^)]*\)/g, '')).trim();
 const ORD_MOV = { fecha: (a, b) => a.fecha.localeCompare(b.fecha) || String(a.creado || '').localeCompare(String(b.creado || '')), monto: (a, b) => a.monto - b.monto || a.fecha.localeCompare(b.fecha),
   categoria: (a, b) => a.categoria.localeCompare(b.categoria) || a.fecha.localeCompare(b.fecha), detalle: (a, b) => notaBase(a).localeCompare(notaBase(b)) || a.fecha.localeCompare(b.fecha) };
@@ -801,7 +813,7 @@ function movDetalle(m) {
     <div style="margin:4px 0 14px">${tagsMov(m)}</div>
     ${fila('Categoría', esc(m.categoria) + ' › ' + esc(m.subcategoria))}${fila('Medio de pago', esc(m.metodo))}${fila('Quién', esc(m.quien))}${fila('Para', esc(m.para || ''))}
     ${fila('Cuota', esc(m.cuota || ''))}${fila(m.tipo === 'ingreso' ? 'Cobrado el' : 'Fecha real', m.fechaReal ? fechaNum(m.fechaReal) : '')}
-    ${fila('Origen', orig ? esc(orig.startsWith('resumen:') ? 'Resumen de ' + orig.slice(8) : orig === 'cuotas' ? 'Cuota proyectada' : orig === 'planilla' ? 'Planilla 2026 (importada)' : orig === 'app' ? 'Carga en la app' : orig) : 'Carga a mano')}
+    ${fila('Origen', orig ? esc(orig.startsWith('resumen:') ? 'Resumen de ' + orig.slice(8) : orig.startsWith('aviso:') ? 'Aviso de consumo de ' + orig.slice(6) + ' (provisorio hasta el resumen)' : orig === 'cuotas' ? 'Cuota proyectada' : orig === 'planilla' ? 'Planilla 2026 (importada)' : orig === 'app' ? 'Carga en la app' : orig) : 'Carga a mano')}
     <div class="row" style="margin-top:16px"><button class="btn" data-act="editar" data-id="${esc(m.id)}">Editar</button></div>
     ${otros.length ? `<hr class="sep"><div class="small" style="font-weight:600;margin-bottom:6px">Mismo detalle en el último año</div>
       <div class="small mut" style="margin-bottom:8px">${otros.length + 1} movimientos · promedio ${ars(prom)}</div>
@@ -857,6 +869,7 @@ function formRender() {
     ${nuevo && !f.devol && f.cuotas > 1 && f.monto ? `<p class="small mut">Total ${ars(f.monto)} en ${f.cuotas} cuotas de ${ars(f.monto / f.cuotas)}. La 1ª va en la fecha de compra y las demás el 1° de cada mes siguiente.</p>${cuotasContado(f.cuotas)}` : ''}
     <label class="f" for="f-nota">Detalle (opcional)</label><input id="f-nota" type="text" placeholder="Comercio o detalle" value="${esc(f.nota)}" data-on="f-nota">
     ${f.revisar ? `<div class="alert" style="margin-top:12px"><div>${esc(f.revisar)}</div>${f.id ? '<button class="btn sec" data-act="f-resuelto">Ya lo revisé</button>' : ''}</div>` : ''}
+    ${!nuevo && tarjetaDeAviso(f) && !f.cuota && !f.devol ? `<p class="small mut" style="margin:12px 0 0">Lo cargó el aviso de consumo del mail; lo confirma el resumen. Para repartirlo en dos categorías, poné en el monto la parte de esta y tocá Desglosar: el resto pasa a otro movimiento.</p><button class="btn sec" style="margin-top:8px" data-act="f-desglosar">Desglosar</button>` : ''}
     <div class="row" style="margin-top:18px">
       <button class="btn" data-act="guardar">${nuevo ? 'Guardar' : 'Guardar cambios'}</button>
       ${nuevo ? '<button class="btn sec" data-act="guardar-otro">Guardar y cargar otro</button>' : '<button class="btn sec" data-act="eliminar">Eliminar</button>'}
@@ -874,13 +887,8 @@ function armarMovs(f) {
   const base = { tipo: f.tipo, categoria: f.categoria, subcategoria: f.subcategoria || subsDe(f.tipo, f.categoria)[0] || '', metodo: f.metodo, quien: f.quien, para: f.para || '', nota: (f.nota || '').trim(), origen: f.origen || 'app', revisar: f.revisar || '' };
   const n = f.devol ? 1 : Number(f.cuotas) || 1;
   if (f.id || n <= 1) return [Object.assign({}, base, { id: f.id, fecha: f.fecha, monto: (f.devol ? -1 : 1) * f.monto, cuota: f.cuota || '', creado: f.creado, creadoPor: f.creadoPor })];
-  // Los centavos que no dan la división van a la última cuota: la suma da el total ($100.000 en 3: 33.333,33 + 33.333,33 + 33.333,34).
-  const cuota = Math.round(f.monto / n * 100) / 100, ultima = Math.round((f.monto - cuota * (n - 1)) * 100) / 100, out = [];
-  for (let k = 1; k <= n; k++) {
-    const ym = ymAdd(f.fecha.slice(0, 7), k - 1);
-    out.push(Object.assign({}, base, { fecha: k === 1 ? f.fecha : ym + '-01', monto: k === n ? ultima : cuota, cuota: k + '/' + n, origen: k === 1 ? base.origen : 'cuotas' }));
-  }
-  return out;
+  // Los centavos que no dan la división van a la última cuota (montosCuotas de nucleo.js, el mismo reparto que los avisos de consumo).
+  return montosCuotas(f.monto, n).map((monto, i) => Object.assign({}, base, { fecha: i === 0 ? f.fecha : ymAdd(f.fecha.slice(0, 7), i) + '-01', monto, cuota: (i + 1) + '/' + n, origen: i === 0 ? base.origen : 'cuotas' }));
 }
 const nuevoId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const CAMPOS_MOV = ['fecha', 'tipo', 'categoria', 'subcategoria', 'monto', 'metodo', 'quien', 'para', 'cuota', 'nota', 'origen', 'revisar', 'fechaReal'];
@@ -1039,11 +1047,12 @@ function vImportar() {
     const todos = I.grupos.flatMap(g => g.items);
     const sel = todos.filter(x => x.ok && importable(x));
     const sum = sel.reduce((a, x) => a + (x.tipo === COBRAR.tipo ? 0 : (x.tipo === 'ingreso' || x.clase === 'reintegro' ? -1 : 1) * x.ars), 0);
-    const nDup = todos.filter(x => REP_YA.test(x.flag || '')).length, nOtra = todos.filter(x => REP_PREG.test(x.flag || '')).length, nFecha = todos.filter(x => x.aviso).length;
+    const nDup = todos.filter(x => REP_YA.test(x.flag || '')).length, nOtra = todos.filter(x => REP_PREG.test(x.flag || '')).length, nFecha = todos.filter(x => x.aviso).length, nConf = todos.filter(x => x.confirma && x.ok).length;
     h += `<div class="card"><h2>Revisión<small>${I.grupos.length} ${I.grupos.length === 1 ? 'resumen' : 'resúmenes'} · ${todos.length} renglones</small></h2>
       ${I.errores?.length ? `<div class="alert"><div><b>No se pudieron leer:</b> ${esc(I.errores.join(' · '))}. Prueben de nuevo con esos solos o con una foto.</div></div>` : ''}
       ${nDup ? `<div class="alert info"><div><b>${nDup} renglones ya estaban cargados</b> (iguales o desglosados en varios movimientos). Quedan sin tildar para no contarlos dos veces; revisalos igual.</div></div>` : ''}
       ${nOtra ? `<div class="alert"><div><b>${nOtra === 1 ? 'Un renglón coincide' : nOtra + ' renglones coinciden'} con otro movimiento</b> (mismo monto y fecha, de otra persona, otra tarjeta u otro medio de pago). ${nOtra === 1 ? 'Queda tildado' : 'Quedan tildados'}: destildalo solo si es el mismo gasto.</div></div>` : ''}
+      ${nConf ? `<div class="alert info"><div><b>${nConf === 1 ? 'Un renglón confirma una compra' : nConf + ' renglones confirman compras'} que ya estaba${nConf === 1 ? '' : 'n'} por el aviso del mail.</b> Al guardar, ${nConf === 1 ? 'esa compra pasa' : 'esas compras pasan'} a ser del resumen, con su fecha y su importe; la categoría, la nota y el desglose se conservan. No quedan dos.</div></div>` : ''}
       ${nFecha ? `<div class="alert"><div><b>${nFecha === 1 ? 'Un renglón tiene' : nFecha + ' renglones tienen'} la fecha fuera del período del resumen.</b> Mirá la marca de cada uno: si se pudo, se corrigió el año.</div></div>` : ''}
       ${impComprasUsd(I).map(impCompraHtml).join('')}
       <div class="chk"><input type="checkbox" id="imp-fut" data-on="imp-fut" ${I.futuras ? 'checked' : ''}><label for="imp-fut">Crear las cuotas futuras de las compras en cuotas<span class="hint">Se proyectan el 1° de cada mes; si después vienen en el resumen se detectan como ya cargadas</span></label></div></div>`;
@@ -1058,7 +1067,7 @@ function vImportar() {
 function impTags(x) {
   const t = (cls, txt) => `<span class="tag ${cls}" style="margin-left:0;margin-right:4px;white-space:normal">${esc(txt)}</span>`;
   return (x.flag ? t(esMarcaRep(x.flag) ? 'w' : 'g', x.flag) : '') + (x.aviso ? t('w', x.aviso) : '') +
-    (x.deClaude ? t('g', 'regla «' + x.regla + '» (Claude decía ' + x.deClaude + ')') : '') + (x.nuevo && !REP_YA.test(x.flag || '') ? t('g', 'comercio nuevo') : '');
+    (x.deClaude ? t('g', 'regla «' + x.regla + '» (Claude decía ' + x.deClaude + ')') : '') + (x.nuevo && !REP_YA.test(x.flag || '') && !x.confirma ? t('g', 'comercio nuevo') : '');
 }
 /** Un resumen en la revisión: tarjeta, control y renglones. ver: qué renglones mostrar (bandeja de la compu); filtro: sus botones. */
 function impGrupoCard(g, gi, ver, filtro) {
@@ -1171,14 +1180,8 @@ const esMovCuentaMP = x => MOV_CUENTA_MP.test(normTxt(x.descripcion).trim()) || 
 /** Las reglas se aplican a consumos, devoluciones e ingresos; los impuestos tienen su categoría y lo demás no se importa. */
 const CON_REGLA = { consumo: 1, reintegro: 1, ingreso: 1 };
 /** Regla aprendida del comercio: primero las dos palabras, después la primera y por último la clave vieja. */
-function reglaDe(desc, tipo) {
-  const R = cfg().reglas || {}, k = claveComercio(desc), lista = tipo === 'ingreso' ? cfg().ingresos : cfg().gastos;
-  for (const key of [k.k2, k.k1, k.vieja]) {
-    const v = key && R[key];
-    if (Array.isArray(v) && lista.some(c => c.n === v[0])) return { key, cat: v[0], sub: subsDe(tipo, v[0]).includes(v[1]) ? v[1] : subsDe(tipo, v[0])[0] || '' };
-  }
-  return null;
-}
+// La búsqueda está en nucleo.js (reglaComercio): la usa también el servidor con los avisos de consumo del mail.
+const reglaDe = (desc, tipo) => reglaComercio(desc, tipo, cfg());
 const masAnios = (f, n) => (Number(f.slice(0, 4)) + n) + f.slice(4);
 const difDias = (a, b) => (new Date(a) - new Date(b)) / 864e5;
 const dma = f => f.split('-').reverse().join('/');
@@ -1273,6 +1276,8 @@ function mismoImporte(m, it) {
 /** Marcas del detector: las de "ya cargado" destildan el renglón; las preguntas lo dejan tildado. */
 const REP_YA = /^(ya cargado|ya está en esta tanda|el total del mes ya está cargado)/, REP_PREG = /^hay (uno igual|\d+ que suman)/;
 const esMarcaRep = f => REP_YA.test(f || '') || REP_PREG.test(f || '');
+/** Renglón del resumen que confirma un provisorio de un aviso de consumo (etapa 12): queda tildado y, al guardar, el provisorio pasa a ser del resumen. */
+const REP_AVISO = /^confirma (el aviso|los \d+ movimientos del aviso)/;
 const cuotaK = c => c ? Number(String(c).split('/')[0]) || 1 : 1;
 function detectarRepetidos() {
   const grupos = S.imp.grupos, todos = grupos.flatMap(g => g.items), usados = new Set();
@@ -1294,14 +1299,49 @@ function detectarRepetidos() {
   const conTanda = it => S.d.movs.concat(tanda.filter(v => v.gi < giDe.get(it)));
   // Dos cuotas distintas de la misma compra (la 1/6 de octubre y la 2/6 de noviembre) no son el mismo cargo.
   const otraCuota = (m, it) => !!(m.cuota && it.cuota && m.cuota !== it.cuota);
-  for (const it of todos) { if (esMarcaRep(it.flag) || /mes cerrado/.test(it.flag || '')) { it.flag = ''; it.ok = importable(it); } }
+  for (const it of todos) { if (esMarcaRep(it.flag) || REP_AVISO.test(it.flag || '') || /mes cerrado/.test(it.flag || '')) { it.flag = ''; it.ok = importable(it); } delete it.confirma; }
+  // Busca de 2 a 4 movimientos que sumen el importe del renglón.
+  const sumanLo = (it, cand) => {
+    let hallado = null;
+    const buscar = (desde, suma, sel) => {
+      if (hallado || sel.length > 4) return;
+      if (sel.length >= 2 && Math.abs(suma - it.ars) <= 2) { hallado = sel.slice(); return; }
+      for (let j = desde; j < cand.length && !hallado; j++) if (suma + cand[j].monto <= it.ars + 2) { sel.push(cand[j]); buscar(j + 1, suma + cand[j].monto, sel); sel.pop(); }
+    };
+    buscar(0, 0, []);
+    return hallado;
+  };
+  const detalle = L => L.map(m => (m.nota || m.subcategoria) + ' ' + cortoV(m.monto)).join(' + ');
+  // 0) Avisos de consumo (etapa 12): un renglón del resumen de una tarjeta igual a un provisorio de un aviso de esa tarjeta (mismo importe
+  //    o los mismos dólares, ±4 días, misma cuota) lo confirma; también si la persona lo desglosó en 2 a 4 que suman lo mismo. Queda tildado
+  //    y, al guardar, el provisorio pasa a resumen:<tarjeta> con la fecha y el importe del resumen (no quedan dos).
+  for (const g of grupos) {
+    if (!cfg().tarjetas.includes(g.tarjeta)) continue;
+    const ori = 'aviso:' + g.tarjeta;
+    if (!S.d.movs.some(m => m.origen === ori)) continue;
+    for (const it of g.items) {
+      if (!importable(it) || it.cuentaMP || it.tipo !== 'gasto' || it.clase === 'reintegro') continue;
+      const mismaCuota = m => (m.cuota || '') === (it.cuota || '') || (cuotaK(m.cuota) === 1 && cuotaK(it.cuota) === 1 && !(m.cuota && it.cuota));
+      const igual = S.d.movs.find(m => m.origen === ori && !usados.has(m.id) && dias(m, it) <= 4 && mismaCuota(m) && mismoImporte(m, it));
+      if (igual) { usados.add(igual.id); it.confirma = [igual.id]; it.flag = 'confirma el aviso del ' + ddmm(fr(igual)); it.ok = true; continue; }
+      if (cuotaK(it.cuota) !== 1 || it.moneda === 'USD') continue;
+      // Desglosado: el provisorio (con otro importe) y lo que la persona sumó a mano o desglosó, de la misma persona y medio.
+      const cand = S.d.movs.filter(m => !usados.has(m.id) && m.tipo === 'gasto' && m.quien === it.quien && m.metodo === it.metodo && (m.origen === ori || !m.origen || m.origen === 'app')
+        && m.monto > 0 && m.monto < it.ars && cuotaK(m.cuota) === 1 && dias(m, it) <= 4).slice(0, 16);
+      const hallado = cand.some(m => m.origen === ori) ? sumanLo(it, cand) : null;
+      if (hallado && hallado.some(m => m.origen === ori)) {
+        hallado.forEach(m => usados.add(m.id)); it.confirma = hallado.map(m => m.id);
+        it.flag = 'confirma los ' + hallado.length + ' movimientos del aviso del ' + ddmm(fr(hallado.find(m => m.origen === ori))) + ' (desglosado: ' + detalle(hallado) + ')'; it.ok = true;
+      }
+    }
+  }
   // Una percepción que ya estaba cargada como gasto (antes de la app 1.42.0) también es la misma.
   const mismoTipo = (m, it) => m.tipo === it.tipo || (it.tipo === COBRAR.tipo && m.tipo === 'gasto' && esPercepcion(m.nota));
   // 1) Iguales a un movimiento ya cargado (mismo importe, ±4 días). Primero de la misma persona;
   //    si solo coincide con uno de otra persona (dos gimnasios iguales), queda tildado con un aviso.
   //    Si el otro vino del resumen de otra tarjeta (las comisiones de dos tarjetas del mismo banco), no es repetido: queda tildado con la nota.
   for (const it of todos) {
-    if (!importable(it)) continue;
+    if (!importable(it) || it.confirma) continue;
     const cands = conTanda(it).filter(m => !usados.has(m.id) && mismoTipo(m, it) && m.metodo === it.metodo && dias(m, it) <= 4 && !otraCuota(m, it) && mismoImporte(m, it));
     const dup = cands.find(m => m.quien === it.quien && !otraTarjeta(m, it));
     if (dup) { usados.add(dup.id); it.flag = dup.archivo ? 'ya está en esta tanda (' + dup.archivo + ')' : 'ya cargado el ' + ddmm(fr(dup)); it.ok = false; continue; }
@@ -1344,18 +1384,6 @@ function detectarRepetidos() {
     const dup = S.d.movs.find(m => !usados.has(m.id) && m.tipo === 'ingreso' && m.quien === x0.quien && m.subcategoria === x0.subcategoria && m.fecha.slice(0, 7) === x0.fecha.slice(0, 7) && Math.abs(m.monto - suma) <= suma * 0.01);
     if (dup) { usados.add(dup.id); L.forEach(x => { x.flag = 'el total del mes ya está cargado (' + ddmm(dup.fecha) + ' por ' + ars(dup.monto) + '): estos ' + L.length + ' suman lo mismo'; x.ok = false; }); }
   }
-  // Busca de 2 a 4 movimientos que sumen el importe del renglón.
-  const sumanLo = (it, cand) => {
-    let hallado = null;
-    const buscar = (desde, suma, sel) => {
-      if (hallado || sel.length > 4) return;
-      if (sel.length >= 2 && Math.abs(suma - it.ars) <= 2) { hallado = sel.slice(); return; }
-      for (let j = desde; j < cand.length && !hallado; j++) if (suma + cand[j].monto <= it.ars + 2) { sel.push(cand[j]); buscar(j + 1, suma + cand[j].monto, sel); sel.pop(); }
-    };
-    buscar(0, 0, []);
-    return hallado;
-  };
-  const detalle = L => L.map(m => (m.nota || m.subcategoria) + ' ' + cortoV(m.monto)).join(' + ');
   // 2) Ya cargados desglosados: 2 a 4 filas del mismo día y persona que suman exacto
   for (const it of todos) {
     if (it.flag || !importable(it) || it.tipo === COBRAR.tipo) continue;
@@ -1413,11 +1441,47 @@ async function impLeer() {
   else { detectarRepetidos(); I.estado = 'revisar'; }
   render();
 }
+/**
+ * Etapa 12: el renglón del resumen x confirma el provisorio (o los movimientos en que se desglosó). Pasan a resumen:<tarjeta> con la fecha
+ * del resumen; uno solo, también con su importe y su cuota. La categoría, la nota y lo que haya editado la persona se conservan.
+ */
+function confirmarAviso(x, g, lista, cuotasFut) {
+  const L = x.confirma.map(id => S.d.movs.find(m => m.id === id)).filter(Boolean);
+  if (!L.length) return;
+  const base = m => ({ origen: 'resumen:' + g.tarjeta, fecha: x.fecha, fechaReal: x.fechaReal || '', revisar: NO_VINO.test(m.revisar || '') ? '' : m.revisar || '' });
+  if (L.length === 1) {
+    const m = Object.assign({}, L[0], base(L[0]), { monto: x.ars, cuota: x.cuota });
+    lista.push(m);
+    if (S.imp.futuras && x.cuota) cuotasFut.push({ m, x });
+  } else L.forEach(m => lista.push(Object.assign({}, m, base(m))));
+}
+/** Marca de un provisorio que no vino en el resumen que cubre su fecha; NO_VINO2, después del segundo (la app propone borrarlo; nunca se borra solo). */
+const NO_VINO = /^no vino en (el resumen|dos resúmenes)/, NO_VINO2 = /^no vino en dos resúmenes/;
+/**
+ * Provisorios de las tarjetas de la tanda con fecha hasta el cierre de su resumen que ningún renglón confirma: quedan para revisar con "no vino en el
+ * resumen" (una autorización anulada o una compra del día del cierre que entra en el siguiente); con otro resumen más, "no vino en dos resúmenes".
+ */
+function avisosQueNoVinieron(grupos) {
+  const tomados = new Set(grupos.flatMap(g => g.items.flatMap(x => x.confirma || []))), out = [];
+  for (const g of grupos) {
+    const c = g.meta && /^\d{4}-\d{2}-\d{2}$/.test(g.meta.cierre || '') ? g.meta.cierre : '';
+    if (!c || !cfg().tarjetas.includes(g.tarjeta)) continue;
+    for (const m of S.d.movs) {
+      if (m.origen !== 'aviso:' + g.tarjeta || tomados.has(m.id) || cuotaK(m.cuota) !== 1 || (m.fechaReal || m.fecha) > c) continue;
+      const ya = String(m.revisar || ''), ese = ddmm(c);
+      if (ya.indexOf(ese) >= 0 || NO_VINO2.test(ya)) continue;
+      out.push(Object.assign({}, m, { revisar: /^no vino en el resumen/.test(ya) ? 'no vino en dos resúmenes (el del ' + ya.replace(/^no vino en el resumen del /, '').slice(0, 5) + ' y el del ' + ese + '): si no fue una compra, borralo'
+        : 'no vino en el resumen del ' + ese + ': puede ser una autorización anulada o una compra del día del cierre que entra en el siguiente' }));
+    }
+  }
+  return out;
+}
 async function impGuardar() {
   const I = S.imp; if (!I || I.guardando) return;
   const lista = [], reglas = Object.assign({}, cfg().reglas || {}); let aprendidas = 0;
   const cuotasFut = [];
   for (const g of I.grupos) for (const x of g.items.filter(x => x.ok && importable(x))) {
+    if (x.confirma && x.confirma.length) { confirmarAviso(x, g, lista, cuotasFut); continue; }
     const m = { tipo: x.tipo, fecha: x.fecha, categoria: x.categoria, subcategoria: x.subcategoria, metodo: x.metodo, quien: x.quien, para: '', monto: x.clase === 'reintegro' ? -x.ars : x.ars, cuota: x.cuota, nota: x.descripcion + (x.moneda === 'USD' ? ' (US$ ' + x.monto + ')' : '') + (x.devDe && x.moneda === 'USD' ? ' · devuelve la percepción de $' + montoTxt(x.devDe) : '') + (x.cobroDe ? ' · cobro de «' + x.cobroNota + '»' : '') + (x.cobrado ? ' (' + (x.tipo === 'ingreso' ? 'cobrado' : 'debitado') + ' el ' + ddmm(x.cobrado) + ')' : ''), origen: 'resumen:' + (x.cuentaMP ? MP_EXTRACTO : g.tarjeta), revisar: '', fechaReal: x.fechaReal || '' };
     // El id queda fijo en el renglón: si hay que reintentar, se actualiza la misma fila en vez de duplicarla.
     m.id = x.id || (x.id = nuevoId());
@@ -1440,12 +1504,16 @@ async function impGuardar() {
     x.idf = x.idf || {};
     for (let c = k + 1; c <= n; c++) {
       const ym = ymAdd(m.fecha.slice(0, 7), c - k);
+      // Las proyectadas de un aviso confirmado ya existen (id del aviso + "-k"): quedan, con el importe de la cuota del resumen.
+      const pa = x.confirma ? S.d.movs.find(o => o.id === x.confirma[0] + '-' + c) : null;
+      if (pa) { if (Math.abs(pa.monto - m.monto) >= 0.01) lista.push(Object.assign({}, pa, { monto: m.monto })); continue; }
       if (!yaEsta(ym, c + '/' + n, m.monto)) lista.push(Object.assign({}, m, { id: x.idf[c] || (x.idf[c] = nuevoId()), fecha: ym + '-01', cuota: c + '/' + n, origen: 'cuotas' }));
     }
   }
   // La compra de dólares del extracto, si se tildó: los consumos en dólares de ese resumen pasan al dólar de la compra.
   for (const c of impComprasUsd(I)) if (I.grupos[c.gi].items[c.i].revaluar) Array.prototype.push.apply(lista, revaluados(c.rev, MARCA_USD + ' del ' + ddmm(c.fecha)));
   if (!lista.length) { toast('No hay nada seleccionado'); return; }
+  Array.prototype.push.apply(lista, avisosQueNoVinieron(I.grupos));
   const grupos = I.grupos;
   I.guardando = true; render();
   const ok = await guardarMovs(lista, lista.length + ' movimientos guardados');
@@ -4402,7 +4470,7 @@ function vAjustes() {
 `]);
   A.push(['venc', vencCard()]);
   if (S.d.inv) A.push(['politica', esPC() ? politicaAjCard() : plegarCard(politicaAjCard(), 'aj-pol', !!S.polEd)]);
-  A.push(['medios', mediosCard()]); A.push(['finmes', finDeMesCard()]); A.push(['claude', iaCard()]);
+  A.push(['medios', mediosCard()]); A.push(['avmail', avisosMailCard()]); A.push(['finmes', finDeMesCard()]); A.push(['claude', iaCard()]);
   A.push(['etiquetas', `<div class="card"><h2>Etiquetas “para”</h2>
     <label class="f" for="aj-et">Separadas por coma</label><input type="text" id="aj-et" value="${esc(c.etiquetas.join(', '))}">
     <button class="btn full" style="margin-top:12px" data-act="etiquetas-guardar">Guardar etiquetas</button></div>
@@ -4414,8 +4482,31 @@ function vAjustes() {
   const H = Object.fromEntries(A);
   if (esPC()) { $('#v-ajustes').innerHTML = ajustesPC(H); return; }
   const col = ks => ks.map(k => H[k]).join(' ');
-  const h = `<div class="grid2"><div>${col(['celular', 'avisos', 'dolar', 'presu'])}</div><div>${col(['fijos', 'venc', 'politica', 'medios', 'finmes', 'claude', 'etiquetas', 'cats', 'reglas', 'respaldo'].filter(k => H[k]))}</div></div>`;
+  const h = `<div class="grid2"><div>${col(['celular', 'avisos', 'dolar', 'presu'])}</div><div>${col(['fijos', 'venc', 'politica', 'medios', 'avmail', 'finmes', 'claude', 'etiquetas', 'cats', 'reglas', 'respaldo'].filter(k => H[k]))}</div></div>`;
   $('#v-ajustes').innerHTML = h;
+}
+/* ───────── Ajustes: avisos de consumo por mail (etapa 12, Config.avisosMail) ───────── */
+const fechaHora = iso => { const d = new Date(iso); return isNaN(d) ? '' : fechaNum(d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+/** El último error de la lectura, en palabras y con los pasos. */
+function avisosMailError(e) {
+  if (!e) return '';
+  if (e.tipo === 'permiso') return `<div class="alert"><div><b>Falta autorizar la lectura del mail.</b> En la computadora, con la cuenta de la familia: abrí el proyecto del servidor en script.google.com, elegí arriba la función <b>autorizarGmail</b> y tocá <b>Ejecutar</b>. Google pide el permiso para ver los mails (solo lectura). Como la app es de ustedes y no pasó por la verificación de Google, avisa que no está verificada: <b>Configuración avanzada</b> → <b>Ir a … (no seguro)</b> → <b>Permitir</b>. Después tocá “Leer ahora”.</div></div>`;
+  if (e.tipo === 'api') return `<div class="alert"><div><b>La API de Gmail no está activada en el proyecto del servidor.</b> En script.google.com, en el proyecto: <b>Servicios</b> (+) → <b>Gmail API</b> → <b>Agregar</b>. Después tocá “Leer ahora”.</div></div>`;
+  return `<div class="alert info"><div><b>${e.parcial ? 'Gmail no respondió a todo en la última pasada.' : 'Gmail no respondió' + (e.http ? ' (error ' + e.http + ')' : '') + '.'}</b> Se vuelve a pedir en la próxima pasada, desde la última lectura completa: no se pierde ningún aviso.</div></div>`;
+}
+function avisosMailCard() {
+  const A = cfg().avisosMail || {}, on = !!A.on, ym = hoy().slice(0, 7), n = (A.cargados || {})[ym] || 0;
+  const tj = cfg().tarjetas.filter(t => /(^|\D)\d{4}(\D|$)/.test(t)), sinTj = Object.keys(A.sinTarjeta || {});
+  const fila = (k, v) => `<tr><td>${k}</td><td class="r">${v}</td></tr>`;
+  return `<div class="card"><h2>Avisos de consumo por mail</h2>
+    <p class="small mut" style="margin-top:0">Cada hora el servidor lee en el Gmail de la familia los avisos de consumo del banco (solo ese remitente, con permiso de solo lectura) y carga cada compra como provisoria: cuenta en el mes desde ese momento y la confirma el resumen. No mueve, no etiqueta ni marca ningún mail.</p>
+    <div class="chk"><input type="checkbox" id="aj-avm" data-on="avmail-on" ${on ? 'checked' : ''}><label for="aj-avm">Leer los avisos de consumo<span class="hint">${on ? 'Prendido.' : 'Apagado. Prendelo después de autorizar la lectura del mail en el servidor.'}</span></label></div>
+    <table class="tbl">${fila('Última lectura', A.ultima ? esc(fechaHora(A.ultima)) : '—')}${A.ultimaOk && A.ultimaOk !== A.ultima ? fila('Última lectura completa', esc(fechaHora(A.ultimaOk))) : ''}
+      ${fila('Compras cargadas en ' + esc(ymNom(ym).toLowerCase()), String(n))}
+      ${fila('Tarjetas que reconoce', tj.length ? tj.map(esc).join('<br>') : '<span class="mut">ninguna</span>')}</table>
+    <p class="small mut">La tarjeta del aviso se reconoce por sus cuatro últimos números, que tienen que estar en su nombre (Medios de pago y tarjetas).${sinTj.length ? ' <b>Llegaron avisos de tarjetas que no están: terminadas en ' + sinTj.map(esc).join(', ') + '.</b>' : ''}${A.ignorados ? ' ' + (A.ignorados === 1 ? 'Un mail' : A.ignorados + ' mails') + ' del mismo remitente no ' + (A.ignorados === 1 ? 'era un aviso' : 'eran avisos') + ' de consumo.' : ''}</p>
+    ${avisosMailError(A.error)}
+    ${on ? '<button class="btn sec" data-act="avmail-leer">Leer ahora</button>' : ''}</div>`;
 }
 /* ───────── Ajustes: política de inversión (Config.politica) ───────── */
 const pcIn = x => x == null || !isFinite(x) ? '' : String(Math.round(x * 1000) / 10).replace('.', ',');
@@ -4478,7 +4569,7 @@ function politicaGuardar(P) {
 const AJ_INDICE = [['General', [['celular', 'Este celular'], ['avisos', 'Notificaciones'], ['dolar', 'Dólar']]],
   ['Plata del mes', [['presu', 'Presupuesto'], ['fijos', 'Ingresos y gastos fijos'], ['venc', 'Vencimientos'], ['finmes', 'Fin de mes']]],
   ['Inversiones', [['politica', 'Política de inversión']]],
-  ['Cómo se carga', [['medios', 'Medios de pago y tarjetas'], ['cats', 'Categorías'], ['etiquetas', 'Etiquetas “para”'], ['reglas', 'Reglas aprendidas']]],
+  ['Cómo se carga', [['medios', 'Medios de pago y tarjetas'], ['avmail', 'Avisos de consumo por mail'], ['cats', 'Categorías'], ['etiquetas', 'Etiquetas “para”'], ['reglas', 'Reglas aprendidas']]],
   ['Claude y datos', [['claude', 'Modelos de Claude'], ['respaldo', 'Respaldo y exportación']]]];
 function ajustesPC(H) {
   const ks = AJ_INDICE.flatMap(g => g[1].map(x => x[0])).filter(k => H[k]);
@@ -4602,8 +4693,9 @@ function usdProvisorios() {
   const R = S.d.resumenes || [], G = {};
   for (const m of S.d.movs) {
     const o = String(m.origen || ''), u = usdDeNota(m.nota);
-    if (m.tipo !== 'gasto' || o.indexOf('resumen:') !== 0 || u == null || !(u > 0) || !m.monto || /dólar de la compra/.test(m.nota) || esPercepcion(m.nota)) continue;
-    const t = o.slice(8); if (!cfg().tarjetas.includes(t)) continue;
+    // También los provisorios de los avisos de consumo en dólares (etapa 12): van al dólar provisorio hasta que los confirma el resumen.
+    if (m.tipo !== 'gasto' || (o.indexOf('resumen:') !== 0 && !tarjetaDeAviso(m)) || u == null || !(u > 0) || !m.monto || /dólar de la compra/.test(m.nota) || esPercepcion(m.nota)) continue;
+    const t = tarjetaDeAviso(m) || o.slice(8); if (!cfg().tarjetas.includes(t)) continue;
     const f = cuotaKN(m.cuota) ? m.fecha : m.fechaReal || m.fecha, r = R.filter(x => x.tarjeta === t && x.cierre >= f).sort((a, b) => a.cierre < b.cierre ? -1 : 1)[0];
     const k = t + '|' + (r ? r.cierre : ''), g = G[k] = G[k] || { k, tarjeta: t, cierre: r ? r.cierre : '', totalUSD: r ? Number(r.totalUSD) || 0 : 0, movs: [], usd: 0, ars: 0 };
     g.movs.push(m); g.usd = red2(g.usd + u * Math.sign(m.monto)); g.ars = red2(g.ars + m.monto);
@@ -5035,6 +5127,23 @@ const ACT = {
     S.f.revisar = ''; formRender();
     if (m) guardarMovs([Object.assign({}, m, { revisar: '' })], 'Marcado como revisado');
   },
+  'mov-borrar': b => borrarMovs([b.dataset.id]),
+  'f-desglosar': () => {
+    leerForm(); const f = S.f, m = S.d.movs.find(x => x.id === f.id); if (!m) return;
+    const err = validar(f); if (err) { toast(err); return; }
+    const resto = red2(Math.abs(m.monto) - f.monto);
+    if (!(f.monto > 0) || resto < 0.01) { toast('Poné en el monto la parte de esta categoría (menos que ' + ars(Math.abs(m.monto)) + '); el resto pasa a otro movimiento'); return; }
+    aprenderDeAviso(f);
+    const uno = armarMovs(f);
+    abrirForm(null, { tipo: f.tipo, metodo: f.metodo, quien: f.quien, fecha: f.fecha, nota: f.nota, origen: m.origen, monto: resto, categoria: '', subcategoria: '' });
+    guardarMovs(uno, 'Desglosado: elegí la categoría del resto (' + ars(resto) + ')');
+  },
+  'avmail-leer': async b => {
+    b.disabled = true; toast('Leyendo los avisos del mail…');
+    try { const r = await api('avisosMail', { leer: true }); S.d.cfg.avisosMail = r; const n = r.ultimaPasada ? r.ultimaPasada.nuevos : 0; await cargar(true); toast(r.error ? 'No se pudo leer: mirá el aviso en Ajustes' : n ? (n === 1 ? 'Se cargó una compra' : 'Se cargaron ' + n + ' compras') : 'No hay avisos nuevos'); }
+    catch (e) { toast(e.message); }
+    render();
+  },
   'resuelto': b => { const m = S.d.movs.find(x => x.id === b.dataset.id); if (m) guardarMovs([Object.assign({}, m, { revisar: '' })], 'Marcado como resuelto'); },
   'ver-cat': b => { S.filtro = Object.assign({}, S.filtro, { cat: b.dataset.cat, tipo: '', q: '', alcance: 'mes' }); S.view = 'movs'; render(); scrollTo(0, 0); },
   'cerrar-mes': () => {
@@ -5069,7 +5178,7 @@ const ACT = {
   'aj-sec': b => {
     // Presupuesto, categorías, medios y vencimientos guardan el borrador al cambiar de sección; en las demás, lo escrito sin guardar se avisa antes.
     leerPres(); leerCats(); leerEd(); leerVenc();
-    const sucio = !['presu', 'cats', 'medios', 'venc'].includes(S.ajSec) && $$('.aj-c input, .aj-c textarea, .aj-c select').some(el => el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked : el.tagName === 'SELECT' ? [...el.options].some(o => o.selected !== o.defaultSelected) : el.value !== el.defaultValue);
+    const sucio = !['presu', 'cats', 'medios', 'venc', 'avmail'].includes(S.ajSec) && $$('.aj-c input, .aj-c textarea, .aj-c select').some(el => el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked : el.tagName === 'SELECT' ? [...el.options].some(o => o.selected !== o.defaultSelected) : el.value !== el.defaultValue);
     if (sucio && S.ajAviso !== b.dataset.v) { S.ajAviso = b.dataset.v; toast('Hay cambios sin guardar en esta sección. Guardalos, o tocá de nuevo para salir sin guardar.'); return; }
     S.ajAviso = ''; S.ajSec = b.dataset.v; vAjustes(); scrollTo(0, 0);
   },
@@ -5359,12 +5468,25 @@ const ACT = {
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' })); a.download = 'movimientos-' + hoy() + '.csv'; a.click();
   }
 };
+/**
+ * Etapa 12: si la persona corrige la categoría de un provisorio de un aviso, se aprende la regla del comercio (como en la importación) y,
+ * si era un comercio nuevo, deja de estar para revisar.
+ */
+function aprenderDeAviso(f) {
+  const ant = f.id ? S.d.movs.find(m => m.id === f.id) : null;
+  if (!ant || !tarjetaDeAviso(ant) || (ant.categoria === f.categoria && ant.subcategoria === f.subcategoria)) return;
+  if (/^comercio nuevo/.test(f.revisar || '')) f.revisar = '';
+  const k = claveComercio(ant.nota), R = cfg().reglas || {}, v = [f.categoria, f.subcategoria || subsDe(f.tipo, f.categoria)[0] || ''];
+  let key = k.k1; if (key && k.k2 && R[k.k1] && JSON.stringify(R[k.k1]) !== JSON.stringify(v)) key = k.k2;
+  if (key && JSON.stringify(R[key]) !== JSON.stringify(v)) encolar('aprenderReglas', [{ poner: { [key]: v } }]);
+}
 function guardarForm(otro) {
   leerForm(); const f = S.f; const err = validar(f); if (err) { toast(err); return; }
   if (f.origen === 'nuevo-fijo') {
     const nf = { id: 'f' + Date.now().toString(36), tipo: f.tipo, desc: f.nota || f.subcategoria || f.categoria, categoria: f.categoria, subcategoria: f.subcategoria || subsDe(f.tipo, f.categoria)[0] || '', metodo: f.metodo, quien: f.quien, monto: f.monto, dia: Number(f.fecha.slice(8)) || 1 };
     S.d.fijos.push(nf); cerrarSheet(); api('saveFijos', S.d.fijos).then(() => toast('Fijo agregado'), e => toast(e.message)); render(); return;
   }
+  aprenderDeAviso(f);
   const lista = armarMovs(f);
   const keep = otro ? { tipo: f.tipo, metodo: f.metodo, quien: f.quien, fecha: f.fecha } : null;
   if (otro) abrirForm(null, keep); else cerrarSheet();
@@ -5379,6 +5501,12 @@ document.addEventListener('click', e => {
   ACT[b.dataset.act]?.(b, e);
 });
 const ON = {
+  'avmail-on': async el => {
+    const on = el.checked;
+    try { S.d.cfg.avisosMail = await api('avisosMail', { on }); toast(on ? 'Lectura de los avisos prendida: el servidor lee cada hora' : 'Lectura de los avisos apagada'); }
+    catch (e) { el.checked = !on; toast(e.message); }
+    vAjustes();
+  },
   'vc-frec': () => { leerVenc(); vAjustes(); },
   'ocultar-siempre': el => { store.set('ocultarSiempre', el.checked); if (el.checked) { OCULTO = true; store.set('ocultar', true); } render(); },
   esc: el => { const P = escP(), k = el.dataset.k; if (k === 'gastos') P.gastos = el.value; else { const v = parseCant(String(el.value).replace('%', '').trim() || '0'); if (isFinite(v)) P[k] = v; } store.set('esc', P); vAnio(); },
@@ -5503,5 +5631,5 @@ if (irHash(location.hash) || compartido) try { history.replaceState(null, '', lo
 if (!S.conf) vSetup();
 else { if (cache) { S.d = cache; reindex(); render(); } const pc = cargar(true); if (compartido) (S.d ? Promise.resolve() : pc).then(() => recibirCompartidos()).catch(() => toast('No se pudo abrir el archivo compartido')); if (!window.FF_PRUEBAS) { setTimeout(refrescarPush, 8000); setTimeout(cargarCedears, 9000); } }
 // Solo para las pruebas automáticas (privado/herramientas/probar-app.js); en el celular no existe FF_PRUEBAS.
-if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { S, tcMep, aporteMes, aporteCard, aporteMesLinea, controlAporte, respaldoDe, cuotasProx, previsiblesDe, loteEscenario, lotePlanH, cuentaAporte, politicaLeer, motorCtxSync, carteraLite, alertasPolitica, politicaCard, politicaHoy, claseLinea, claseLineaEn, fondoPartes, fondoPartesH, politicaAjCard, politicaGuardar, politicaEd, ratioCambio, COBRAR, porCobrarDe, cargosDe, percepComoGasto, efectoPasar, pasarPercepciones, usdProvisorios, revaluo, aplicarRevaluo, pcEstado, impComprasUsd, guardarReintegro, cobrarReintegro, cobrarCard, cargosCard, cargosAnioCard, gananciasDatos, gananciasTexto, gananciasCsv, gananciasCard, deducibles, catsCard, leerCats, pcRender, controlResumen, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, canjeMes, ordenCedear, ordenDe, motorSalida, usdEnCuentas, recibirCompartidos, cuotasContado, tasaCuotas, gastoRealDatos, gastoRealCard, serieVencida, ruedasEntre, TIPOS_REGLA, AVISOS_PUSH });
+if (window.FF_PRUEBAS) Object.assign(window.FF_PRUEBAS, { tagsMov, revisarCard, avisosMesCard, avisosMailCard, avisosQueNoVinieron, confirmarAviso, aprenderDeAviso, estTxt, usdProvisoriosA: () => usdProvisorios(), S, tcMep, aporteMes, aporteCard, aporteMesLinea, controlAporte, respaldoDe, cuotasProx, previsiblesDe, loteEscenario, lotePlanH, cuentaAporte, politicaLeer, motorCtxSync, carteraLite, alertasPolitica, politicaCard, politicaHoy, claseLinea, claseLineaEn, fondoPartes, fondoPartesH, politicaAjCard, politicaGuardar, politicaEd, ratioCambio, COBRAR, porCobrarDe, cargosDe, percepComoGasto, efectoPasar, pasarPercepciones, usdProvisorios, revaluo, aplicarRevaluo, pcEstado, impComprasUsd, guardarReintegro, cobrarReintegro, cobrarCard, cargosCard, cargosAnioCard, gananciasDatos, gananciasTexto, gananciasCsv, gananciasCard, deducibles, catsCard, leerCats, pcRender, controlResumen, arqueoDatos, guardarArqueo, tot, ahorroEstimado, avisosCierre, cuotasComprometidas, parsePrecio, fijosPendientes, tjCubre, diarioFormHtml, planMotorDe, planAlPlazo, verParaClaude, cartelFondo, revisarCambios, adivinarTarjeta, quienDeDoc, encolar, renombrarRoles, cargar, procesarCola, guardarMovs, borrarMovs, guardarMes, rol, toast, parseMonto, montoTxt, armarItems, detectarRepetidos, claveComercio, reglaDe, impGuardar, gastosDeEditor, validarIA, armarMovs, mepEn, mepDeMes, reindex, abrirForm, leerForm, validar, balance, controlPN, tjSugerido, cuotasPend, corrimiento, vPatrimonio, cierreCard, ACT, presuDe, gastoPresu, fondosHasta, presupuesto, presuCard, vAnio, vAjustes, vMes, vInversiones, carteraDe, valuar, tenencias, rendMes, rendPeriodo, tir, costosCuenta, rendCard, indicadores, sma, ema, rsi, datosFicha, fichaHtml, fichaCard, smaN, rma, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, vwapDesde, perfilVol, fibo, pivotes, semanaDe, agruparVelas, extrasGrafico, velasSub, nivelesHtml, PANELES, panelOk, atrRef, condBono, flujosBono, metricasBono, dias30, familiaSob, pagosProximos, precioBono, bonoCard, abrirBono, guardarBono, addMeses, multiplos, precioSub, fundCard, cargarFund, cagr, tickersSec, evalRegla, txtRegla, reglasInv, evalDiario, resumenDiario, avisosReglas, alertasRegHtml, diarioHtml, abrirRegla, guardarRegla, abrirDiario, guardarDiario, serieSPY, pedirSeries, idsSeries, lecturaTecnica, brechaCedear, listaAnalisis, vAnalisis, abrirSeg, cargarSerie, evalMetas, metasLista, alertasInv, resumenInv, loteEscenario, abrirMeta, guardarMeta, aporteMensual, balanceReciente, invPN, resultadoInvPN, resultadoCuenta, parseCant, guardarFi, abrirOp, abrirSaldos, abrirActivo, fiRender, aplicarOp, resumenIA, quincenaAuto, precioEn, pushCard, irHash, refrescarPush, guardarPush, avisosConNuevos, escenarioBase, escenario, escenariosCard, escP, mesPC, movsPC, movDetalle, analisisPC, varPrecio, inversionesPC, plegarCard, patrimonioPC, impBandejaPC, impGrupoCard, vImportar, ajustesPC, vAjustes, tapar, ocultar: v => { OCULTO = !!v; }, encolar, vencMesCard, vencCard, vencValidos, leerVenc, presuTabla, cierreCard, claudeMesCard, ratioLista, ratioHint, cedearesParecidos, tickerBymaHint, claseSugerida, analisisDetalle, claseAn, subUsable, avisosCedears, activoSugerido, alertasInv, verDe, verChip, veredictoCard, anotarConPlan, avisarConMotor, motorCtxSync, resumenVer, nivelLocal, canjeMes, ordenCedear, ordenDe, motorSalida, usdEnCuentas, recibirCompartidos, cuotasContado, tasaCuotas, gastoRealDatos, gastoRealCard, serieVencida, ruedasEntre, TIPOS_REGLA, AVISOS_PUSH });
 }

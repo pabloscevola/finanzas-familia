@@ -1360,6 +1360,116 @@ function claveComercio(desc) {
   return { k1: w[0], k2: w.length > 1 ? w[0] + ' ' + w[1] : '', vieja };
 }
 
+/* ───────── Regla aprendida del comercio (la usan la importación, la carga desde los avisos y el servidor) ───────── */
+/**
+ * Regla de Config.reglas para el comercio desc: primero las dos palabras, después la primera y por último la clave vieja.
+ * Solo vale si la categoría existe; la subcategoría, si no existe, pasa a la primera. { key, cat, sub } o null.
+ */
+function reglaComercio(desc, tipo, cfg) {
+  const R = (cfg && cfg.reglas) || {}, k = claveComercio(desc), lista = (cfg && (tipo === 'ingreso' ? cfg.ingresos : cfg.gastos)) || [], keys = [k.k2, k.k1, k.vieja];
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i], v = key && R[key];
+    if (!Array.isArray(v)) continue;
+    const c = lista.filter(x => x && x.n === v[0])[0];
+    if (c) { const subs = c.subs || []; return { key: key, cat: v[0], sub: subs.indexOf(v[1]) >= 0 ? v[1] : subs[0] || '' }; }
+  }
+  return null;
+}
+/** Importe de cada cuota: los centavos que no dan la división van a la última ($100.000 en 3: 33.333,33 + 33.333,33 + 33.333,34). */
+function montosCuotas(total, n) {
+  n = Math.max(1, Math.round(Number(n) || 1));
+  const c = Math.round(total / n * 100) / 100, u = Math.round((total - c * (n - 1)) * 100) / 100;
+  return Array.from({ length: n }, (_, i) => i === n - 1 ? u : c);
+}
+
+/* ───────── Avisos de consumo del mail (etapa 12) ───────── */
+const ENTIDADES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", aacute: 'á', eacute: 'é', iacute: 'í', oacute: 'ó', uacute: 'ú', ntilde: 'ñ', uuml: 'ü',
+  Aacute: 'Á', Eacute: 'É', Iacute: 'Í', Oacute: 'Ó', Uacute: 'Ú', Ntilde: 'Ñ', iexcl: '¡', iquest: '¿', ordm: 'º', deg: '°' };
+/** Texto de un mail en HTML: sin estilos, comentarios ni etiquetas, con las entidades resueltas. marcar: las negritas (<b>) quedan entre asteriscos. */
+function textoDeHtml(html, marcar) {
+  return String(html || '').replace(/<(style|head|script|title)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<\/?(b|strong)\b[^>]*>/gi, marcar ? '*' : '').replace(/<br\s*\/?>|<\/(p|div|tr|td|table|li)\s*>/gi, ' ').replace(/<[^>]*>/g, '')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => e[0] === '#' ? String.fromCharCode(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : (ENTIDADES[e] !== undefined ? ENTIDADES[e] : m))
+    .replace(/[\s\u00a0]+/g, ' ').trim();
+}
+// Payway: "consumo de *$ 12.345,67* en el establecimiento *COMERCIO *, el día *01/02/2026* a las *10:30hs* con la tarjeta de *TITULAR* finalizada en *1234*".
+// La primera lee el texto con las negritas marcadas; la segunda, un texto plano sin marcas (el comercio puede traer asteriscos: MERPAGO*X).
+const AVISO_RE = [
+  /consumo de \*(U\$S|\$) ?([\d.]+,\d{2})(?: en (\d+) cuotas)? ?\* en el establecimiento \*(.+?) ?\*, el d[ií]a \*(\d{2})\/(\d{2})\/(\d{4}) ?\* a las \*(\d{2}):(\d{2}) ?hs ?\* con la tarjeta de \*(.+?) ?\* finalizada en \*(\d{4}) ?\*/i,
+  /consumo de (U\$S|\$) ?([\d.]+,\d{2})(?: en (\d+) cuotas)? en el establecimiento (.+?) ?, el d[ií]a (\d{2})\/(\d{2})\/(\d{4}) a las (\d{2}):(\d{2}) ?hs con la tarjeta de (.+?) finalizada en (\d{4})\b/i];
+/**
+ * Lee un aviso de consumo (el cuerpo en HTML o en texto). Devuelve { moneda: 'ARS' | 'USD', importe (el total, también en cuotas),
+ * cuotas (1 si no las hay), comercio, dia (YYYY-MM-DD, la hora local del aviso), hora (HH:MM), titular, fin (los cuatro números) }, o null.
+ */
+function leerAvisoConsumo(cuerpo) {
+  const s = String(cuerpo || ''), textos = /<[a-z!\/]/i.test(s) ? [textoDeHtml(s, true), textoDeHtml(s, false)] : [s.replace(/[\s\u00a0]+/g, ' ')];
+  for (let i = 0; i < textos.length; i++) for (let j = 0; j < AVISO_RE.length; j++) {
+    const m = AVISO_RE[j].exec(textos[i]);
+    if (!m) continue;
+    const dia = m[7] + '-' + m[6] + '-' + m[5], d = new Date(dia + 'T12:00:00Z');
+    const importe = Number(m[2].replace(/\./g, '').replace(',', '.'));
+    if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== dia || !(importe > 0)) return null;
+    return { moneda: m[1] === '$' ? 'ARS' : 'USD', importe: importe, cuotas: m[3] ? Math.max(1, Number(m[3])) : 1, comercio: m[4].replace(/\s+/g, ' ').trim(),
+      dia: dia, hora: m[8] + ':' + m[9], titular: m[10].replace(/\s+/g, ' ').trim(), fin: m[11] };
+  }
+  return null;
+}
+/** La tarjeta de Config.tarjetas con esos cuatro números en el nombre ("Visa 1234 · Ana"). '' si ninguna o más de una. */
+function tarjetaDeFin(fin, tarjetas) {
+  const f = String(fin || '').replace(/\D/g, '');
+  if (f.length !== 4) return '';
+  const L = (tarjetas || []).filter(t => String(t).replace(/\D/g, ' ').split(/\s+/).indexOf(f) >= 0);
+  return L.length === 1 ? L[0] : '';
+}
+/** ¿El movimiento es un provisorio de un aviso de consumo? Devuelve la tarjeta ('' si no lo es). */
+const tarjetaDeAviso = m => { const o = String((m && m.origen) || ''); return o.indexOf('aviso:') === 0 ? o.slice(6) : ''; };
+/**
+ * Movimientos de un aviso, como los de un consumo del resumen: la compra (o la cuota 1, el día del aviso, con origen aviso:<tarjeta>)
+ * y las cuotas proyectadas (el 1° de cada mes siguiente, origen "cuotas"). En dólares, en pesos al dólar provisorio o.tc,
+ * con "(US$ x)" en la nota. o: { id, tarjeta, quien, metodo, categoria, subcategoria, revisar, tc }.
+ */
+function movsDeAviso(av, o) {
+  const usd = av.moneda === 'USD', tc = Number(o.tc) || 0, n = av.cuotas > 1 ? av.cuotas : 1;
+  const enUsd = montosCuotas(av.importe, n), M = usd ? montosCuotas(Math.round(av.importe * tc * 100) / 100, n) : enUsd;
+  const base = { tipo: 'gasto', categoria: o.categoria || '', subcategoria: o.subcategoria || '', metodo: o.metodo || '', quien: o.quien || '', para: '', revisar: '', fechaReal: '' };
+  return M.map((monto, i) => Object.assign({}, base, { nota: av.comercio + (usd ? ' (US$ ' + enUsd[i] + ')' : ''), monto: monto, cuota: n > 1 ? (i + 1) + '/' + n : '' }, i === 0
+    ? { id: o.id, fecha: av.dia, fechaReal: av.dia, origen: 'aviso:' + o.tarjeta, revisar: o.revisar || '' }
+    : { id: o.id + '-' + (i + 1), fecha: ymMas(av.dia.slice(0, 7), i) + '-01', origen: 'cuotas' }));
+}
+/**
+ * ¿La compra del aviso ya está cargada? m1 es el primer movimiento de movsDeAviso. Busca un gasto de la misma persona y medio de pago,
+ * con el mismo importe (en dólares, los mismos dólares de la nota, o los pesos con 5% de margen) y la misma cuota, hasta un día antes
+ * o después. No cuenta otros avisos (dos compras iguales el mismo día son dos) ni las cuotas proyectadas. usados: ids ya tomados.
+ * Devuelve el movimiento o null.
+ */
+function avisoYaCargado(movs, m1, usados) {
+  const u1 = usdDeNota(m1.nota), k1 = String(m1.cuota || '').split('/')[0] || '1', dia = m1.fechaReal || m1.fecha;
+  return (movs || []).filter(m => m && !m.borrado && m.tipo === 'gasto' && m.quien === m1.quien && m.metodo === m1.metodo && !(usados && usados[m.id])
+    && !tarjetaDeAviso(m) && m.origen !== 'cuotas' && m.origen !== 'proyectada' && (String(m.cuota || '').split('/')[0] || '1') === k1
+    && Math.min(Math.abs(diasEntre(String(m.fecha), dia)), m.fechaReal ? Math.abs(diasEntre(String(m.fechaReal), dia)) : 99) <= 1
+    && (u1 != null ? (usdDeNota(m.nota) != null ? Math.abs(usdDeNota(m.nota) - u1) < 0.015 : Math.abs(m.monto - m1.monto) <= m1.monto * 0.05) : Math.abs(m.monto - m1.monto) < 1))[0] || null;
+}
+/**
+ * ¿La compra del aviso ya está cargada a mano en 2 a 4 movimientos (la persona la desglosó en el momento)? Solo en pesos y sin cuotas:
+ * gastos de la misma persona y medio de pago, sin cuota, hasta un día antes o después, que suman el importe (±$2). No cuenta los que
+ * vinieron de un resumen, de otro aviso ni las proyectadas. Devuelve la lista o null.
+ */
+function avisoDesglosado(movs, m1, usados) {
+  if (usdDeNota(m1.nota) != null || m1.cuota) return null;
+  const dia = m1.fechaReal || m1.fecha, total = m1.monto;
+  const c = (movs || []).filter(m => m && !m.borrado && m.tipo === 'gasto' && m.quien === m1.quien && m.metodo === m1.metodo && !(usados && usados[m.id])
+    && !tarjetaDeAviso(m) && String(m.origen || '').indexOf('resumen:') !== 0 && m.origen !== 'cuotas' && m.origen !== 'proyectada' && !m.cuota
+    && m.monto > 0 && m.monto < total && Math.min(Math.abs(diasEntre(String(m.fecha), dia)), m.fechaReal ? Math.abs(diasEntre(String(m.fechaReal), dia)) : 99) <= 1).slice(0, 16);
+  let hallado = null;
+  const buscar = (desde, suma, sel) => {
+    if (hallado || sel.length > 4) return;
+    if (sel.length >= 2 && Math.abs(suma - total) <= 2) { hallado = sel.slice(); return; }
+    for (let j = desde; j < c.length && !hallado; j++) if (suma + c[j].monto <= total + 2) { sel.push(c[j]); buscar(j + 1, suma + c[j].monto, sel); sel.pop(); }
+  };
+  buscar(0, 0, []);
+  return hallado;
+}
+
 /* ───────── Por cobrar (etapa 7): percepciones y reintegros ───────── */
 /*
  * Un movimiento de tipo "cobrar" no es gasto ni ingreso: es plata de la familia que tiene otro. Positivo = nace el crédito
@@ -1569,7 +1679,7 @@ const ROLES_DEF = { tarjeta: 'Tarjeta de Crédito', transferencia: 'Transferenci
 
 return {
   paridadCedear, rutaEspecie, descuentoCuotas, ROLES_DEF,
-  normTxt, claveComercio, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, ipcEntre, cargosDe, CARGO_MARGEN, usdDeNota, ymMas,
+  normTxt, claveComercio, reglaComercio, montosCuotas, textoDeHtml, leerAvisoConsumo, tarjetaDeFin, tarjetaDeAviso, movsDeAviso, avisoYaCargado, avisoDesglosado, COBRAR, esPercepcion, esDevPercepcion, porCobrarDe, ipcEntre, cargosDe, CARGO_MARGEN, usdDeNota, ymMas,
   restarDias, diasEntre, addMeses, sigHabil, idxHasta, tir, numAR, fmtP, pct1, numS, nc,
   sma, ema, smaN, rma, ventana, maxV, minV, trueRange, dmi, sarParab, superTrend, ichimoku, cciCalc, obvCalc, rsi, indicadores, velasSub,
   vwapDesde, perfilVol, fibo, semanaDe, agruparVelas, corregirSerie, splitTxt, ADR_AR, distEdicion, basesBYMA, accionesBase, accionesParecidas,
